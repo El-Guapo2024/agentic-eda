@@ -1,0 +1,35 @@
+# agentic-eda: instructions for agents
+
+A KiCad port: a Rust engine and CLI (`crates/`) and a web studio (`web/studio`). Read `docs/HANDOFF.md` first, then `docs/ARCHITECTURE.md`.
+
+## Ground rules
+
+- Follow KiCad's behaviour. Differ only where the user approved it (listed in `docs/HANDOFF.md`).
+- Every decision put to the user comes with options, pros and cons, and a recommendation.
+- No new dependency (crate, npm package) without the user's approval.
+- Parts are chosen by a parametric search of the parts database (`~/src/jlcparts/cache.sqlite3`, `docs/PARTS-CACHE.md`) plus `eda parts search` for KiCad symbol and footprint coverage, shown as a ranked shortlist. Never pick a part from memory alone.
+
+## Verify after every design change
+
+Run this after each batch of schematic or board edits, whether made through the studio, `POST /api/cmd` or the CLI. Report the result to the user before calling the work done.
+
+1. **ERC** (KiCad's checker): `target/release/eda board erc -C <project>`, or `GET /api/erc` on a running studio. Read `counts`. Every error must be fixed, or explained to the user, for example a supply that has no source *yet*.
+2. **Netlist check:** export the KiCad netlist (`POST /api/sch/netlist` with `{"format":"kicad"}`, written to `<project>/export/kicad/sch-netlist/<name>.net`). Confirm each intended net holds the pins it should. `design.json`'s `nets` are not authoritative; the exported netlist is.
+3. **DRC**, once a board outline and layout exist: `target/release/eda board drc -C <project>`.
+4. **Look at it:** take a screenshot of the sheet and check for overlaps and unreadable labels.
+
+Placement pitfall: a symbol's `at` in `add_symbol` / `move_symbol` is the **top-left corner of its bounding box**, not KiCad's anchor (`crates/engine/src/placed.rs`). Power symbols, wires, labels and texts use absolute points. Placing by KiCad anchor coordinates leaves every pin unconnected, which ERC and the netlist reveal.
+
+## Test after every code change
+
+- **Per batch (quick):** `cargo check`; the tests of the crates you touched; `npm run test:unit` in `web/studio` when web code changed; the browser checks for the area changed.
+- **Before any push (full gate), on the merged tree** in a separate worktree, never the main checkout:
+  - `cargo check` (0 warnings)
+  - web unit tests and the node runner
+  - release build
+  - `EDA_SLOW_TESTS=1 cargo test --release --workspace`
+  - `tools/parity_report.py`
+  - `tools/run-all-checks.sh -j 3`, then a `-j 1` retry of any failures
+- **Known failures:** `corpus_runs_every_seed` and `kicad_cli_plots_each_layer_of_the_qa_boards_padstacks_...` fail on main. Any other failure blocks the push. A browser check that passes only on retry is a flake; name it in the report.
+- Only push merges that passed the gate. Record the counts in `docs/HANDOFF.md`.
+- Agent safety rules for parallel work (own ports, `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=6`, never `pkill -f`, never write `~/.config/kicad`): see `docs/agent-briefs/common.md`.
