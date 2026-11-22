@@ -202,6 +202,9 @@ fn plot_boxes(svg: &str) -> Vec<[f64; 4]> {
             out.push([fold(f64::min, 0, f64::INFINITY) - grow, fold(f64::min, 1, f64::INFINITY) - grow, fold(f64::max, 0, f64::NEG_INFINITY) + grow, fold(f64::max, 1, f64::NEG_INFINITY) + grow]);
         }
     }
+    // A shape with no area is no copper. `padstacks_complex`'s pads 3 and 4 have `(size 1.27 -1.27)` on In2.Cu: the model has nothing there (an area of 0
+    // or less), and kicad-cli nightly 10.99 (202610272031) plots a 0.001 mm speck at the pad's centre, where 25ec2335 plotted nothing.
+    out.retain(|b| b[2] - b[0] > 0.01 && b[3] - b[1] > 0.01);
     out
 }
 

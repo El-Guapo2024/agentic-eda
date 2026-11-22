@@ -30,6 +30,6 @@ Placement pitfall: a symbol's `at` in `add_symbol` / `move_symbol` is the **top-
   - `EDA_SLOW_TESTS=1 cargo test --release --workspace`
   - `tools/parity_report.py`
   - `tools/run-all-checks.sh -j 3`, then a `-j 1` retry of any failures
-- **Known failures:** `corpus_runs_every_seed` and `kicad_cli_plots_each_layer_of_the_qa_boards_padstacks_...` fail on main. Any other failure blocks the push. A browser check that passes only on retry is a flake; name it in the report.
+- **Every test must pass.** A failure blocks the push. Never mark a test as a known failure to get past it. Find the cause and fix it, or ask the user. A browser check that passes only on retry is a flake; name it in the report.
 - Only push merges that passed the gate. Record the counts in `docs/HANDOFF.md`.
 - Agent safety rules for parallel work (own ports, `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=6`, never `pkill -f`, never write `~/.config/kicad`): see `docs/agent-briefs/common.md`.

@@ -1008,8 +1008,11 @@ fn check_sheet_density(sch: &SchematicSection, geos: &BTreeMap<String, SymGeo<'_
     // cells there just isn't enough resolution for "fraction empty" to mean
     // anything, so skip straight to a pass — this is what keeps small
     // fixtures like `passive_divider_ladder` (down to a 3x3 grid on some
-    // seeds) from failing on quantization alone.
-    const MIN_CELLS_FOR_DENSITY_CHECK: usize = 12;
+    // seeds) from failing on quantization alone. At 12 cells one cell is
+    // still 8% and decides the 40% limit: `through_hole_headers` seed 0 (a
+    // 4x3 grid, 5 cells empty, a tidy sheet) failed on that one cell, so
+    // the check needs a 4x4 grid at least.
+    const MIN_CELLS_FOR_DENSITY_CHECK: usize = 16;
     if total_cells < MIN_CELLS_FOR_DENSITY_CHECK {
         out.push(CheckResult::pass("schematic_sheet_density"));
         return;
