@@ -7,6 +7,7 @@ A KiCad port: a Rust engine and CLI (`crates/`) and a web studio (`web/studio`).
 - Follow KiCad's behaviour. Differ only where the user approved it (listed in `docs/HANDOFF.md`).
 - Every decision put to the user comes with options, pros and cons, and a recommendation.
 - No new dependency (crate, npm package) without the user's approval.
+- **Always read the datasheet before designing around a chip,** never values from memory. Download it into the project (`<project>/datasheets/`) and design from it: the pin table, the absolute-maximum and recommended operating conditions, the typical application circuit and the recommended component values (often a table of feedback resistors, inductor, output capacitance and feed-forward capacitor). Every supporting part's value, voltage rating, tolerance and dielectric comes from there.
 - Parts are chosen by a parametric search of the parts database (`~/src/jlcparts/cache.sqlite3`, `docs/PARTS-CACHE.md`) plus `eda parts search` for KiCad symbol and footprint coverage, shown as a ranked shortlist. Never pick a part from memory alone.
 
 ## Verify after every design change
@@ -16,7 +17,8 @@ Run this after each batch of schematic or board edits, whether made through the 
 1. **ERC** (KiCad's checker): `target/release/eda board erc -C <project>`, or `GET /api/erc` on a running studio. Read `counts`. Every error must be fixed, or explained to the user, for example a supply that has no source *yet*.
 2. **Netlist check:** export the KiCad netlist (`POST /api/sch/netlist` with `{"format":"kicad"}`, written to `<project>/export/kicad/sch-netlist/<name>.net`). Confirm each intended net holds the pins it should. `design.json`'s `nets` are not authoritative; the exported netlist is.
 3. **DRC**, once a board outline and layout exist: `target/release/eda board drc -C <project>`.
-4. **Look at it:** take a screenshot of the sheet and check for overlaps and unreadable labels.
+4. **Check every chip against its datasheet:** each pin's connection against the pin table (including what an unused pin must do); every surrounding part against the recommended values; every capacitor's voltage rating above its net's maximum voltage with margin, and the resistors' tolerance where the datasheet asks for one; the operating ranges (input voltage, output range, duty limits, currents) against the design's. Report it as a table to the user: correct, needs fixing, worth improving.
+5. **Look at it:** take a screenshot of the sheet and check for overlaps and unreadable labels.
 
 Placement pitfall: a symbol's `at` in `add_symbol` / `move_symbol` is the **top-left corner of its bounding box**, not KiCad's anchor (`crates/engine/src/placed.rs`). Power symbols, wires, labels and texts use absolute points. Placing by KiCad anchor coordinates leaves every pin unconnected, which ERC and the netlist reveal.
 
