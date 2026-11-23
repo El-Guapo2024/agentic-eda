@@ -444,6 +444,7 @@ Import Netlist was kept out by the user's decision of 2026-10-21 until the user 
 
 ## Gates of the last main
 
+- **`40cfab2c`** (the AWS box, 2026-11-23, `task-libsym-verbatim` merged: library symbols cached verbatim, KiCad placement): `cargo check --workspace --tests` 0 warnings; web 4153 unit tests, node runner 3972, 0 failed; release build 0 warnings; Rust (`EDA_SLOW_TESTS=1`, release, workspace) 5381 passed, 0 failed, 25 ignored; parity report ok; `tools/run-all-checks.sh -j 3` 204 of 207 (on `278b364a`): `pcbmisc-v18` and `rescue-symbols` passed at `-j 1` (load flakes); `fpsym-v10` failed on main too (FF6 fitted once before the editor's library watch reloaded the footprint) and passes 3/3 with the fit retried until the image is in view (`d56e6a13`). dog_power_supply full-severity ERC: 0 `lib_symbol_mismatch` (was 87).
 - **`21d30106`** (the AWS box, 2026-11-10, batch v4 merged): web typecheck ok, 3576 unit tests; release build 0 warnings; Rust (`EDA_SLOW_TESTS=1`, release, workspace) 4939 passed, 3 failed, 25 ignored: this box's `corpus_runs_every_seed` and `kicad_cli_plots_each_layer_of_the_qa_boards_padstacks_...`, and `sim_api`'s RC/op-amp test (the race above; 3/3 alone); `tools/run-all-checks.sh -j 3` 143 passed, 0 failed of 143 in 2720 s.
 - **`8a6e5642`** (2026-11-10, v2-libs, v3-schdlg, v3-pcbmisc merged and fixed): web 3573; Rust 4917 passed, the same 3 failed; browser 139/139.
 
