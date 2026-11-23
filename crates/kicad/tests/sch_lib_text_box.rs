@@ -1,9 +1,9 @@
 //! A text box of a library symbol (`(text_box "text" ..)` in a unit's sub-symbol, `SCH_TEXTBOX` on `LAYER_DEVICE`) on a placed symbol (UI-LEFT-2 SS5, GAPS item 19).
 //!
 //! The reader of a library keeps the box (`LibConnectivity::text_boxes`) beside the rectangle the engine draws its border and fill with; the `.kicad_sch` the studio
-//! derives writes it back as KiCad's `(text_box ..)` in place of that rectangle, baked through the symbol's turn and mirror like the rest of the symbol, its text turned
-//! and justified as `OrientAndMirrorSymbolItems` does it to a placed symbol's temp copy (`eda_model::sym_textbox`) -- so kicad-cli's plots have the text, which they
-//! lost when the cache had a bare rectangle.
+//! derives writes it back as KiCad's `(text_box ..)` in place of that rectangle, in the cache entry of the library symbol as the library has it (each placed symbol
+//! carries its own turn and mirror, which `OrientAndMirrorSymbolItems` applies to the box when it is drawn) -- so kicad-cli's plots have the text, which they lost when
+//! the cache had a bare rectangle.
 //!
 //! The slow tests (`EDA_SLOW_TESTS=1`; each skips without kicad-cli) have kicad-cli plot the derived sheet to SVG and find each box's text there, with its variables
 //! resolved by the placed symbol (`${REFERENCE}`), for a test symbol in six orientations and for KiCad's own `Analog_ADC:AD574A` (`$HOME/src/kicad-libs`, or
@@ -180,17 +180,10 @@ fn the_derived_sheet_writes_each_placed_text_box_as_kicads_text_box() {
     let lib = test_symbol();
     let (m, design) = placed(&lib);
     let text = export_kicad_sch(&design, &m, &META).expect("the sheet exports");
-    // (reference, the bordered box's angle and justification, the vertical one's) -- `SCH_TEXTBOX::Plot` of each orientation: the other way after a quarter turn,
-    // the justification the library's whatever the mirror
-    let want = [
-        ("U1", ("0", "left top"), ("90", "left top")),
-        ("U2", ("90", "left top"), ("0", "left top")),
-        ("U3", ("0", "left top"), ("90", "left top")),
-        ("U4", ("0", "left top"), ("90", "left top")),
-        ("U5", ("90", "left top"), ("0", "left top")),
-        ("U6", ("90", "left top"), ("0", "left top")),
-    ];
-    for (reference, first, second) in want {
+    // (the bordered box's angle and justification, the vertical one's): the library's, in the one entry every orientation draws from
+    assert_eq!(text.matches("\t\t(symbol \"test:TB\"\n").count(), 1, "one cache entry: {text}");
+    for reference in ["U1", "U2", "U3", "U4", "U5", "U6"] {
+        let (first, second) = (("0", "left top"), ("90", "left top"));
         let entry = entry_of(&text, reference, "test:TB");
         let boxes = text_boxes(entry);
         let got: Vec<(&str, &str, &str)> = boxes.iter().map(|(t, a, j)| (t.as_str(), a.as_str(), j.as_str())).collect();
@@ -199,7 +192,7 @@ fn the_derived_sheet_writes_each_placed_text_box_as_kicads_text_box() {
         assert_eq!(entry.matches("(rectangle").count(), 1, "{reference}: {entry}");
         assert!(!entry.contains("HIDDEN"), "a box private to the Symbol Editor stays out of the sheet");
     }
-    // the unturned box: its corners baked as the body's (the body's top left at the corner the symbol is placed by, 0.635 mm in from it), the default border
+    // the box where the library has it (0.635 mm in from the body's top left), the default border
     // and no fill, its margin
     let u1 = entry_of(&text, "U1", "test:TB");
     let line = u1.lines().find(|l| l.contains("(text_box \"${REFERENCE}")).unwrap();
@@ -280,8 +273,8 @@ fn kicad_cli_plots_the_text_of_each_placed_symbols_text_box() {
 }
 
 /// The derived sheet of `lib` placed alone in `orientation`, and the same sheet as KiCad has it: the library symbol as the library draws it in the cache (`own_cache`,
-/// a `(lib_symbols ..)` block) and the symbol placed by its own origin with KiCad's turn and mirror, `(at x y angle) (mirror y)`, where the derived one has it unturned
-/// and baked. The origin is where the derived sheet puts the library's: the instance's corner and the baked offset of the origin from the box's corner.
+/// a `(lib_symbols ..)` block) and the symbol placed by its own origin with KiCad's turn and mirror, `(at x y angle) (mirror y)`, worked out here from the corner the
+/// studio places it by: the instance's corner and the turned offset of the origin from the box's corner.
 fn derived_and_kicads(lib: &LibSymbol, own_cache: &str, orientation: (u32, bool, bool)) -> (String, String) {
     let (rot, mirrored, mirror_y) = orientation;
     let at = Point { x: mm(50.8), y: mm(50.8) };
@@ -296,8 +289,11 @@ fn derived_and_kicads(lib: &LibSymbol, own_cache: &str, orientation: (u32, bool,
     let origin_y = (at.y.as_f64() + dy) / 1e6;
     let start = derived.find("\t(lib_symbols\n").unwrap();
     let end = start + derived[start..].find("\n\t)\n").unwrap() + 3;
-    let line = format!("(lib_id \"{}\") (at 50.8 50.8 0)", lib.lib_id);
-    assert!(derived.contains(&line), "{derived}");
+    // the symbol's own place, turn and mirror as the derived sheet writes them, replaced by KiCad's
+    let head = format!("(lib_id \"{}\") (at ", lib.lib_id);
+    let at = end + derived[end..].find(&head).expect("the placed symbol");
+    let line_end = at + derived[at..].find(" (unit ").unwrap();
+    let line = derived[at..line_end].to_string();
     let kicads = format!("{}\t(lib_symbols\n{own_cache}\n\t){}", &derived[..start], &derived[end..]).replace(
         &line,
         &format!("(lib_id \"{}\") (at {origin:.4} {origin_y:.4} {}){}", lib.lib_id, turn / 1000, if mirror { " (mirror y)" } else { "" }),
@@ -313,7 +309,7 @@ fn test_symbol_cache() -> String {
 }
 
 #[test]
-fn kicad_cli_draws_each_baked_text_box_as_it_draws_the_library_symbol_turned_and_mirrored() {
+fn kicad_cli_draws_each_text_box_of_the_derived_sheet_as_it_draws_the_library_symbol_turned_and_mirrored() {
     let Some(cli) = slow() else { return };
     let lib = test_symbol();
     let dir = scratch("parity");

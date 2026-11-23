@@ -167,7 +167,9 @@ fn a_file_with_user_fields_reads_back_with_their_texts_their_looks_and_their_pla
     assert_eq!(sch.user_fields["U1"].len(), 2, "the four standard fields are not user fields");
     let placed = &sch.field_layout["U1"];
     let mpn = placed.iter().find(|p| p.name == "MPN").expect("the place of MPN");
-    assert_eq!((mpn.dx, mpn.dy), (mm(12.7), mm(-15.24)));
+    // in the frame of the symbol's origin as the file has it, KiCad's (the library symbol's `(0, 0)`), which is the box's corner moved by `(-x0, y1)`
+    let (x0, _, _, y1) = eda_engine::geometry::real_symbol_bbox(&gate(), 1);
+    assert_eq!((mpn.dx, mpn.dy), (mm(12.7) + eda_model::units::sch_from_mm(x0), mm(-15.24) - eda_model::units::sch_from_mm(y1)));
     assert!(mpn.visible && mpn.bold && mpn.italic && mpn.name_shown && !mpn.no_autoplace);
     assert_eq!((mpn.h, mpn.v, mpn.size_nm, mpn.angle), (TextJustify::Left, TextVAlign::Center, mm(2.0), 0));
     let maker = placed.iter().find(|p| p.name == "Manufacturer").expect("the place of Manufacturer");

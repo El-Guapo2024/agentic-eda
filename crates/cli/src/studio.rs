@@ -2506,7 +2506,8 @@ fn schematic_json_with(design: &eda_model::ir::Design, model: &eda_model::Constr
                             // a pin on no net is on its own `unconnected-(..)` net (`SCH_PIN::GetDefaultNetName( .., true )`: a no-connect pin, a pin wired to nothing; UI-LEFT-3 P3-30)
                             let net = net_of_pin(&pin_net, &reference, &pin.number).map(str::to_string).unwrap_or_else(|| {
                                 let unit = model.symbol_links.get(&reference).and_then(|l| l.units.get(&pin.number)).map(String::as_str);
-                                eda_engine::nets::unconnected_net_name(&format!("{reference}.{}", pin.number), pin.name.as_deref(), unit)
+                                let shown = eda_model::SymbolLink::shown_pin_name(model.symbol_links.get(&reference), &pin.number, pin.name.as_deref());
+                                eda_engine::nets::unconnected_net_name(&format!("{reference}.{}", pin.number), shown, unit)
                             });
                             let mut j = json!({ "number": pin.number, "name": pin.name, "kind": pin.kind, "net": net });
                             // the alternate the pin keeps (`SCH_PIN::SetAlt`), its shown name (`GetShownName`), for the Net Navigator's line (r7 A7-M1)

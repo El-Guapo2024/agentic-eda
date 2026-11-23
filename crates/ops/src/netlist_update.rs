@@ -449,7 +449,7 @@ impl<'c> Updater<'c> {
         }
         let Some(part) = b.model.part(reference) else { return String::new() };
         let Some(p) = part.pins.iter().find(|p| p.number == number) else { return String::new() };
-        eda_engine::nets::unconnected_net_name(&pin, p.name.as_deref(), link.units.get(number).map(String::as_str))
+        eda_engine::nets::unconnected_net_name(&pin, SymbolLink::shown_pin_name(Some(&link), number, p.name.as_deref()), link.units.get(number).map(String::as_str))
     }
 
     /// `PAD::GetPinType` as the board has it (the link's, or a pad edit's).
@@ -472,7 +472,7 @@ impl<'c> Updater<'c> {
         // a pin the board names `unconnected-(..)` by itself is left on no net: the board file says the same
         let own = {
             let link = self.link_of(b, reference);
-            b.model.part(reference).and_then(|p| p.pins.iter().find(|p| p.number == number)).map(|p| eda_engine::nets::unconnected_net_name(&pin, p.name.as_deref(), link.units.get(number).map(String::as_str)))
+            b.model.part(reference).and_then(|p| p.pins.iter().find(|p| p.number == number)).map(|p| eda_engine::nets::unconnected_net_name(&pin, SymbolLink::shown_pin_name(Some(&link), number, p.name.as_deref()), link.units.get(number).map(String::as_str)))
         };
         // (a number two pads have keeps the name: its pads may be on two nets, each named, `_1`)
         let shared = self.footprint_of(b, reference).is_some_and(|f| f.pads.iter().filter(|p| p.number == number).count() > 1);

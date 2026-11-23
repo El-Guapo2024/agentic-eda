@@ -144,6 +144,35 @@ pub fn list_symbol_libraries(lib_root: &Path) -> Vec<String> {
     names
 }
 
+/// The library at `path` as the editable definitions its symbols are (`eda_model::ir::SymbolLibrarySection`, named by their bare names), cached by the
+/// library's stamp as [`load_library_table`] is: what [`library_symbol_of`] flattens.
+fn load_library_section(path: &Path) -> Result<std::sync::Arc<eda_model::ir::SymbolLibrarySection>, String> {
+    type Sections = HashMap<PathBuf, (Option<std::time::SystemTime>, std::sync::Arc<eda_model::ir::SymbolLibrarySection>)>;
+    static CACHE: OnceLock<Mutex<Sections>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let stamp = crate::symbol_library_modified(path);
+    if let Some(section) = cache.lock().ok().and_then(|g| g.get(path).filter(|(s, _)| *s == stamp).map(|(_, t)| t.clone())) {
+        return Ok(section);
+    }
+    let text = crate::read_symbol_library_text(path)?;
+    let parsed = crate::symbol_import::parse_library_symbols(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let section = std::sync::Arc::new(eda_model::ir::SymbolLibrarySection { symbols: parsed.symbols, ..Default::default() });
+    if let Ok(mut g) = cache.lock() {
+        g.insert(path.to_path_buf(), (stamp, section.clone()));
+    }
+    Ok(section)
+}
+
+/// The library symbol `symbol_name` of the library at `path` as the schematic caches it: whole (every field with its place and look, the flags) and flat
+/// (`LIB_SYMBOL::Flatten`, what `SCH_SCREEN::Append` puts in the sheet's cache), named `lib_id`. `None` when the library cannot be read or has no such
+/// symbol (or the symbol's parent is missing).
+fn library_symbol_of(path: &Path, symbol_name: &str, lib_id: &str) -> Option<eda_model::ir::LibrarySymbol> {
+    let section = load_library_section(path).ok()?;
+    let mut flat = section.flatten(symbol_name).ok()?;
+    flat.lib_id = lib_id.to_string();
+    Some(flat)
+}
+
 /// The symbol table of the library at `path`, a `.kicad_sym` file or a folder library (`read_symbol_library_text`), cached.
 fn load_library_table(path: &Path) -> Result<std::sync::Arc<LibraryTable>, String> {
     let stamp = crate::symbol_library_modified(path);
@@ -679,8 +708,12 @@ pub fn resolve_library_symbols_with(model: &mut ConstraintModel, mut find: impl 
                 if let Some((_, symbol_name)) = lib_id.split_once(':') {
                     if let Some(sym) = table.get(symbol_name) {
                         let mut sym = sym.clone();
-                        sym.lib_id = lib_id;
+                        sym.lib_id = lib_id.clone();
                         model.symbols.push(sym);
+                        // and the symbol whole, as the schematic's cache embeds it (`ConstraintModel::library_symbols`)
+                        if let Some(whole) = library_symbol_of(&path, symbol_name, &lib_id) {
+                            model.library_symbols.insert(lib_id, whole);
+                        }
                     }
                     // A file that parses but does not contain this exact
                     // symbol name is not a warning: `symbol_of` falls back

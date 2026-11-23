@@ -413,6 +413,7 @@ pub fn import_kicad_pcb(text: &str) -> Result<(Design, ConstraintModel, ImportNo
         installed_footprints: Default::default(),
         symbols: vec![],
         symbol_sim_fields: Default::default(),
+        library_symbols: Default::default(),
         board,
         allow: Default::default(),
         solver: Default::default(),

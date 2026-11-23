@@ -342,6 +342,8 @@ fn publish_overlay(design: &eda_model::ir::Design, model: &mut ConstraintModel) 
             let Ok(flat) = lib.flatten(&lib_sym.lib_id) else { continue };
             model.symbols.retain(|s| s.lib_id != lib_sym.lib_id);
             model.symbols.push(flat.to_engine_symbol());
+            // the schematic's cache embeds it whole (`ConstraintModel::library_symbols`)
+            model.library_symbols.insert(lib_sym.lib_id.clone(), flat);
         }
     }
 }
@@ -857,12 +859,24 @@ fn pin_alternates_by_pin(design: &eda_model::ir::Design) -> std::collections::BT
 }
 
 /// "REF.PIN" -> the pin's name, for the names KiCad gives a net nothing drives (`Net-(U1-PA0)`): the part's own pin names.
-fn shown_pin_names(model: &ConstraintModel) -> std::collections::BTreeMap<String, String> {
+fn shown_pin_names(design: &eda_model::ir::Design, model: &ConstraintModel) -> std::collections::BTreeMap<String, String> {
+    // the library symbol each part is placed from (its first placed symbol's), whose pins' names the sheet shows when it is cached whole
+    let mut lib_ids: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for sch in design.schematic.iter().chain(design.sheet_contents.iter().flat_map(|c| c.values())) {
+        for s in &sch.symbols {
+            lib_ids.entry(s.id.as_str()).or_insert(s.lib_id.as_str());
+        }
+    }
     let mut names = std::collections::BTreeMap::new();
     for part in &model.parts {
-        for pin in &part.pins {
-            if let Some(name) = pin.name.as_ref().filter(|n| !n.is_empty()) {
-                names.insert(format!("{}.{}", part.reference, pin.number), name.clone());
+        let drawn = lib_ids.get(part.reference.as_str()).filter(|l| !l.is_empty()).map(|l| model.drawn_pin_names(l, part));
+        for (i, pin) in part.pins.iter().enumerate() {
+            let name = match &drawn {
+                Some(d) => d[i].clone(),
+                None => pin.name.clone().filter(|n| !n.is_empty()),
+            };
+            if let Some(name) = name {
+                names.insert(format!("{}.{}", part.reference, pin.number), name);
             }
         }
     }
@@ -871,7 +885,7 @@ fn shown_pin_names(model: &ConstraintModel) -> std::collections::BTreeMap<String
 
 /// [`trace_design`] with what KiCad names the nets by: the parts' pin names, the design's bus aliases, and which power symbols are global power pins.
 pub(crate) fn trace_kicad_names(design: &mut eda_model::ir::Design, model: &ConstraintModel) -> Vec<eda_engine::nets::TracedNet> {
-    let mut pin_names = shown_pin_names(model);
+    let mut pin_names = shown_pin_names(design, model);
     // a bus's members: its vector, its group, the design's aliases (`SCH_CONNECTION::ConfigureFromLabel`)
     let aliases = design.bus_aliases.clone();
     let members = move |name: &str| eda_kicad::expand_bus_members(name, &aliases);

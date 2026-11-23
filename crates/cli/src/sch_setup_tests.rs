@@ -476,8 +476,9 @@ fn compare_symbol_with_library_reaches_the_project_and_undoes() {
                     _ => {}
                 }
             }
-            let symbol = sch[at..end].replacen("(symbol \"Device:R\"", "(symbol \"R\"", 1).replacen("(property \"Value\" \"R\" (at 0 0 0)", "(property \"Value\" \"R\" (at 2.54 0 0)", 1);
-            assert!(symbol.contains("(at 2.54 0 0)"), "{symbol}");
+            // (the embedded copy is the library's: its Value at 0 0, upright along the body)
+            let symbol = sch[at..end].replacen("(symbol \"Device:R\"", "(symbol \"R\"", 1).replacen("(property \"Value\" \"R\" (at 0 0 90)", "(property \"Value\" \"R\" (at 2.54 0 90)", 1);
+            assert!(symbol.contains("(at 2.54 0 90)"), "{symbol}");
             std::fs::write(derived.join("Device.kicad_sym"), format!("(kicad_symbol_lib (version 20241209) (generator \"eda\")\n{symbol}\n)\n")).unwrap();
             std::fs::write(derived.join("sym-lib-table"), "(sym_lib_table (version 7)\n  (lib (name \"Device\")(type \"KiCad\")(uri \"${KIPRJMOD}/Device.kicad_sym\")(options \"\")(descr \"\"))\n)\n").unwrap();
             let cli = eda_kicad_engine::find_cli().unwrap();

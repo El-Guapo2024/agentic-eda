@@ -435,7 +435,9 @@ fn export_screen_inner(design: &Design, model: &ConstraintModel, meta: &ExportMe
     }
     writeln!(out, "\t)").unwrap();
 
-    // The symbols whose pins Swap Pins moved keep a copy of their own in the cache (`lib_name`), one per placed symbol, named `<symbol>_<n>`.
+    // The symbols whose pins Swap Pins moved keep a copy of their own in the cache (`lib_name`), one per placed symbol, named `<symbol>_<n>`
+    // (`SCH_SCREEN::Append`: "the original library symbol may have changed ... a new name must be created"). Every other symbol shares its library
+    // symbol's one entry, which holds the library symbol as the library has it: the turn, mirror and place are the placed symbol's own.
     let mut cache_names: BTreeMap<(String, u32), String> = BTreeMap::new();
     let mut cache_counts: BTreeMap<String, u32> = BTreeMap::new();
     // the power symbols' renamed entries are the design's (`SchExtras::power_lib_names`): the copies made here are numbered after them
@@ -455,78 +457,12 @@ fn export_screen_inner(design: &Design, model: &ConstraintModel, meta: &ExportMe
         *n += 1;
         cache_names.insert((sym.id.clone(), sym.unit), format!("{bare}_{n}"));
     }
-    // A symbol a sheet path draws as another unit (`SchExtras::path_units`, r2 B-M4) is written at the corner of its own unit's box, so its copy bakes every
-    // unit through it and from that one corner: kicad-cli then draws the other unit's pins where the library puts them about the symbol's origin (a copy
-    // per symbol, as for Swap Pins).
-    let mut corner_units: BTreeMap<(String, u32), u32> = BTreeMap::new();
-    for sym in &symbols {
-        if sch.extras.path_units.get(&eda_model::ir::field_key(&sym.id, sym.unit)).is_none_or(|m| m.is_empty()) {
-            continue;
-        }
-        corner_units.insert((sym.id.clone(), sym.unit), sym.unit);
-        if cache_names.contains_key(&(sym.id.clone(), sym.unit)) {
-            continue;
-        }
-        let lib_id = sym_lib_id(sym);
-        let bare = lib_id.rsplit(':').next().unwrap_or(&lib_id).to_string();
-        let n = cache_counts.entry(bare.clone()).or_insert(0);
-        *n += 1;
-        cache_names.insert((sym.id.clone(), sym.unit), format!("{bare}_{n}"));
-    }
-    // Every symbol is written at angle 0 with its library symbol baked through its own turn and mirror, and the cache holds one entry per
-    // `lib_id`, baked through the first reference that uses it: another reference of that `lib_id` turned or mirrored otherwise would be drawn
-    // (and connected, by kicad-cli) the first one's way. Such a reference gets a copy of its own in the cache, baked through its own units, as a
-    // symbol whose pins Swap Pins moved does (KiCad's `SCH_SCREEN::Append` names a cache copy `<symbol>_<n>` and points the instance at it with
-    // `(lib_name ...)`); references that are turned alike share one copy.
-    let transform = |s: &SymbolInstance| (s.rot % 360_000, s.mirrored, s.mirror_y);
-    let mut representative_of: BTreeMap<String, &str> = BTreeMap::new();
-    for sym in &symbols {
-        representative_of.entry(sym_lib_id(sym)).or_insert(sym.id.as_str());
-    }
-    let mut shared_copies: BTreeMap<(String, Vec<(u32, (u32, bool, bool))>), String> = BTreeMap::new();
-    let mut references: Vec<&str> = symbols.iter().map(|s| s.id.as_str()).collect();
-    references.dedup();
-    for reference in references {
-        let units: Vec<&SymbolInstance> = symbols.iter().filter(|s| s.id == reference).copied().collect();
-        let lib_id = sym_lib_id(units[0]);
-        let rep = representative_of[&lib_id];
-        if rep == reference || units.iter().any(|u| cache_names.contains_key(&(u.id.clone(), u.unit))) {
-            continue;
-        }
-        let rep_units: Vec<&SymbolInstance> = symbols.iter().filter(|s| s.id == rep).copied().collect();
-        let default_baker = rep_units.iter().find(|s| s.unit == 1).copied().unwrap_or(rep_units[0]);
-        let baker = |unit: u32| rep_units.iter().find(|s| s.unit == unit).copied().unwrap_or(default_baker);
-        if units.iter().all(|u| transform(u) == transform(baker(u.unit))) {
-            continue;
-        }
-        let mut signature: Vec<(u32, (u32, bool, bool))> = units.iter().map(|u| (u.unit, transform(u))).collect();
-        signature.sort();
-        let name = shared_copies.entry((lib_id.clone(), signature)).or_insert_with(|| {
-            let bare = lib_id.rsplit(':').next().unwrap_or(&lib_id).to_string();
-            let n = cache_counts.entry(bare.clone()).or_insert(0);
-            *n += 1;
-            format!("{bare}_{n}")
-        });
-        for u in &units {
-            cache_names.insert((u.id.clone(), u.unit), name.clone());
-        }
-    }
 
     // ---- lib_symbols ----
     writeln!(out, "\t(lib_symbols").unwrap();
     for lib_id in &lib_ids {
-        if let Some((part, representative)) = symbols.iter().find_map(|s| (sym_lib_id(s) == *lib_id).then(|| (parts_by_ref[s.id.as_str()], *s))) {
-            // Every placed unit of *this one reference* (not just the first
-            // instance this lib_id happened to match) -- a multi-unit part
-            // embeds all of them as sibling `_<unit>_1` sub-blocks of the
-            // same `lib_symbols` entry, see `write_regular_lib_symbol`'s own
-            // doc. Two different references sharing one real `lib_id`
-            // (`CIN`/`COUT` both `Device:C`) still collapse onto this same
-            // representative's own transform, the pre-existing simplification
-            // this exporter has always made for that case (see `bare_name`'s
-            // own doc below) -- multi-unit does not make that any worse.
-            let instances: Vec<&SymbolInstance> = symbols.iter().filter(|s| s.id == representative.id).copied().collect();
-            write_regular_lib_symbol(&mut out, lib_id, &instances, part, model);
+        if let Some(part) = symbols.iter().find_map(|s| (sym_lib_id(s) == *lib_id).then(|| parts_by_ref[s.id.as_str()])) {
+            write_regular_lib_symbol(&mut out, lib_id, part, model);
         } else {
             // A power symbol (never a bare part): `model.symbol_of` always
             // resolves it, real library first, then `symbol::builtin`'s
@@ -550,15 +486,9 @@ fn export_screen_inner(design: &Design, model: &ConstraintModel, meta: &ExportMe
         let resolved = model.symbol_of(lib_id).unwrap_or_else(|| eda_model::symbol::builtin(lib_id).expect("power lib_id always resolves"));
         write_power_lib_symbol_named(&mut out, name, lib_id.rsplit(':').next().unwrap_or(lib_id), name, &resolved, local);
     }
-    let mut written_copies: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for sym in &symbols {
         let Some(name) = cache_names.get(&(sym.id.clone(), sym.unit)) else { continue };
-        if !written_copies.insert(name.as_str()) {
-            continue; // a copy references turned alike share, or one a multi-unit reference's other unit wrote
-        }
-        let corner_unit = corner_units.get(&(sym.id.clone(), sym.unit)).copied();
-        let instances: Vec<&SymbolInstance> = if corner_unit.is_some() { vec![*sym] } else { symbols.iter().filter(|s| s.id == sym.id).copied().collect() };
-        write_lib_symbol_entry(&mut out, name, &sym_lib_id(sym), &instances, parts_by_ref[sym.id.as_str()], model, Some((sch, sym.id.as_str())), corner_unit);
+        write_lib_symbol_entry(&mut out, name, &sym_lib_id(sym), parts_by_ref[sym.id.as_str()], model, Some((sch, sym.id.as_str())));
     }
     writeln!(out, "\t)").unwrap();
 
@@ -571,8 +501,9 @@ fn export_screen_inner(design: &Design, model: &ConstraintModel, meta: &ExportMe
         let part = parts_by_ref[sym.id.as_str()];
         let lib_id = sym_lib_id(sym);
         let resolved = model.placed_symbol_of(&lib_id);
-        let x = sch_mm(sym.at.x);
-        let y = sch_mm(sym.at.y);
+        // where KiCad's origin of the symbol is, and its turn and mirror (`SCH_IO_KICAD_SEXPR::saveSymbol`: `(at x y angle)`, `(mirror x|y)`)
+        let (anchor, angle, mirror) = kicad_placement(sch, sym, part, model);
+        let (x, y) = (sch_mm(anchor.x), sch_mm(anchor.y));
         // each placed unit is a symbol of its own with a uuid of its own (`SCH_SYMBOL::m_Uuid`): `ResolveItem` finds unit B of a cross-reference by it
         let uuid = duid_for(&format!("sym:{}", eda_model::ir::field_key(&sym.id, sym.unit)), &sym.id);
         // The body style the symbol is placed in: `(convert N)` (the token of a file before KiCad 10, which reads it as `body_style`, `SCH_SYMBOL::SetBodyStyle`),
@@ -582,7 +513,7 @@ fn export_screen_inner(design: &Design, model: &ConstraintModel, meta: &ExportMe
         let body_style = real_symbol.as_ref().map_or(1, |s| sch.body_style_of(sym).min(s.body_style_count()));
         let convert = if body_style > 1 { format!(" (convert {body_style})") } else { String::new() };
         let lib_name = cache_names.get(&(sym.id.clone(), sym.unit)).map(|n| format!(" (lib_name {})", sexpr_str(n))).unwrap_or_default();
-        writeln!(out, "\t(symbol{lib_name} (lib_id {}) (at {x} {y} 0) (unit {}){convert}", sexpr_str(&lib_id), sym.unit).unwrap();
+        writeln!(out, "\t(symbol{lib_name} (lib_id {}) (at {x} {y} {angle}){mirror} (unit {}){convert}", sexpr_str(&lib_id), sym.unit).unwrap();
         // The attributes `SCH_EDIT_TOOL::SetAttribute` toggles (Do not Populate, Exclude from BOM / Board / Simulation): kicad-cli's BOM, netlist and ERC read them from here.
         let yes_no = |b: bool| if b { "yes" } else { "no" };
         writeln!(
@@ -617,13 +548,15 @@ fn export_screen_inner(design: &Design, model: &ConstraintModel, meta: &ExportMe
             }
         }
         let owner_key = eda_model::ir::field_key(&sym.id, sym.unit);
+        // each with the angle and justification it has in the symbol's frame, which the symbol's turn and mirror draw as it is on the sheet
+        let (turn, mirrored) = eda_engine::symgeom::kicad_turn(sym.rot, sym.mirrored, sym.mirror_y);
         for f in &shown {
-            write_page_field_of(&mut out, sch, &owner_key, f);
+            write_page_field_of(&mut out, sch, &owner_key, &eda_engine::fields::stored_on_symbol(f, turn, mirrored));
         }
         // The library symbol's simulation fields the symbol has none of (`SCH_SYMBOL` gets every field of its library symbol when it is placed), hidden, so
         // kicad-cli's SPICE netlist models a `Simulation_SPICE` source or transistor the way KiCad does. A sheet read from a KiCad file has its symbols' own.
         for (name, text) in sim_fields_written(sch, &lib_id, model, &shown) {
-            write_property(&mut out, name, text, sch_mm(sym.at.x).parse().unwrap_or(0.0), sch_mm(sym.at.y).parse().unwrap_or(0.0), true);
+            write_property(&mut out, name, text, anchor.x.mm(), anchor.y.mm(), true);
         }
         // Only this instance's own unit's pins (plus any `unit == 0`
         // common-to-every-unit pin) -- a multi-unit instance's pin-uuid
@@ -1230,13 +1163,17 @@ pub fn symbol_links(design: &Design, model: &ConstraintModel) -> BTreeMap<String
             let resolved = model.placed_symbol_of(&lib_id);
             // the pins this symbol draws: its unit's and those of every unit (a pin of a unit no symbol places is in no netlist)
             let drawn = |number: &str| resolved.as_ref().filter(|r| r.unit_count > 1).and_then(|r| r.pin_by_number(number)).is_none_or(|p| p.unit == 0 || p.unit == sym.unit);
+            // the names the pins are drawn with: the library's when the symbol is cached whole, else the part's
+            let pin_names = model.drawn_pin_names(&lib_id, part);
+            let name_of = |pin: &eda_model::Pin| part.pins.iter().position(|p| std::ptr::eq(p, pin)).and_then(|i| pin_names[i].clone());
             if let Some(link) = out.get_mut(&reference) {
                 // a part's later units: the first one's symbol is the footprint's (`GetKIIDs().front()`); their pins join its
                 for pin in part.pins.iter().filter(|p| drawn(&p.number)) {
                     let pin_type = resolve_pin_electrical_type(pin, resolved.as_ref());
                     // `NETLIST_EXPORTER_XML`: `baseName.IsEmpty() ? num : baseName + "_" + num`, a legacy pin's `~` a name like any other
-                    let function = pin.name.as_deref().filter(|n| !n.is_empty()).map(|n| format!("{n}_{}", pin.number)).unwrap_or_default();
+                    let function = name_of(pin).map(|n| format!("{n}_{}", pin.number)).unwrap_or_default();
                     link.pins.entry(pin.number.clone()).or_insert((function, pin_type));
+                    link.pin_names.entry(pin.number.clone()).or_insert_with(|| name_of(pin).unwrap_or_default());
                     link.units.entry(pin.number.clone()).or_insert_with(|| format!("{reference}{}", resolved.as_ref().map_or_else(|| subpart.sub_reference(sym.unit, true), |r| r.sub_reference_in(sym.unit, &subpart, true))));
                 }
                 continue;
@@ -1263,8 +1200,7 @@ pub fn symbol_links(design: &Design, model: &ConstraintModel) -> BTreeMap<String
                 .iter()
                 .filter(|pin| drawn(&pin.number))
                 .map(|pin| {
-                    let name = pin.name.as_deref().filter(|n| !n.is_empty());
-                    let function = name.map(|n| format!("{n}_{}", pin.number)).unwrap_or_default();
+                    let function = name_of(pin).map(|n| format!("{n}_{}", pin.number)).unwrap_or_default();
                     // `+no_connect` when the net has a no-connect flag (`EXPORT_NET::hasNoConnect`: the subgraph's `GetNoConnect()` is a `SCH_NO_CONNECT`).
                     // **Differs** where KiCad's answer hangs on the order of the subgraph's items: `resolveAllDrivers` keeps the last of the flag and a
                     // no-connect pin as the subgraph's, and for a no-connect pin on a flag kicad-cli 25ec2335 says plain `no_connect`, which this gives.
@@ -1289,7 +1225,8 @@ pub fn symbol_links(design: &Design, model: &ConstraintModel) -> BTreeMap<String
                 None => BTreeMap::new(),
             };
             let uuid = duid_plain(&format!("{seed}sym:{}", eda_model::ir::field_key(&sym.id, sym.unit)));
-            out.insert(reference.clone(), eda_model::SymbolLink { path: format!("{uuids}/{uuid}"), sheetname: names.clone(), sheetfile: e.file.clone(), fields, pins, units, component_classes: None });
+            let pin_names = part.pins.iter().filter(|pin| drawn(&pin.number)).map(|pin| (pin.number.clone(), name_of(pin).unwrap_or_default())).collect();
+            out.insert(reference.clone(), eda_model::SymbolLink { path: format!("{uuids}/{uuid}"), sheetname: names.clone(), sheetfile: e.file.clone(), fields, pins, units, component_classes: None, pin_names });
         }
     }
     out
@@ -1302,6 +1239,32 @@ pub fn export_kicad_sch_tree_mapped(design: &Design, model: &ConstraintModel, me
     let r = export_kicad_sch_tree(design, model, meta, root_filename);
     let map = take_uuid_map();
     r.map(|files| (files, map))
+}
+
+/// Where KiCad has the placed symbol `sym`: its origin on the sheet (the library symbol's `(0, 0)`), its angle in degrees and its `(mirror ..)` token
+/// (with its leading space, empty for none), as `SCH_IO_KICAD_SEXPR::saveSymbol` writes them (`(at x y angle)`, then `(mirror x)` or `(mirror y)`).
+///
+/// A sheet this project drew places a symbol by the top-left corner of its box (`eda_engine::placed::corner_symbol`): the origin is that corner moved by
+/// the library symbol's own `(-x0, -y1)` (the corner in the library's frame, of the unit and body style it is drawn in), turned and mirrored as the symbol
+/// is -- what Copy gives KiCad's clipboard (`sch_clipboard`), and the inverse of `sch_sheets::place_by_box_corner`. A part with no library symbol is the
+/// generic box, whose origin is its corner; a sheet read from a `.kicad_sch` keeps KiCad's origins. `SCH_SYMBOL::SetOrientation` has one mirror at a time:
+/// both mirrors are the half turn they make.
+fn kicad_placement(sch: &eda_model::ir::SchematicSection, sym: &SymbolInstance, part: &Part, model: &ConstraintModel) -> (eda_model::ir::Point, u32, &'static str) {
+    let (mut rot, mut mirrored, mut mirror_y) = (sym.rot % 360_000, sym.mirrored, sym.mirror_y);
+    if mirrored && mirror_y {
+        (rot, mirrored, mirror_y) = ((rot + 180_000) % 360_000, false, false);
+    }
+    let mirror = if mirrored { " (mirror y)" } else if mirror_y { " (mirror x)" } else { "" };
+    let angle = rot / 1000;
+    if sch.imported_from_kicad {
+        return (sym.at, angle, mirror);
+    }
+    let Some(lib) = model.real_symbol_of(&sym_lib_id(sym), part) else { return (sym.at, angle, mirror) };
+    let style = sch.body_style_of(sym).min(lib.body_style_count());
+    let drawn = if style > 1 { lib.in_style(style).into_owned() } else { lib };
+    let (x0, _, _, y1) = eda_engine::geometry::real_symbol_bbox(&drawn, sym.unit);
+    let (dx, dy) = eda_model::sch_clipboard::place_offset_nm(rot as f64 / 1000.0, mirrored, mirror_y, (-x0, -y1));
+    (eda_model::ir::Point { x: sym.at.x + dx, y: sym.at.y + dy }, angle, mirror)
 }
 
 /// A `SymbolInstance`'s lib_id, with the pre-`lib_id`-field
@@ -1566,109 +1529,34 @@ fn write_property_looking(out: &mut String, key: &str, value: &str, x: f64, y: f
     }
 }
 
-/// Feeds a real library symbol's own local point (library frame, mm, +y
-/// **up** -- [`eda_model::symbol::SPoint`]'s own convention) through
-/// [`baked_local`]: first shifted into the same sheet-frame,
-/// box-corner-relative local convention [`local_port_point`]/
-/// [`local_stub_tip`] already use for the synthetic path, then given the
-/// same rotation/mirror treatment, so a real pin/graphic composes correctly
-/// if a rotated/mirrored instance is ever emitted (`derive_schematic` never
-/// emits one today -- see this module's own doc comment).
+/// Embeds one part-backed symbol's library symbol in the sheet's `(lib_symbols ..)` cache, as `SCH_SCREEN::Append` caches the library symbol of a symbol
+/// it places and `SCH_IO_KICAD_SEXPR_LIB_CACHE::SaveSymbol` writes it: named by its `lib_id`, whole (every field with its place and look, the flags) and
+/// in the library's own frame -- each placed symbol carries its own place, turn and mirror (`kicad_placement`). One entry per `lib_id`, whichever symbols
+/// place it, so kicad-cli's ERC finds the copy equal to the library's (`ERC_TESTER::TestLibSymbolIssues`, `ERCE_LIB_SYMBOL_MISMATCH`).
 ///
-/// `(x0, y1)` is the real symbol's own box corner in *library* frame --
-/// [`eda_engine::geometry::real_symbol_bbox`]'s own `(x0, _, _, y1)`, the
-/// same corner `node_size`/`build_ports` already measured this part's box
-/// and every pin's `Port::offset` from. This instance's own `sym.at` *is*
-/// that corner (not the library's `(0,0)` origin -- a real symbol's origin
-/// is almost never its own box's top-left), so a real point has to be
-/// shifted by it before it means anything relative to `sym.at`: `p.x - x0`
-/// along library +x (untouched by the sheet's y-flip), `y1 - p.y` along
-/// library +y (flipped, since library "up" is sheet "into the box" from the
-/// top) -- the exact shift [`eda_engine::geometry::build_ports_from_real_symbol`]'s
-/// own `body_x - x0` / `y1 - body_y` offsets already use, and
-/// [`eda_engine::geometry::nc_pin_local_points`]'s real-symbol branch
-/// already applies for a `nc`-kind pin. Skipping this shift (as an earlier
-/// version of this function did, treating `p` as already box-corner
-/// relative) draws a real pin exactly `(x0, y1)` away from wherever its own
-/// wire/power-symbol stub actually terminates -- confirmed empirically:
-/// `Device:C`'s box corner sits 2.54mm from its library origin, and
-/// `CIN`/`COUT`'s power-flagged pin landed 2.54mm/3.81mm off its own
-/// GND power symbol until this shift was added.
-fn baked_real_point(sym: &SymbolInstance, width_nm: f64, x0: f64, y1: f64, p: eda_model::symbol::SPoint) -> eda_model::symbol::SPoint {
-    let (x, y) = baked_local(sym, width_nm, (p.x - x0) * 1e6, (y1 - p.y) * 1e6);
-    eda_model::symbol::SPoint::new(x, y)
-}
-
-/// A real pin's own `angle_deg`, composed with the instance's mirror and turn the
-/// same way [`baked_real_point`] composes position. Mirroring is a flip across a
-/// vertical axis, so it swaps East/West (0<->180) and leaves North/South
-/// (90/270) alone -- the standard `angle -> 180 - angle` reflection -- and a
-/// turn adds its own angle (a symbol turned half a turn has every pin pointing
-/// the other way: a pin line that ran in from the left runs in from the right).
-fn baked_real_angle(sym: &SymbolInstance, angle_deg: f64) -> f64 {
-    // KiCad's `TRANSFORM`: the turn (counter-clockwise on the sheet, so an angle of the library's y-up frame grows by it), then the left-right mirror
-    // (`angle -> 180 - angle`); a top-bottom mirror is folded into a half turn and a left-right one (`symgeom::kicad_turn`)
-    let (rot, mirrored) = eda_engine::symgeom::kicad_turn(sym.rot, sym.mirrored, sym.mirror_y);
-    let turned = angle_deg + rot as f64 / 1000.0;
-    (if mirrored { 180.0 - turned } else { turned }).rem_euclid(360.0)
-}
-
-/// [`write_symbol_graphic`]'s input, but with every point run through
-/// [`baked_real_point`]/[`baked_real_angle`] first -- i.e. the same
-/// graphic, placed the way *this* instance's own rotation/mirror would
-/// draw it, in the on-disk library-frame convention [`write_symbol_graphic`]
-/// itself expects. `unit`/`stroke_mm`/`filled`/`size_mm`/`text` carry no
-/// position and pass through untouched.
-fn baked_graphic(g: &eda_model::SymbolGraphic, sym: &SymbolInstance, width_nm: f64, x0: f64, y1: f64) -> eda_model::SymbolGraphic {
-    use eda_model::SymbolGraphic::*;
-    let p = |pt| baked_real_point(sym, width_nm, x0, y1, pt);
-    match *g {
-        Rectangle { unit, start, end, stroke_mm, filled } => Rectangle { unit, start: p(start), end: p(end), stroke_mm, filled },
-        Polyline { unit, ref pts, stroke_mm, filled } => Polyline { unit, pts: pts.iter().map(|&pt| p(pt)).collect(), stroke_mm, filled },
-        Circle { unit, center, radius_mm, stroke_mm, filled } => Circle { unit, center: p(center), radius_mm, stroke_mm, filled },
-        Arc { unit, start, mid, end, stroke_mm, filled } => Arc { unit, start: p(start), mid: p(mid), end: p(end), stroke_mm, filled },
-        Text { unit, ref text, at, angle_deg, size_mm } => Text { unit, text: text.clone(), at: p(at), angle_deg: baked_real_angle(sym, angle_deg), size_mm },
+/// The symbol as its library has it (`ConstraintModel::library_symbols`) when the part is drawn with it; otherwise (a built-in symbol, a generated
+/// one, a part whose pins the library symbol does not all have and is drawn as the generic box) the one [`write_lib_symbol_entry`] makes of what the
+/// model resolves. Either way `eda_engine::geometry`'s `node_size`/`build_ports` measured the part's box and ports from the same symbol, so a wire's
+/// stub tip and the pin KiCad draws meet.
+fn write_regular_lib_symbol(out: &mut String, lib_id: &str, part: &Part, model: &ConstraintModel) {
+    if let Some(whole) = model.library_symbols.get(lib_id).filter(|_| model.cached_whole(lib_id, part).is_some()) {
+        let mut block = String::new();
+        crate::symbol_lib::write_symbol_named(&mut block, whole, lib_id);
+        for line in block.lines() {
+            writeln!(out, "\t{line}").unwrap();
+        }
+        return;
     }
+    write_lib_symbol_entry(out, lib_id, lib_id, part, model, None);
 }
 
-/// Embeds one part-backed symbol's `lib_symbol` definition: when a real
-/// library symbol resolved for `lib_id`, its own graphics and pins, drawn
-/// verbatim (baked through this instance's own rotation/mirror -- see
-/// [`baked_graphic`]/[`baked_real_point`]) so an R/C/LED/connector/IC looks
-/// exactly as real KiCad draws it; otherwise the synthetic generic box this
-/// exporter has always drawn. Either way, `eda_engine::geometry`'s own
-/// `node_size`/`build_ports` already derived this part's box/port geometry
-/// from the *same* resolved symbol (see `write_schematic`'s own call),
-/// so a wire's stub tip and this function's own drawn pin position can
-/// never disagree about where a pin actually is.
-/// `instances`: every placed `SymbolInstance` on the sheet that shares the
-/// representative reference this `lib_id` was first seen on (always exactly
-/// one for a single-unit part; several, one per placed unit, for a
-/// multi-unit one -- see this function's own per-unit loop below).
-fn write_regular_lib_symbol(out: &mut String, lib_id: &str, instances: &[&SymbolInstance], part: &Part, model: &ConstraintModel) {
-    write_lib_symbol_entry(out, lib_id, lib_id, instances, part, model, None, None);
-}
-
-/// [`write_regular_lib_symbol`] under the name `cache_name` and with the places Swap Pins traded: `swaps` is the sheet and the reference whose
-/// units' `SchExtras::pin_swaps` apply. KiCad keeps a placed symbol whose pins are not the library's as a copy of its own in the sheet's cache
-/// (`SCH_SCREEN::Append`: "the original library symbol may have changed ... a new name must be created"), named `<symbol>_<n>` with no
-/// library, and the instance points at it with `(lib_name ...)`. `corner_unit`: every unit is baked from the corner of that unit's box (a symbol a sheet path
-/// draws as another unit, r2 B-M4); `None`, each unit from its own.
-#[allow(clippy::too_many_arguments)]
-fn write_lib_symbol_entry(out: &mut String, cache_name: &str, lib_id: &str, instances: &[&SymbolInstance], part: &Part, model: &ConstraintModel, swaps: Option<(&eda_model::ir::SchematicSection, &str)>, corner_unit: Option<u32>) {
+/// [`write_regular_lib_symbol`]'s entry made from the symbol the model resolves for `lib_id` (its graphics and pins in the library's frame), else the
+/// generic box this exporter draws for a part with no library symbol (its origin the box's top-left corner), under the name `cache_name`. `swaps`: the
+/// sheet and the reference whose units' `SchExtras::pin_swaps` apply -- KiCad keeps a placed symbol whose pins are not the library's as a copy of its own
+/// in the sheet's cache (`SCH_SCREEN::Append`: "the original library symbol may have changed ... a new name must be created"), named `<symbol>_<n>` with
+/// no library, and the instance points at it with `(lib_name ...)`.
+fn write_lib_symbol_entry(out: &mut String, cache_name: &str, lib_id: &str, part: &Part, model: &ConstraintModel, swaps: Option<(&eda_model::ir::SchematicSection, &str)>) {
     let resolved = model.real_symbol_of(lib_id, part);
-    // The representative instance whose own rotation/mirror every graphic
-    // and pin gets baked through (see `baked_graphic`/`baked_real_point`'s
-    // own docs on why this exporter bakes at all): unit 1's own placed
-    // instance when there is one (the common case -- unit 1 is almost
-    // always placed), else simply the first instance this reference has.
-    // Every *other* unit's own sub-block below prefers its own placed
-    // instance's transform when one exists, falling back to this same
-    // default only for a unit that is not placed anywhere (nothing to bake
-    // through at all, so the representative's transform is as good a guess
-    // as any -- that unit's embedded graphics are never actually shown
-    // anywhere on this sheet regardless).
-    let default_baker = instances.iter().find(|s| s.unit == 1).copied().unwrap_or(instances[0]);
     let unit_count = resolved.as_ref().map(|s| s.unit_count).unwrap_or(1);
 
     // KiCad requires a unit/body-style sub-symbol's own name to be
@@ -1715,7 +1603,8 @@ fn write_lib_symbol_entry(out: &mut String, cache_name: &str, lib_id: &str, inst
     }
     // each field with the face, pen and colour the library gives it (PARITY-sch §87)
     let field_look = |name: &str| resolved.as_ref().and_then(|r| r.connectivity.field_looks.get(name));
-    write_property_looking(out, "Reference", "U", 0.0, 0.0, false, field_look("Reference"));
+    let prefix = resolved.as_ref().map(|r| r.reference_prefix.as_str()).filter(|p| !p.is_empty()).unwrap_or("U");
+    write_property_looking(out, "Reference", prefix, 0.0, 0.0, false, field_look("Reference"));
     write_property_looking(out, "Value", bare_name, 0.0, 0.0, false, field_look("Value"));
     // the mandatory Description (`SaveSymbol` writes every field, `FIELD_T::DESCRIPTION` among them), which kicad-cli's netlist reads as the part's
     // `<description>` (r7 H3)
@@ -1734,13 +1623,10 @@ fn write_lib_symbol_entry(out: &mut String, cache_name: &str, lib_id: &str, inst
     }
 
     // ---- the body style(s): `_0_1` / `_<u>_1` for the normal one; a symbol with an alternate ("De Morgan") body style also gets `_0_2` / `_<u>_2` ----
-    // Each style is baked through the instances' own transform exactly like the other. The box they hang from is that of both bodies together
-    // (`real_symbol_bbox`), so a symbol placed in style 2 sits by the same corner as in style 1 and its pins stay where the library puts them, as
-    // `eda_engine::placed::corner_symbol` has it.
     // (every custom body style of a symbol that has more, KiCad 25ec2335 `SaveSymbol`: `GetBodyStyleCount()` styles)
     for style in 1..=resolved.as_ref().map_or(1, |r| r.body_style_count()) {
         let in_style = resolved.as_ref().map(|r| r.in_style(style).into_owned());
-        write_body_style_blocks(out, &bare_name, style, in_style.as_ref(), instances, part, default_baker, unit_count, swaps, corner_unit);
+        write_body_style_blocks(out, bare_name, style, in_style.as_ref(), part, unit_count, swaps);
     }
 
     writeln!(out, "\t\t)").unwrap();
@@ -1758,7 +1644,7 @@ fn pin_wearing_place_of<'a>(part: &'a Part, swap_map: Option<&std::collections::
 /// The `(symbol "<name>_0_<style>" ...)` block of the graphics every unit shares and the `(symbol "<name>_<u>_<style>" ...)` block of each unit's own graphics
 /// and pins, for body style `style` of a lib symbol: `resolved` is the symbol as that style draws it ([`eda_model::LibSymbol::in_style`]).
 #[allow(clippy::too_many_arguments)]
-fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolved: Option<&eda_model::LibSymbol>, instances: &[&SymbolInstance], part: &Part, default_baker: &SymbolInstance, unit_count: u32, swaps: Option<(&eda_model::ir::SchematicSection, &str)>, corner_unit: Option<u32>) {
+fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolved: Option<&eda_model::LibSymbol>, part: &Part, unit_count: u32, swaps: Option<(&eda_model::ir::SchematicSection, &str)>) {
     // ---- unit _0_<style>: the body common to every unit ----
     writeln!(out, "\t\t\t(symbol {}", sexpr_str(&format!("{bare_name}_0_{style}"))).unwrap();
     match resolved {
@@ -1769,16 +1655,14 @@ fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolv
             // contents underneath *every* unit's own body, so leaking a
             // unit-1-specific graphic in here would draw it under units
             // 2..N as well).
-            let (width, _height) = eda_engine::geometry::node_size(part, resolved, corner_unit.unwrap_or(1));
-            let (x0, _, _, y1) = eda_engine::geometry::real_symbol_bbox(sym_data, corner_unit.unwrap_or(1));
-            write_unit_graphics(out, sym_data, 0, style, default_baker, width as f64, x0, y1);
+            write_unit_graphics(out, sym_data, 0, style);
         }
         None => {
             let (width, height) = eda_engine::geometry::node_size(part, None, 1);
             let corners = [(0.0, 0.0), (width as f64, 0.0), (width as f64, height as f64), (0.0, height as f64), (0.0, 0.0)];
             write!(out, "\t\t\t\t(polyline\n\t\t\t\t\t(pts").unwrap();
             for (lx, ly) in corners {
-                let (bx, by) = baked_local(default_baker, width as f64, lx, ly);
+                let (bx, by) = box_point(lx, ly);
                 write!(out, " (xy {} {})", fmt_mm_f(bx), fmt_mm_f(by)).unwrap();
             }
             writeln!(out, ")\n\t\t\t\t\t(stroke (width 0.254) (type default))\n\t\t\t\t\t(fill (type none))\n\t\t\t\t)").unwrap();
@@ -1791,12 +1675,8 @@ fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolv
     // runs this loop exactly once, over exactly the same pins/graphics the
     // old unconditional "_1_1" block always wrote -- no behavior change.
     for u in 1..=unit_count {
-        let baker = instances.iter().find(|s| s.unit == u).copied().unwrap_or(default_baker);
         let (width_u, height) = eda_engine::geometry::node_size(part, resolved, u);
         let (ports, pin_port) = eda_engine::geometry::build_ports(part, width_u, height, resolved, u);
-        // the box the unit is baked from: its own, or the one corner every unit of the copy hangs from
-        let width = corner_unit.filter(|_| resolved.is_some()).map_or(width_u, |c| eda_engine::geometry::node_size(part, resolved, c).0);
-        let (x0, _, _, y1) = resolved.map(|s| eda_engine::geometry::real_symbol_bbox(s, corner_unit.unwrap_or(u))).unwrap_or((0.0, 0.0, 0.0, 0.0));
         let mut pin_of_port: Vec<Option<usize>> = vec![None; ports.len()];
         for (pin_idx, port_idx) in pin_port.iter().enumerate() {
             if let Some(pi) = port_idx {
@@ -1816,7 +1696,7 @@ fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolv
         // array) -- unit 1 of a single-unit part has none of these beyond
         // what `_0_1` already drew, same as before this loop existed.
         if let Some(sym_data) = resolved {
-            write_unit_graphics(out, sym_data, u, style, baker, width as f64, x0, y1);
+            write_unit_graphics(out, sym_data, u, style);
         }
         for (port_idx, port) in ports.iter().enumerate() {
             let Some(pin_idx) = pin_of_port[port_idx] else { continue };
@@ -1831,10 +1711,7 @@ fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolv
                 // implicit when the pin line itself *is* the graphic) and a
                 // wire's own stub tip (computed from the very same point by
                 // `build_ports`'s real-symbol path) both place it.
-                Some(rp) => {
-                    let p = baked_real_point(baker, width as f64, x0, y1, rp.at);
-                    (p.x, p.y, baked_real_angle(baker, rp.angle_deg), rp.length_mm)
-                }
+                Some(rp) => (rp.at.x, rp.at.y, rp.angle_deg, rp.length_mm),
                 // No real pin: the generated box (no library resolved the
                 // symbol), or a resolved one whose numbers disagree with
                 // ours. The synthetic stub tip, the pin pointing from it
@@ -1844,14 +1721,14 @@ fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolv
                 None => {
                     let (plx, ply) = local_port_point(port, width_u, height);
                     let (slx, sly) = local_stub_tip(port, plx, ply);
-                    let (bx, by) = baked_local(baker, width as f64, slx, sly);
+                    let (bx, by) = box_point(slx, sly);
                     let inward = match port.side {
                         Side::Left => 0.0,
                         Side::Right => 180.0,
                         Side::Top => 270.0,
                         Side::Bottom => 90.0,
                     };
-                    (bx, by, baked_real_angle(baker, inward), STUB_MM)
+                    (bx, by, inward, STUB_MM)
                 }
             };
             // the pin written at this place is the one that took it (itself unless Swap Pins moved pins here)
@@ -1880,19 +1757,15 @@ fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolv
         // has a matching drawn pin for every one of its `part.pins` entries.
         for (i, local) in eda_engine::geometry::nc_pin_local_points(part, width_u, height, resolved, u) {
             let pin = &part.pins[i];
-            // `baked_local` takes um (like every other call site in this
-            // function — `local_stub_tip`'s output, `width`/`height`
-            // themselves) and does its own um->mm division at the end; do
-            // not pre-convert `local` here too, or every nc pin lands 1000x
-            // closer to the origin than intended.
-            // (from the corner every unit hangs from, when it is not this unit's own)
-            let (x0_u, y1_u) = resolved.map(|s| eda_engine::geometry::real_symbol_bbox(s, u)).map_or((x0, y1), |(a, _, _, d)| (a, d));
-            let (lx, ly) = (local.x as f64 + (x0_u - x0) * 1e6, local.y as f64 + (y1 - y1_u) * 1e6);
-            let (bx, by) = baked_local(baker, width as f64, lx, ly);
+            // `local` is measured from the corner of the unit's box (nm, y down): the library's frame has the box's corner at `(x0, y1)` (mm, y up),
+            // the generic box's at the origin
+            let (x0, y1) = resolved.map(|s| eda_engine::geometry::real_symbol_bbox(s, u)).map_or((0.0, 0.0), |(a, _, _, d)| (a, d));
+            let (bx, by) = box_point(local.x as f64, local.y as f64);
+            let (bx, by) = (bx + x0, by + y1);
             // a library symbol draws its no-connect pin like any other, along its own line; only a pin the symbol does not have is a point
             let nth = part.pins[..i].iter().filter(|p| p.number == pin.number).count();
             let (angle, length) = match resolved.and_then(|r| r.nth_pin_by_number(&pin.number, nth)) {
-                Some(rp) => (baked_real_angle(baker, rp.angle_deg), rp.length_mm),
+                Some(rp) => (rp.angle_deg, rp.length_mm),
                 None => (0.0, 0.0),
             };
             let pin = pin_wearing_place_of(part, swap_map, pin);
@@ -1915,48 +1788,38 @@ fn write_body_style_blocks(out: &mut String, bare_name: &str, style: u32, resolv
     }
 }
 
-/// The graphics of unit `unit` (0: the ones every unit shares) of `sym`, the library symbol as body style `style` draws it, baked through `baker`'s turn and mirror
-/// ([`baked_graphic`]), for its `(symbol "<name>_<unit>_<style>" ..)` block. A library text box is written as KiCad's `(text_box ..)`
-/// (`SCH_IO_KICAD_SEXPR_LIB_CACHE::saveTextBox`, [`crate::symbol_lib::write_symbol_graphic`]) in place of the rectangle the engine draws its border and fill with
-/// (`LibConnectivity::text_boxes`), so kicad-cli's plots have its text: its corners baked like every other point, its text running the way `SCH_TEXTBOX::Plot` runs
-/// it for a symbol placed so ([`eda_model::sym_textbox::plotted_text_box`]: the other way after a quarter turn, the justification the library's), as the symbol itself
-/// is written unturned. Its line style is the default one (the engine keeps none for any graphic).
-#[allow(clippy::too_many_arguments)]
-fn write_unit_graphics(out: &mut String, sym: &eda_model::LibSymbol, unit: u32, style: u32, baker: &SymbolInstance, width: f64, x0: f64, y1: f64) {
+/// The graphics of unit `unit` (0: the ones every unit shares) of `sym`, the library symbol as body style `style` draws it, in the library's frame, for its
+/// `(symbol "<name>_<unit>_<style>" ..)` block. A library text box is written as KiCad's `(text_box ..)` (`SCH_IO_KICAD_SEXPR_LIB_CACHE::saveTextBox`,
+/// [`crate::symbol_lib::write_symbol_graphic`]) in place of the rectangle the engine draws its border and fill with (`LibConnectivity::text_boxes`), so
+/// kicad-cli's plots have its text. Its line style is the default one (the engine keeps none for any graphic).
+fn write_unit_graphics(out: &mut String, sym: &eda_model::LibSymbol, unit: u32, style: u32) {
     let boxes: Vec<&eda_model::ir::LibrarySymbolGraphic> = sym.connectivity.text_boxes_of_style(style).filter(|t| t.unit() == unit).collect();
     // the rectangles that are those boxes' borders, one for each
     let mut borders: Vec<eda_model::SymbolGraphic> = boxes.iter().flat_map(|t| t.to_engine_graphics()).collect();
-    let (rot, mirrored) = eda_engine::symgeom::kicad_turn(baker.rot, baker.mirrored, baker.mirror_y);
-    let transform = eda_model::sym_textbox::kicad_transform(rot, mirrored);
     for g in sym.graphics.iter().filter(|g| g.unit() == unit) {
         if let Some(i) = borders.iter().position(|b| b == g) {
             borders.swap_remove(i);
             continue;
         }
-        // a text with its justification, face, colour, pen and hidden flag (`LibConnectivity::text_looks`), turned and justified as `SCH_TEXT::Plot` draws it through
-        // the symbol's transform (`eda_model::sym_textbox::plotted_text_attrs`, UI-LEFT-3 S3-5)
-        if let eda_model::SymbolGraphic::Text { angle_deg, .. } = g {
-            let look = sym.connectivity.text_look(g);
-            let (vertical, h, v) = eda_model::sym_textbox::plotted_text_attrs(eda_model::sym_textbox::is_vertical(*angle_deg), look.map(|l| l.h_align).unwrap_or_default(), look.map(|l| l.v_align).unwrap_or_default(), transform);
-            let baked = match baked_graphic(g, baker, width, x0, y1) {
-                eda_model::SymbolGraphic::Text { unit, text, at, size_mm, .. } => eda_model::SymbolGraphic::Text { unit, text, at, angle_deg: if vertical { 90.0 } else { 0.0 }, size_mm },
-                other => other,
-            };
-            let baked_look = look.cloned().map(|l| eda_model::symbol::TextLook { h_align: h, v_align: v, ..l });
-            write_symbol_graphic_text(out, &baked, baked_look.as_ref());
+        // a text with its justification, face, colour, pen and hidden flag (`LibConnectivity::text_looks`, UI-LEFT-3 S3-5)
+        if let eda_model::SymbolGraphic::Text { .. } = g {
+            write_symbol_graphic_text(out, g, sym.connectivity.text_look(g));
             continue;
         }
-        write_cache_shape(out, &baked_graphic(g, baker, width, x0, y1), sym.connectivity.shape_look(g));
+        write_cache_shape(out, g, sym.connectivity.shape_look(g));
     }
     // the shapes private to the Symbol Editor, which the cache keeps with `private` (`SaveSymbol` writes every draw item; PARITY-sch §87)
     for l in sym.connectivity.private_shapes(unit, style) {
-        write_cache_shape(out, &baked_graphic(&l.graphic, baker, width, x0, y1), Some(l));
+        write_cache_shape(out, &l.graphic, Some(l));
     }
-    let quarter_turn = eda_model::sym_textbox::turns_a_quarter(rot);
     for t in boxes {
-        let placed = eda_model::sym_textbox::plotted_text_box(t, quarter_turn, |p| baked_real_point(baker, width, x0, y1, p));
-        crate::symbol_lib::write_symbol_graphic(out, &placed, text_box_line_style(sym, t).as_deref(), None);
+        crate::symbol_lib::write_symbol_graphic(out, t, text_box_line_style(sym, t).as_deref(), None);
     }
+}
+
+/// A point of the generic box (nm from its top-left corner, y down) in a library symbol's frame (mm, y up): the box hangs below its origin.
+fn box_point(lx: f64, ly: f64) -> (f64, f64) {
+    (lx / 1e6, -ly / 1e6)
 }
 
 /// The line style of a library text box's border (`STROKE_PARAMS`' type, kept as the look of the rectangle its border is drawn with,
@@ -1974,7 +1837,7 @@ fn pin_alternates_str(resolved: Option<&eda_model::LibSymbol>, number: &str) -> 
 
 /// A power symbol's `lib_symbol`: the resolved definition's real graphics
 /// and pin(s), embedded verbatim (already in the correct on-disk
-/// convention — see [`baked_local`]'s doc comment). One shared definition
+/// convention: the library's frame, +y up). One shared definition
 /// per `lib_id`, regardless of how many instances place it.
 /// `local`: a local power symbol (`SchExtras::local_power`), `(power local)`.
 fn write_power_lib_symbol(out: &mut String, lib_id: &str, resolved: &eda_model::LibSymbol, local: bool) {
@@ -2198,6 +2061,7 @@ fn local_stub_tip(port: &Port, lx: f64, ly: f64) -> (f64, f64) {
 /// non-zero comes back `pin_not_connected` (and, for a power-style pin,
 /// `power_pin_not_driven` too) even though the wire in the file terminates
 /// at exactly the un-negated point -- KiCad is looking for it at `-y`.
+#[cfg(test)]
 fn baked_local(sym: &SymbolInstance, width: f64, lx: f64, ly: f64) -> (f64, f64) {
     // the editor's and the painter's turn and mirror (KiCad's `TRANSFORM` about `at`): `eda_engine::symgeom::bake`
     let (rot, mirrored) = eda_engine::symgeom::kicad_turn(sym.rot, sym.mirrored, sym.mirror_y);

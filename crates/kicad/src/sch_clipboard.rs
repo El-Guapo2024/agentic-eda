@@ -378,9 +378,11 @@ fn write_symbol(out: &mut String, input: &CopyInput<'_>, c: &CopiedSymbol<'_>, l
         let _ = writeln!(out, "\t\t(lib_name {})", sexpr_str(name));
     }
     let _ = writeln!(out, "\t\t(lib_id {})", sexpr_str(&c.lib_id));
-    let _ = writeln!(out, "\t\t(at {} {} {})", fmt_mm_f(ox), fmt_mm_f(oy), fmt_mm_f(sym.rot as f64 / 1000.0));
-    if sym.mirrored || sym.mirror_y {
-        // `(mirror y)` negates x (the IR's `mirrored`), `(mirror x)` negates y (`mirror_y`).
+    // `(mirror y)` negates x (the IR's `mirrored`), `(mirror x)` negates y (`mirror_y`); both are the half turn they make (`SetOrientation` has one mirror)
+    let both = sym.mirrored && sym.mirror_y;
+    let angle = if both { (sym.rot + 180_000) % 360_000 } else { sym.rot };
+    let _ = writeln!(out, "\t\t(at {} {} {})", fmt_mm_f(ox), fmt_mm_f(oy), fmt_mm_f(angle as f64 / 1000.0));
+    if (sym.mirrored || sym.mirror_y) && !both {
         let _ = writeln!(out, "\t\t(mirror {})", if sym.mirrored { "y" } else { "x" });
     }
     let _ = writeln!(out, "\t\t(unit {})", sym.unit);
@@ -418,8 +420,11 @@ fn write_symbol(out: &mut String, input: &CopyInput<'_>, c: &CopiedSymbol<'_>, l
                     _ => {}
                 }
             }
+            // each with the angle and justification it has in the symbol's frame (`SCH_FIELD::GetTextAngle`, `GetHorizJustify`), which the symbol's turn and
+            // mirror draw as it is on the sheet
+            let (turn, mirrored) = eda_engine::symgeom::kicad_turn(sym.rot, sym.mirrored, sym.mirror_y);
             for f in &fields {
-                crate::write_page_field_of(out, input.section, &key, f);
+                crate::write_page_field_of(out, input.section, &key, &eda_engine::fields::stored_on_symbol(f, turn, mirrored));
             }
             if !c.engine.description.is_empty() && !fields.iter().any(|f| f.name.eq_ignore_ascii_case("Description")) {
                 property(out, "Description", &c.engine.description, (ox, oy), true);

@@ -3,8 +3,8 @@
 //!
 //! The reader of a library keeps each text's look -- its justification, bold, italic, face, colour, pen and hidden flag (`LibConnectivity::text_looks`) -- and the line
 //! style and colours of a text box's border (the look of the rectangle the engine draws it with, `LibConnectivity::shape_looks`). The `.kicad_sch` the studio derives
-//! writes them back: a text turned and justified as `SCH_TEXT::Plot` draws it through the symbol's transform (`eda_model::sym_textbox::plotted_text_attrs`), as the
-//! symbol is written unturned and baked; a text box with its line style.
+//! writes them back in the cache entry of the library symbol, as the library has them (each symbol carries its own turn and mirror, which KiCad's `SCH_TEXT::Plot`
+//! applies); a text box with its line style.
 //!
 //! The slow test (`EDA_SLOW_TESTS=1`; skipped without kicad-cli) has kicad-cli plot the derived sheet and the sheet as KiCad has it (the library symbol in the cache, the
 //! symbol turned and mirrored by its own `(at ..)` and `(mirror ..)`) in six orientations, and finds each text's strokes in the same place.
@@ -163,20 +163,15 @@ fn a_library_texts_looks_and_a_text_boxs_border_are_read_with_the_symbol() {
 }
 
 #[test]
-fn the_derived_sheet_writes_each_text_justified_as_sch_text_plot_draws_it_and_the_text_box_with_its_line_style() {
+fn the_derived_sheet_caches_each_text_as_the_library_has_it_and_the_text_box_with_its_line_style() {
     let lib = test_symbol();
     let (m, design) = placed(&lib);
     let text = export_kicad_sch(&design, &m, &META).expect("the sheet exports");
-    // (reference, `${REFERENCE}`'s angle and justification, `UP`'s) -- `SCH_TEXT::Plot` through each orientation's transform
-    let want = [
-        ("U1", ("0", "(justify left top)"), ("90", "(justify right bottom)")),
-        ("U2", ("90", "(justify left top)"), ("0", "(justify left bottom)")),
-        ("U3", ("0", "(justify right top)"), ("90", "(justify right top)")),
-        ("U4", ("0", "(justify left bottom)"), ("90", "(justify left bottom)")),
-        ("U5", ("90", "(justify left top)"), ("0", "(justify right top)")),
-        ("U6", ("90", "(justify left top)"), ("0", "(justify right top)")),
-    ];
-    for (reference, first, second) in want {
+    // every orientation draws from the one entry, whose texts are the library's (`SCH_TEXT::Plot` turns and justifies them through the symbol's own transform)
+    assert_eq!(text.matches("\t\t(symbol \"test:TX\"\n").count(), 1, "one cache entry: {text}");
+    assert!(!text.contains("(lib_name"), "no copy of the library symbol: {text}");
+    for reference in ["U1", "U2", "U3", "U4", "U5", "U6"] {
+        let (first, second) = (("0", "(justify left top)"), ("90", "(justify right bottom)"));
         let entry = entry_of(&text, reference, "test:TX");
         let (a, e) = text_form(entry, "${REFERENCE}");
         assert!(a == first.0 && e.contains(first.1), "{reference} ${{REFERENCE}}: {a} {e}");
@@ -234,8 +229,8 @@ fn plotted(cli: &Path, dir: &Path, name: &str, text: &str) -> Vec<(String, Vec<(
         .collect()
 }
 
-/// The derived sheet of `lib` placed alone in `orientation`, and the same sheet as KiCad has it: the library symbol in the cache and the symbol placed by its own
-/// origin with KiCad's turn and mirror (as `sch_lib_text_box.rs` builds it).
+/// The derived sheet of `lib` placed alone in `orientation`, and the same sheet as KiCad has it: the library's own text of the symbol in the cache and the symbol
+/// placed by its own origin with KiCad's turn and mirror, worked out here from the corner the studio places it by (as `sch_lib_text_box.rs` builds it).
 fn derived_and_kicads(lib: &LibSymbol, own_cache: &str, orientation: (u32, bool, bool)) -> (String, String) {
     let (rot, mirrored, mirror_y) = orientation;
     let at = Point { x: mm(50.8), y: mm(50.8) };
@@ -250,8 +245,11 @@ fn derived_and_kicads(lib: &LibSymbol, own_cache: &str, orientation: (u32, bool,
     let origin_y = (at.y.as_f64() + dy) / 1e6;
     let start = derived.find("\t(lib_symbols\n").unwrap();
     let end = start + derived[start..].find("\n\t)\n").unwrap() + 3;
-    let line = format!("(lib_id \"{}\") (at 50.8 50.8 0)", lib.lib_id);
-    assert!(derived.contains(&line), "{derived}");
+    // the symbol's own place, turn and mirror as the derived sheet writes them, replaced by KiCad's
+    let head = format!("(lib_id \"{}\") (at ", lib.lib_id);
+    let at = end + derived[end..].find(&head).expect("the placed symbol");
+    let line_end = at + derived[at..].find(" (unit ").unwrap();
+    let line = derived[at..line_end].to_string();
     let kicads = format!("{}\t(lib_symbols\n{own_cache}\n\t){}", &derived[..start], &derived[end..]).replace(
         &line,
         &format!("(lib_id \"{}\") (at {origin:.4} {origin_y:.4} {}){}", lib.lib_id, turn / 1000, if mirror { " (mirror y)" } else { "" }),
@@ -260,7 +258,7 @@ fn derived_and_kicads(lib: &LibSymbol, own_cache: &str, orientation: (u32, bool,
 }
 
 #[test]
-fn kicad_cli_plots_each_baked_text_as_it_plots_the_library_symbol_turned_and_mirrored() {
+fn kicad_cli_plots_each_text_of_the_derived_sheet_as_it_plots_the_library_symbol_turned_and_mirrored() {
     let Some(cli) = slow() else { return };
     let lib = test_symbol();
     let start = LIBRARY.find("(symbol \"TX\"").unwrap();
