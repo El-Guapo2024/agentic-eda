@@ -107,8 +107,12 @@
     const shape = await until(async () => { const j = await json(`/api/barcode_shape?fp=${encodeURIComponent(fpName)}&id=${encodeURIComponent(it.barcodes[0].id)}`); return j.status !== "pending" ? j : null; }, 30000);
     t(shape?.status === "ready" && shape.paths.length > 0, `kicad-cli plots the footprint's barcode: ${shape?.status} ${shape?.error ?? ""}`);
     // drawn: the image red at its middle, the zone's fill inked, the barcode many colours
-    await run("common.Control.zoomFitScreen");
-    await sleep(1500);
+    // The editor shows the overwritten footprint only once its library watch has reloaded it (about a second after the write, `WATCH_PERIOD_MS`), and Zoom to
+    // Fit fits what the editor shows: until then the new, empty footprint (REF** and its value, 10 mm across, the image beyond the canvas's edge). Fit again
+    // until the image is in view, instead of once after a fixed wait that only held while the steps above happened to take longer than the reload.
+    const red = () => { const [r, g, b] = pixel(10_000_000, 0); return r > 150 && g < 90 && b < 90; };
+    await until(async () => { await run("common.Control.zoomFitScreen"); await sleep(300); return red(); }, 8000);
+    await sleep(500);
     const [r0, g0, b0] = pixel(10_000_000, 0);
     t(r0 > 150 && g0 < 90 && b0 < 90, `the image's pixels are drawn: rgb ${r0},${g0},${b0}`);
     const bg = pixel(-14_000_000, 14_000_000);
