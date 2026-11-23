@@ -2182,7 +2182,7 @@ pub fn unconnected_pin_nets(design: &eda_model::ir::Design, model: &eda_model::C
             }
             if !on_a_net.contains(key.as_str()) {
                 let with_unit = model.symbol_links.get(&fp.id).and_then(|l| l.units.get(&pin.number)).map(String::as_str);
-                let name = unconnected_net_name(&key, pin.name.as_deref(), with_unit);
+                let name = unconnected_net_name(&key, eda_model::SymbolLink::shown_pin_name(link, &pin.number, pin.name.as_deref()), with_unit);
                 out.insert(key, name);
             }
         }

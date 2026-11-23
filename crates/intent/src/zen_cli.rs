@@ -283,6 +283,7 @@ fn parse_netlist_json(json: &str) -> Result<ConstraintModel, String> {
         installed_footprints: Default::default(),
         symbols: Vec::new(),
         symbol_sim_fields: Default::default(),
+        library_symbols: Default::default(),
         board: Default::default(),
         allow: Default::default(),
         solver: Default::default(),

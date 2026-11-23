@@ -6700,6 +6700,7 @@ impl<'a> Board<'a> {
         if let Some(flat) = flat {
             m.symbols.retain(|s| s.lib_id != lib_id);
             m.symbols.push(flat.to_engine_symbol());
+            m.library_symbols.insert(lib_id.to_string(), flat);
         }
         if m.part(id).is_none() {
             let pins = m.placed_symbol_of(lib_id).map(|lib| lib.pins.iter().map(|p| eda_model::Pin { number: p.number.clone(), name: (!p.name.is_empty()).then(|| p.name.clone()), kind: eda_model::PinKind::Passive }).collect()).unwrap_or_default();

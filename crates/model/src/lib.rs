@@ -165,6 +165,13 @@ pub struct ConstraintModel {
     /// it. Filled by the symbol-library loader. Never part of an intent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub symbol_sim_fields: BTreeMap<String, Vec<(String, String)>>,
+    /// The library symbols of [`Self::symbols`] as their library has them, whole and flattened (`LIB_SYMBOL::Flatten`), by `lib_id`: every field with its
+    /// place and look, the flags, the graphics and pins in the library's own frame. The schematic writer embeds them in the sheet's `(lib_symbols ..)` cache
+    /// as they are, as `SCH_SCREEN::Append` caches a placed symbol's library symbol (`SCH_IO_KICAD_SEXPR_LIB_CACHE::SaveSymbol`), so kicad-cli's ERC finds
+    /// the copy equal to the library's (`ERCE_LIB_SYMBOL_MISMATCH`). Filled beside [`Self::symbols`] by the symbol-library loader and by the project
+    /// library's published entries; a symbol with no entry here (a built-in, a generated one) is written from [`Self::symbols`]. Never part of an intent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub library_symbols: BTreeMap<String, ir::LibrarySymbol>,
     /// Board rules consumed by the placer, router and routing gates.
     #[serde(default)]
     pub board: BoardRules,
@@ -1157,6 +1164,21 @@ pub struct SymbolLink {
     /// record, whose classes are the footprint's `FootprintExtra::component_classes`). [`component_classes::static_classes`] reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component_classes: Option<Vec<String>>,
+    /// Pad number -> the name the symbol draws the pin with (`SCH_PIN::GetShownName`; empty for none): the library pin's when the symbol is cached whole
+    /// ([`ConstraintModel::drawn_pin_names`]), which KiCad's default net names have (`unconnected-(J1-Pin_4-Pad4)`). Empty for a link that says nothing of
+    /// them (an imported netlist's record): the part's pin names then stand.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pin_names: BTreeMap<String, String>,
+}
+
+impl SymbolLink {
+    /// The shown name of the pin `number` (`None` for none): the one the link records, else `part_name`, the part's.
+    pub fn shown_pin_name<'a>(link: Option<&'a SymbolLink>, number: &str, part_name: Option<&'a str>) -> Option<&'a str> {
+        match link.and_then(|l| l.pin_names.get(number)) {
+            Some(name) => Some(name.as_str()).filter(|n| !n.is_empty()),
+            None => part_name.filter(|n| !n.is_empty()),
+        }
+    }
 }
 
 /// The atomic unit for both schematic and PCB.
@@ -1670,6 +1692,32 @@ impl ConstraintModel {
     pub fn real_symbol_in_style(&self, lib_id: &str, part: &Part, style: u32) -> Option<LibSymbol> {
         let sym = self.real_symbol_of(lib_id, part)?;
         Some(if style > 1 && sym.has_alternate_body() { sym.in_style(style).into_owned() } else { sym })
+    }
+
+    /// The library symbol a placed symbol of `lib_id` drawing `part` is cached as, whole ([`Self::library_symbols`]): when the model has it and the part is
+    /// drawn with it ([`Self::real_symbol_of`]). The schematic writer embeds it as it is, so its pins' names are the names the sheet shows.
+    pub fn cached_whole(&self, lib_id: &str, part: &Part) -> Option<LibSymbol> {
+        self.library_symbols.contains_key(lib_id).then(|| self.real_symbol_of(lib_id, part)).flatten()
+    }
+
+    /// The name each of `part`'s pins shows on a placed symbol of `lib_id` (`SCH_PIN::GetShownName`), `None` for none: the library pin's when the symbol is
+    /// cached whole ([`Self::cached_whole`]: KiCad's pins are the library's), else the part's own, which the writer draws the symbol with.
+    pub fn drawn_pin_names(&self, lib_id: &str, part: &Part) -> Vec<Option<String>> {
+        let whole = self.cached_whole(lib_id, part);
+        part.pins
+            .iter()
+            .enumerate()
+            .map(|(i, pin)| {
+                let name = match &whole {
+                    Some(lib) => {
+                        let nth = part.pins[..i].iter().filter(|p| p.number == pin.number).count();
+                        lib.nth_pin_by_number(&pin.number, nth).map(|p| p.name.clone())
+                    }
+                    None => pin.name.clone(),
+                };
+                name.filter(|n| !n.is_empty())
+            })
+            .collect()
     }
 
     /// [`Self::real_symbol_of`] for the placed symbol `sym` of `sch`: in the body style it is drawn in.

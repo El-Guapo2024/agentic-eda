@@ -505,7 +505,10 @@ mod tests {
     /// web/studio's TypeScript run by node (tools/sim-model-proof.mjs): the dialog scripted, or KiCad's generator on given fields.
     fn studio(node: &std::path::Path, req: &Value) -> Value {
         let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/studio");
-        let file = std::env::temp_dir().join(format!("eda-sim-model-proof-{}.json", std::process::id()));
+        // a file of its own per call: the tests run at once, and two of them asking with one file read each other's request
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("eda-sim-model-proof-{}-{n}.json", std::process::id()));
         std::fs::write(&file, req.to_string()).unwrap();
         let out = std::process::Command::new(node)
             .current_dir(&web)
@@ -513,6 +516,7 @@ mod tests {
             .arg(&file)
             .output()
             .unwrap();
+        let _ = std::fs::remove_file(&file);
         assert!(out.status.success(), "node: {}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap()
     }

@@ -249,6 +249,25 @@ pub fn local_placement_on_page(at: Point, rot: u32, mirrored: bool, width: f64, 
     FieldPlacement { name: name.to_string(), dx: Nm::kiround(lx), dy: Nm::kiround(ly), angle: if stored_vertical { 90_000 } else { 0 }, h: lh, v: lv, visible, ..FieldPlacement::at_origin(name) }
 }
 
+/// The field `f` (drawn on the sheet as it says) as a `.kicad_sch` stores it on a symbol turned `rot` and mirrored `mirrored` (KiCad's `TRANSFORM`,
+/// [`crate::symgeom::kicad_turn`]): the anchor stays where it is on the sheet (`SCH_FIELD::GetPosition` is the sheet's), while the angle and the
+/// justification are the ones in the symbol's own frame that its transform turns into `f`'s (`SCH_FIELD::GetDrawRotation`,
+/// `GetEffectiveHorizJustify` / `GetEffectiveVertJustify`) -- [`local_placement_on_page`]'s angle and justification.
+pub fn stored_on_symbol(f: &PageField, rot: u32, mirrored: bool) -> PageField {
+    let from_hj = |h: HJustify| match h {
+        HJustify::Left => TextJustify::Left,
+        HJustify::Center => TextJustify::Center,
+        HJustify::Right => TextJustify::Right,
+    };
+    let from_vj = |v: VJustify| match v {
+        VJustify::Top => TextVAlign::Top,
+        VJustify::Center => TextVAlign::Center,
+        VJustify::Bottom => TextVAlign::Bottom,
+    };
+    let p = local_placement_on_page(Point { x: Nm::ZERO, y: Nm::ZERO }, rot, mirrored, 0.0, &f.name, f.at, f.vertical, from_hj(f.h), from_vj(f.v), f.visible);
+    PageField { vertical: p.angle == 90_000, h: to_hj(p.h), v: to_vj(p.v), ..f.clone() }
+}
+
 // ------------------------------------------------------------------------------------------------------ specs
 
 /// The names of a symbol's four standard fields (`SCH_SYMBOL`'s mandatory ones, `FIELD_T::REFERENCE` to `DATASHEET`): a user-defined field cannot take one.

@@ -1685,9 +1685,12 @@ impl RawUserField {
         } else {
             TextVAlign::Center
         };
-        // a field is along the sheet or up it (`keepUpright`)
+        // The angle and the justification are the field's own, in the symbol's frame (`SCH_FIELD::GetTextAngle`, `GetHorizJustify`), which the symbol's
+        // transform turns and flips when it is drawn (`GetDrawRotation`: a symbol turned a quarter draws a horizontal field up the sheet;
+        // `GetEffectiveHorizJustify`); only the place is the sheet's. A field is along its symbol or across it (`keepUpright`).
         let vertical = eda_model::kicad_geom::keep_upright_is_vertical(self.angle_deg);
-        let mut p = eda_engine::fields::local_placement_on_page(at, rot, mirrored, width, &self.name, (self.at_nm.x.as_f64(), self.at_nm.y.as_f64()), vertical, h, v, !self.hidden);
+        let mut p = eda_engine::fields::local_placement_on_page(at, rot, mirrored, width, &self.name, (self.at_nm.x.as_f64(), self.at_nm.y.as_f64()), false, TextJustify::Center, TextVAlign::Center, !self.hidden);
+        (p.angle, p.h, p.v) = (if vertical { 90_000 } else { 0 }, h, v);
         p.size_nm = if self.look.size_nm == eda_model::ir::DEFAULT_FIELD_SIZE_NM { Nm::ZERO } else { self.look.size_nm };
         p.bold = self.look.bold;
         p.italic = self.look.italic;
@@ -2673,10 +2676,16 @@ mod tests {
         // unit 1's -- the exact bug a naive "position every pin at
         // whichever instance's own id we see last" implementation would
         // get wrong.
+        // The file has each unit at KiCad's origin of it (the library symbol's `(0, 0)`), which the reader keeps: the corner of that unit's own box
+        // moved by the library's `(-x0, -y1)` (`kicad_placement`).
         let unit1 = back_sch.symbols.iter().find(|s| s.unit == 1).unwrap();
         let unit2 = back_sch.symbols.iter().find(|s| s.unit == 2).unwrap();
-        assert_eq!(unit1.at.x, Nm::ZERO);
-        assert_eq!(unit2.at.x, mm(50.0));
+        let origin = |corner: Nm, unit: u32| {
+            let (x0, _, _, y1) = eda_engine::geometry::real_symbol_bbox(&model.symbols[0], unit);
+            (corner + eda_model::units::sch_from_mm(-x0), eda_model::units::sch_from_mm(y1))
+        };
+        assert_eq!((unit1.at.x, unit1.at.y), origin(Nm::ZERO, 1));
+        assert_eq!((unit2.at.x, unit2.at.y), origin(mm(50.0), 2));
     }
 
     /// A symbol placed in the alternate ("De Morgan") body style of its library symbol: the file carries both bodies (`Name_<unit>_1`, `Name_<unit>_2`) and
