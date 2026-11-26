@@ -308,17 +308,37 @@ pub fn placed_keepout(model: &ConstraintModel, outline: &[Point], part: &Part, f
     Some(keepout_side(placed_courtyard(model, part, fp)?, &fp.id, model.board.refdes_font(outline), outline_top(outline), fp.label))
 }
 
+/// The placed courtyard box `(min_x, min_y, max_x, max_y)` of `fp`: what the placer, the placement ops and the placement gates keep inside the
+/// board and apart. It is the courtyard where it really is ([`Footprint::courtyard_box`]), turned, flipped and moved with the footprint
+/// (`to_board`), as KiCad's courtyard is (`FOOTPRINT::GetCourtyard`; `DRC_TEST_PROVIDER_COURTYARD_CLEARANCE` tests the real polygons, and
+/// `FOOTPRINT::GetBoundingBox` merges the courtyard drawings where they are). A footprint whose origin is pin 1 used to be given the box
+/// symmetric about its origin that held its courtyard, up to twice the real one: an IDC 2x20 header (F.CrtYd y -5.6..53.86) came out 107.7 mm
+/// tall and fitted no 100 mm board.
+///
+/// A courtyard symmetric about the origin (most SMD parts, and every footprint without outlines) keeps the exact box it always had: the
+/// symmetric box turned by [`rotated_extent`] about the position. An off-centre one is the box of its outlines' points on the board -- exact at
+/// any angle for the outline, where the turned box of the local box would overstate it off the quarter turns.
 pub fn placed_courtyard(model: &ConstraintModel, part: &Part, fp: &FootprintInstance) -> Option<(Nm, Nm, Nm, Nm)> {
     let footprint = model.footprint_of(part)?;
-    let (hw, hh) = footprint.courtyard_half();
-    let (w, h) = rotated_extent(fp, (hw * 2, hh * 2));
-    Some((fp.at.x - w / 2, fp.at.y - h / 2, fp.at.x + w / 2, fp.at.y + h / 2))
+    Some(placed_courtyard_of(&footprint, fp))
+}
+
+/// [`placed_courtyard`] of a footprint already resolved.
+pub fn placed_courtyard_of(footprint: &Footprint, fp: &FootprintInstance) -> (Nm, Nm, Nm, Nm) {
+    let (x0, y0, x1, y1) = footprint.courtyard_box();
+    if x0 == -x1 && y0 == -y1 {
+        let (w, h) = rotated_extent(fp, (x1 * 2, y1 * 2));
+        return (fp.at.x - w / 2, fp.at.y - h / 2, fp.at.x + w / 2, fp.at.y + h / 2);
+    }
+    let pts: Vec<Point> = footprint.courtyard_outlines.iter().flatten().map(|&p| to_board(fp, p)).collect();
+    let pts = if pts.is_empty() { [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].into_iter().map(|p| to_board(fp, p)).collect() } else { pts };
+    pts.iter().fold((Nm::MAX, Nm::MAX, Nm::MIN, Nm::MIN), |b, p| (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y)))
 }
 
 /// The box of the placed footprint's courtyard as KiCad has it: `FOOTPRINT::GetBoundingBox` merges the footprint's `F.CrtYd`/`B.CrtYd`
 /// drawings as they are, so an off-centre courtyard (a pin header with its origin at pin 1) gives an off-centre box. That is the real
 /// outlines ([`Footprint::courtyard_outlines`]) put on the board, else the rectangle the board file is written with (`courtyard_half`,
-/// symmetric, turned with the footprint: the box of its four corners). [`placed_courtyard`] is the placer's symmetric box. Each drawing's box is grown by half its
+/// symmetric, turned with the footprint: the box of its four corners). [`placed_courtyard`] is the placer's box: the same outlines, without the line. Each drawing's box is grown by half its
 /// line (`PCB_SHAPE::GetBoundingBox`): the library's courtyard lines' widest, else KiCad's 0.05 mm courtyard line, which the writer draws the box with.
 pub fn placed_courtyard_box(model: &ConstraintModel, part: &Part, fp: &FootprintInstance) -> Option<(Nm, Nm, Nm, Nm)> {
     let footprint = model.footprint_of(part)?;
@@ -344,10 +364,12 @@ pub struct Footprint {
     /// absent the placer derives one from the pad bounding box plus margin.
     ///
     /// Always symmetric about the origin: a real footprint's F.CrtYd can be
-    /// off-centre (KiCad has no such restriction), and a library footprint
-    /// loaded with an asymmetric courtyard is conservatively *enclosed* by
-    /// the smallest symmetric box that contains it, not represented
-    /// exactly. Extending this to an offset rect is future work.
+    /// off-centre (KiCad has no such restriction), so a library footprint
+    /// with an asymmetric courtyard has here the smallest symmetric box that
+    /// contains it. That box is only the stand-in for a footprint without
+    /// [`Footprint::courtyard_outlines`]: when the outlines are there the
+    /// placer, the placement ops and the gates use their real, off-centre
+    /// box ([`Footprint::courtyard_box`], [`placed_courtyard`]), as KiCad does.
     #[serde(default)]
     #[serde(deserialize_with = "crate::units::de")]
     pub courtyard: Option<(Nm, Nm)>,
@@ -779,6 +801,21 @@ impl Footprint {
         let hh = y0.abs().max(y1.abs()) + Nm::new(250_000);
         (hw.max(Nm::new(250_000)), hh.max(Nm::new(250_000)))
     }
+
+    /// The courtyard's box `(x0, y0, x1, y1)` in the local frame, where it really is: the box of the real outlines
+    /// ([`Footprint::courtyard_outlines`], `FOOTPRINT::GetCourtyard` built by `FOOTPRINT::BuildCourtyardCaches`, pcbnew/footprint.cpp) when the footprint
+    /// has them, else the symmetric box of [`Footprint::courtyard_half`] (what the board file is written with when there are no outlines,
+    /// `eda_kicad::pcb`). A footprint whose origin is pin 1 (a pin header, an IDC or JST connector) has its box off the origin: KiCad keeps it so,
+    /// and so does this. No line width is added (unlike [`placed_courtyard_box`]): the placer's box has always been the drawn line's centre, as
+    /// `courtyard_half` read from the same graphics is.
+    pub fn courtyard_box(&self) -> (Nm, Nm, Nm, Nm) {
+        let mut pts = self.courtyard_outlines.iter().flatten().peekable();
+        if pts.peek().is_some() {
+            return pts.fold((Nm::MAX, Nm::MAX, Nm::MIN, Nm::MIN), |b, &(x, y)| (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y)));
+        }
+        let (hw, hh) = self.courtyard_half();
+        (-hw, -hh, hw, hh)
+    }
 }
 
 // ------------------------------------------------------------- built-ins
@@ -1145,6 +1182,71 @@ pub fn model_path_for_part(part: &crate::Part) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn mmn(v: f64) -> Nm {
+        Nm::new((v * 1e6).round() as i64)
+    }
+
+    /// `Connector_IDC:IDC-Header_2x20_P2.54mm_Vertical`'s shape where it matters here: origin at pin 1, the pads running +x and +y from it,
+    /// the library's F.CrtYd rectangle x -4.68..6.22, y -5.6..53.86 -- off the origin on both axes.
+    fn idc_2x20() -> Footprint {
+        let pads = (0..40).map(|i| Pad::simple((i + 1).to_string(), (mmn(2.54 * (i % 2) as f64), mmn(2.54 * (i / 2) as f64)), (mmn(1.7), mmn(1.7)), PadShape::Circle, PadKind::ThroughHole, Some(mmn(1.0)))).collect();
+        let (x0, y0, x1, y1) = (mmn(-4.68), mmn(-5.6), mmn(6.22), mmn(53.86));
+        // `courtyard` is the symmetric box the reader makes of the same graphics (`footprint_courtyard_half`)
+        Footprint { name: "Connector_IDC:IDC-Header_2x20_P2.54mm_Vertical".into(), pads, courtyard: Some((x1, y1)), courtyard_outlines: vec![vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]], ..Default::default() }
+    }
+
+    fn at(x: f64, y: f64, rot: u32, side: Side) -> FootprintInstance {
+        FootprintInstance { id: "J1".into(), at: Point { x: mmn(x), y: mmn(y) }, rot, side, label: LabelSide::Above }
+    }
+
+    #[test]
+    fn an_off_centre_courtyard_is_placed_where_it_is_turned_and_flipped() {
+        let fp = idc_2x20();
+        assert_eq!(fp.courtyard_box(), (mmn(-4.68), mmn(-5.6), mmn(6.22), mmn(53.86)), "the outlines' box, not the symmetric ±6.22 x ±53.86 one");
+        let b = |x0: f64, y0: f64, x1: f64, y1: f64| (mmn(x0), mmn(y0), mmn(x1), mmn(y1));
+        // 10.9 x 59.46 mm about (100, 100), turned as `to_board` turns a point: 90 degrees takes (x, y) to (-y, x)
+        assert_eq!(placed_courtyard_of(&fp, &at(100.0, 100.0, 0, Side::Top)), b(95.32, 94.4, 106.22, 153.86));
+        assert_eq!(placed_courtyard_of(&fp, &at(100.0, 100.0, 90_000, Side::Top)), b(46.14, 95.32, 105.6, 106.22));
+        assert_eq!(placed_courtyard_of(&fp, &at(100.0, 100.0, 180_000, Side::Top)), b(93.78, 46.14, 104.68, 105.6));
+        assert_eq!(placed_courtyard_of(&fp, &at(100.0, 100.0, 270_000, Side::Top)), b(94.4, 93.78, 153.86, 104.68));
+        // on the back x mirrors first (KiCad's flip), then the turn
+        assert_eq!(placed_courtyard_of(&fp, &at(100.0, 100.0, 0, Side::Bottom)), b(93.78, 94.4, 104.68, 153.86));
+        assert_eq!(placed_courtyard_of(&fp, &at(100.0, 100.0, 90_000, Side::Bottom)), b(46.14, 93.78, 105.6, 104.68));
+        // the placer's box is the KiCad box less the half line `placed_courtyard_box` adds
+        let half = Nm::new(25_000);
+        let model = crate::ConstraintModel {
+            parts: vec![crate::Part { reference: "J1".into(), mpn: None, lcsc: None, value: None, package: None, footprint: Some(fp.name.clone()), pins: vec![], body_nm: None, symbol: None, datasheet: None, edge: None }],
+            footprints: vec![fp.clone()],
+            ..Default::default()
+        };
+        for rot in [0, 90_000, 180_000, 270_000] {
+            for side in [Side::Top, Side::Bottom] {
+                let inst = at(100.0, 100.0, rot, side);
+                let c = placed_courtyard(&model, &model.parts[0], &inst).unwrap();
+                assert_eq!(placed_courtyard_box(&model, &model.parts[0], &inst).unwrap(), (c.0 - half, c.1 - half, c.2 + half, c.3 + half), "rot {rot} {side:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_symmetric_courtyard_keeps_the_box_it_always_had() {
+        // no outlines: the symmetric box turned about the position, at any angle (`rotated_extent`)
+        let mut fp = idc_2x20();
+        fp.courtyard_outlines.clear();
+        for rot in [0, 30_000, 90_000, 135_000] {
+            let inst = at(10.0, 10.0, rot, Side::Bottom);
+            let (w, h) = rotated_extent(&inst, (mmn(6.22) * 2, mmn(53.86) * 2));
+            assert_eq!(placed_courtyard_of(&fp, &inst), (inst.at.x - w / 2, inst.at.y - h / 2, inst.at.x + w / 2, inst.at.y + h / 2));
+        }
+        // outlines symmetric about the origin: the same box
+        let mut sym = fp.clone();
+        sym.courtyard_outlines = vec![vec![(mmn(-6.22), mmn(-53.86)), (mmn(6.22), mmn(-53.86)), (mmn(6.22), mmn(53.86)), (mmn(-6.22), mmn(53.86))]];
+        for rot in [0, 30_000, 90_000] {
+            let inst = at(10.0, 10.0, rot, Side::Top);
+            assert_eq!(placed_courtyard_of(&sym, &inst), placed_courtyard_of(&fp, &inst));
+        }
+    }
+
     #[test]
     fn normalizes_kicad_ids() {
         assert_eq!(normalize_name("Capacitor_SMD:C_0603_1608Metric"), "0603");
@@ -1290,9 +1392,10 @@ mod tests {
         assert_eq!(placed_courtyard_box(&model, &part, &fp_instance(0, Side::Top)), Some((x - Nm::new(1_795_000), y - Nm::new(1_795_000), x + Nm::new(1_795_000), y + Nm::new(9_415_000))));
         // turned a quarter (clockwise on the screen, `to_board`), the long side points left
         assert_eq!(placed_courtyard_box(&model, &part, &fp_instance(90_000, Side::Top)), Some((x - Nm::new(9_415_000), y - Nm::new(1_795_000), x + Nm::new(1_795_000), y + Nm::new(1_795_000))));
-        // the placer's box (the importer's symmetric enclosure) stays symmetric
-        let sym = placed_courtyard(&model, &part, &fp_instance(0, Side::Top)).unwrap();
-        assert_eq!(sym.1, y - Nm::new(9_390_000));
+        // the placer's box is the same real box, less the half line: it used to be the importer's symmetric enclosure (y from -9.39 mm), which
+        // made a pin header twice as long as it is to the placer and the placement ops (task-offcentre-courtyard)
+        let real = placed_courtyard(&model, &part, &fp_instance(0, Side::Top)).unwrap();
+        assert_eq!(real, (x - Nm::new(1_770_000), y - Nm::new(1_770_000), x + Nm::new(1_770_000), y + Nm::new(9_390_000)));
     }
 
     #[test]
