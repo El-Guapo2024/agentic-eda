@@ -36,6 +36,10 @@ pub(crate) struct RouteRequest {
     /// The optimizer's passes for this run in place of the tuning's (`optimizer_passes`, 0 skips it). On a dense board one optimizer
     /// pass over a staged run's free copper can take minutes.
     pub optimizer_passes: Option<i32>,
+    /// Leave the board as it was when the run would leave more connections missing than it found (`discard_if_worse`): the routed board's
+    /// unconnected count is taken before anything is applied. CLAUDE.md's "keep a run only if DRC improves", on the unconnected count;
+    /// the DRC counts (`drc`) are only reported, as they need the board applied.
+    pub discard_if_worse: bool,
 }
 
 impl RouteRequest {
@@ -84,6 +88,7 @@ impl RouteRequest {
                 }
                 "zones_are_obstacles" => out.zones_are_obstacles = Some(v.as_bool().ok_or_else(|| format!("zones_are_obstacles must be true or false, not {v}"))?),
                 "drc" => out.drc = v.as_bool().ok_or_else(|| format!("drc must be true or false, not {v}"))?,
+                "discard_if_worse" => out.discard_if_worse = v.as_bool().ok_or_else(|| format!("discard_if_worse must be true or false, not {v}"))?,
                 "optimizer_passes" => match v.as_i64() {
                     Some(n) if (0..=i64::from(i32::MAX)).contains(&n) => out.optimizer_passes = Some(n as i32),
                     _ => return Err(format!("optimizer_passes must be a whole number from 0, not {v}")),
@@ -104,7 +109,7 @@ impl RouteRequest {
     }
 
     /// The request in `eda board route`'s flags: `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM[,NET=MM]`,
-    /// `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--drc`.
+    /// `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--discard-if-worse`, `--drc`.
     pub fn from_args(rest: &[String]) -> Result<RouteRequest, String> {
         let flag = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned();
         let has = |name: &str| rest.iter().any(|a| a == name);
@@ -135,6 +140,9 @@ impl RouteRequest {
         }
         if has("--zones-cross") {
             body.insert("zones_are_obstacles".into(), json!(false));
+        }
+        if has("--discard-if-worse") {
+            body.insert("discard_if_worse".into(), json!(true));
         }
         if has("--drc") {
             body.insert("drc".into(), json!(true));
@@ -223,7 +231,7 @@ fn fail(check: &str, msg: impl Into<String>) -> Vec<CheckResult> {
 }
 
 /// A staged run on the board in `dir`, logged as `by` did it: route, apply the changes as one `CommitRoute` step, and report
-/// `{ summary, added: {tracks, vias}, removed: {tracks, vias}, unconnected: {before, after}, unrouted, passes, worse, drc? }`. `drc`
+/// `{ summary, added: {tracks, vias}, removed: {tracks, vias}, unconnected: {before, after}, router_unrouted, passes, worse, drc? }`. `drc`
 /// runs kicad-cli's DRC (the studio sends it through its kicad-cli lane); it is asked only when `req.drc` is.
 pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: Option<std::sync::Arc<eda::RouteProgress>>, drc: &dyn Fn(&Path) -> Value) -> Result<Value, Vec<CheckResult>> {
     let r = (|| {
@@ -273,7 +281,17 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
         let routed = eda::route_design_with(&design, &model, &rules, &opts).map_err(|e| fail("route_precondition", e))?;
         let changes = routed.stage.clone().unwrap_or_default();
         let stopped = progress.as_ref().is_some_and(|p| p.stop_requested());
-        let changed = !(changes.added_tracks.is_empty() && changes.added_vias.is_empty() && changes.removed_tracks.is_empty() && changes.removed_vias.is_empty());
+        let mut changed = !(changes.added_tracks.is_empty() && changes.added_vias.is_empty() && changes.removed_tracks.is_empty() && changes.removed_vias.is_empty());
+        // the routed board's unconnected count, before anything is applied (through the zones' last fills, as `before`)
+        let projected = if changed {
+            let mut trial = design.clone();
+            trial.routing = Some(routed.routing.clone());
+            ratsnest(dir, &trial, &model).len()
+        } else {
+            unconnected_before
+        };
+        let discarded = changed && req.discard_if_worse && projected > unconnected_before;
+        changed &= !discarded;
         let before_ids = |d: &eda_model::ir::Design| -> (BTreeSet<String>, BTreeSet<String>) {
             d.routing.as_ref().map_or_else(Default::default, |r| (r.tracks.iter().map(|t| t.id.clone()).collect(), r.vias.iter().map(|v| v.id.clone()).collect()))
         };
@@ -310,15 +328,16 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
         }
         let drc_after = (req.drc && changed).then(|| drc_counts(&drc(dir))).or_else(|| drc_before.clone());
         let summary = format!(
-            "route{} (staged{}): +{} track(s) +{} via(s), -{} track(s) -{} via(s); unconnected {} -> {} in {:.1?}",
+            "route{} (staged{}): +{} track(s) +{} via(s), -{} track(s) -{} via(s); unconnected {} -> {}{} in {:.1?}",
             if stopped { " (stopped)" } else { "" },
             stage_nets.as_ref().map_or(String::new(), |s| format!(", {} net(s)", s.len())),
             added_tracks.len(),
             added_vias.len(),
-            changes.removed_tracks.len(),
-            changes.removed_vias.len(),
+            if discarded { 0 } else { changes.removed_tracks.len() },
+            if discarded { 0 } else { changes.removed_vias.len() },
             unconnected_before,
             unconnected_after,
+            if discarded { format!(" (discarded: the routed board had {projected})") } else { String::new() },
             t.elapsed()
         );
         let mut out = json!({
@@ -328,13 +347,16 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
             "changed": changed,
             "stopped": stopped,
             "added": { "tracks": added_tracks, "vias": added_vias },
-            "removed": { "tracks": changes.removed_tracks, "vias": changes.removed_vias },
-            "unconnected": { "before": unconnected_before, "after": unconnected_after },
-            "unrouted": routed.unrouted,
+            "removed": if discarded { json!({ "tracks": [], "vias": [] }) } else { json!({ "tracks": changes.removed_tracks, "vias": changes.removed_vias }) },
+            "unconnected": { "before": unconnected_before, "after": unconnected_after, "routed": projected },
+            "discarded": discarded,
+            // the nets the router itself left apart, by its own contacts (a trace end at a pad centre, `Trace.get_normal_contacts`): it can
+            // name a net KiCad's connectivity (`unconnected`) finds joined
+            "router_unrouted": routed.unrouted,
             "passes": routed.passes.len(),
             "windows": windows.len(),
             "free": { "tracks": stage.free_tracks.len(), "vias": stage.free_vias.len() },
-            "worse": unconnected_after > unconnected_before,
+            "worse": projected > unconnected_before,
         });
         if let (Some(b), Some(a)) = (drc_before, drc_after) {
             let errors = |v: &Value| v["counts"]["error"].as_u64().unwrap_or(0);
@@ -363,7 +385,8 @@ mod tests {
     fn a_route_request_reads_the_staged_options() {
         assert_eq!(RouteRequest::from_json(b""), Ok(RouteRequest::default()));
         assert_eq!(RouteRequest::from_json(b"{}"), Ok(RouteRequest::default()));
-        let r = RouteRequest::from_json(br#"{"nets": ["VLEG1", "A"], "keep_existing": true, "window_mm": 3, "width_override": {"VLEG1": 300000}, "max_passes": 4, "zones_are_obstacles": false, "drc": true, "optimizer_passes": 0}"#).unwrap();
+        let r = RouteRequest::from_json(br#"{"nets": ["VLEG1", "A"], "keep_existing": true, "window_mm": 3, "width_override": {"VLEG1": 300000}, "max_passes": 4, "zones_are_obstacles": false, "drc": true, "optimizer_passes": 0, "discard_if_worse": true}"#).unwrap();
+        assert!(r.discard_if_worse);
         assert_eq!(r.optimizer_passes, Some(0));
         assert_eq!(r.nets, Some(vec!["VLEG1".to_string(), "A".to_string()]));
         assert!(r.keep_existing && r.drc && r.is_staged());

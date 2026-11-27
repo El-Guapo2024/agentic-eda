@@ -754,7 +754,9 @@ pub struct RoutingTuning {
     /// FreeRouting's Route Parameter "ignore conduction areas" switched off
     /// (`RoutingBoard.change_conduction_is_obstacle`), for the design's
     /// zones only: the intent's whole-board pours (`BoardRules::pours`) stay
-    /// crossable, as their backbone pass expects.
+    /// crossable, as their backbone pass expects, and so does a plane (a
+    /// zone on a layer typed `power`), whose layer is out of routing and
+    /// which the other nets' vias pass through.
     ///
     /// On by default, unlike FreeRouting (whose CLI always lets other nets
     /// cross a zone, `BoardRules.ignoreConduction`): on a real board

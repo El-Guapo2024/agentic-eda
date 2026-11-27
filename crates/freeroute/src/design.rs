@@ -1493,9 +1493,12 @@ fn board_from_plan(plan: &Plan) -> Board {
     // The zones, as the DSN's wiring is read last: conduction areas of their
     // nets, user fixed (`(type protect)`), in their net class's clearance
     // class; obstacles to the other nets unless the tuning lets them cross.
-    let is_obstacle = plan.zones_are_obstacles;
+    // A plane (a zone on a `power` layer) never is: its layer is out of
+    // routing, and the other nets' vias pass through it, KiCad's fill
+    // clearing round each.
     for z in &plan.zones {
         let layer = z.layer as i32;
+        let is_obstacle = plan.zones_are_obstacles && !z.plane;
         let class = &rules_out.net_classes[plan.nets[z.net].class + 1];
         items.push(Item {
             id: items.len() as u32 + 1,
@@ -2594,7 +2597,11 @@ mod tests {
         assert!(eda_model::RoutingTuning::default().zones_are_obstacles);
         let (design, model) = zoned_board(true);
         let board = board_from_design(&design, &model, &model.board).unwrap();
-        assert_eq!(board.items.iter().filter(|i| matches!(i.kind, ItemKind::Area { kind: AreaKind::Conduction { is_obstacle: true }, .. })).count(), 2);
+        let obstacles: Vec<i32> = board.items.iter().filter_map(|i| match i.kind {
+            ItemKind::Area { kind: AreaKind::Conduction { is_obstacle: true }, layer, .. } => Some(layer),
+            _ => None,
+        }).collect();
+        assert_eq!(obstacles, vec![0], "the VCC zone on F.Cu; not the GND plane on In1.Cu (a power layer), which vias pass through");
         let routed = route_design(&design, &model, &model.board, 20, 2).expect("routes");
         assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
         let r = &routed.routing;
