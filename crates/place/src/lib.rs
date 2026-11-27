@@ -132,6 +132,11 @@ struct Item {
     connector: bool,
     /// Courtyard half-extents (hw, hh) at rot 0.
     half: (Nm, Nm),
+    /// Where the courtyard's centre is about the item's position at rot 0 (on a top-side pose, mirrored already for a [`Item::bottom`] one, as
+    /// `pads` are): zero for a courtyard symmetric about the origin, off it for a footprint whose origin is pin 1 (a pin header, an IDC or JST
+    /// connector) -- the centre of [`eda_model::footprint::Footprint::courtyard_box`], where KiCad has the courtyard (`FOOTPRINT::GetCourtyard`).
+    /// It turns with the pose ([`courtyard`]).
+    offset: (Nm, Nm),
     /// Local pad centres (x, y) at rot 0, per pad number.
     pads: Vec<(String, (Nm, Nm))>,
     /// The least distance, on any side, from the courtyard (as `half`
@@ -271,10 +276,25 @@ fn geom(pose: Pose) -> FootprintInstance {
     FootprintInstance { id: String::new(), at: Point { x: pose.x, y: pose.y }, rot: pose.rot as u32 * 90_000, side: Side::Top, label: pose.label }
 }
 
+/// The item's (spacing-inflated) courtyard box at `pose`: `half` about the courtyard's centre, which is the position moved by the turned
+/// [`Item::offset`] -- the box of the real, off-centre courtyard (`eda_model::footprint::placed_courtyard`), not one symmetric about the position.
 fn courtyard(item: &Item, pose: Pose) -> (Nm, Nm, Nm, Nm) {
     let fp = geom(pose);
     let (w, h) = rotated_extent(&fp, (item.half.0 * 2, item.half.1 * 2));
-    (pose.x - w / 2, pose.y - h / 2, pose.x + w / 2, pose.y + h / 2)
+    let (dx, dy) = centre_shift(item, pose.rot);
+    let (cx, cy) = (pose.x + dx, pose.y + dy);
+    (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+}
+
+/// How far the courtyard's centre is from the position of an item turned by `rot` quarter turns: [`Item::offset`] turned (`to_board`). Zero for
+/// a courtyard symmetric about the origin. The placer's moves pick where a courtyard goes (flush on an edge, in a shelf, beside a neighbour); the
+/// pose is that centre less this shift.
+fn centre_shift(item: &Item, rot: u8) -> (Nm, Nm) {
+    if item.offset == (Nm::ZERO, Nm::ZERO) {
+        return (Nm::ZERO, Nm::ZERO);
+    }
+    let p = eda_model::footprint::to_board(&geom(Pose { x: Nm::ZERO, y: Nm::ZERO, rot, label: LabelSide::Above }), item.offset);
+    (p.x, p.y)
 }
 
 fn overlap(a: (Nm, Nm, Nm, Nm), b: (Nm, Nm, Nm, Nm)) -> i64 {
@@ -658,13 +678,15 @@ impl Problem<'_> {
                 best = Some((gap, p));
             }
         };
+        // The courtyard's centre flush on the edge, less its shift from the position (an off-centre courtyard: `centre_shift`).
+        let (dx, dy) = centre_shift(&self.items[i], pose.rot);
         if vertical_ok {
-            consider(left, Pose { x: snap_up(self.bbox.0 + w / 2, snap_nm), ..pose });
-            consider(right, Pose { x: snap_down(self.bbox.2 - w / 2, snap_nm), ..pose });
+            consider(left, Pose { x: snap_up(self.bbox.0 + w / 2 - dx, snap_nm), ..pose });
+            consider(right, Pose { x: snap_down(self.bbox.2 - w / 2 - dx, snap_nm), ..pose });
         }
         if horizontal_ok {
-            consider(top, Pose { y: snap_up(self.bbox.1 + h / 2, snap_nm), ..pose });
-            consider(bottom, Pose { y: snap_down(self.bbox.3 - h / 2, snap_nm), ..pose });
+            consider(top, Pose { y: snap_up(self.bbox.1 + h / 2 - dy, snap_nm), ..pose });
+            consider(bottom, Pose { y: snap_down(self.bbox.3 - h / 2 - dy, snap_nm), ..pose });
         }
         best.map_or(pose, |(_, p)| p)
     }
@@ -932,8 +954,10 @@ struct Keep<'k> {
 /// A footprint that stays where it is, as an item at a pose of rotation 0 on its position: the box of its courtyard turned as the board has it, its pads
 /// where they are about its position (mirrored and turned by `to_board`). Never moved, so its geometry need only be right at that one pose.
 fn frozen_item(part: &eda_model::Part, fp: &eda_model::footprint::Footprint, at: &FootprintInstance, spacing: Nm) -> Item {
-    let (hw, hh) = fp.courtyard_half();
-    let (w, h) = rotated_extent(at, (hw * 2, hh * 2));
+    // the courtyard as the board has it (turned, flipped, off-centre where it is: `placed_courtyard`), about its position
+    let c = eda_model::footprint::placed_courtyard_of(fp, at);
+    let (w, h) = (c.2 - c.0, c.3 - c.1);
+    let offset = ((c.0 + c.2) / 2 - at.at.x, (c.1 + c.3) / 2 - at.at.y);
     let mut pads: Vec<(String, (Nm, Nm))> = fp
         .pads
         .iter()
@@ -944,7 +968,7 @@ fn frozen_item(part: &eda_model::Part, fp: &eda_model::footprint::Footprint, at:
         .collect();
     pads.sort_by(|a, b| a.0.cmp(&b.0));
     let boxed = boxed_pads(&pads, mm(1.3));
-    Item { id: part.reference.clone(), connector: false, half: (w / 2 + spacing, h / 2 + spacing), pads, pad_inset: Nm::ZERO, boxed, frozen: true, bottom: false, obstacle: None }
+    Item { id: part.reference.clone(), connector: false, half: (w / 2 + spacing, h / 2 + spacing), offset, pads, pad_inset: Nm::ZERO, boxed, frozen: true, bottom: false, obstacle: None }
 }
 
 fn build_problem<'a>(model: &'a ConstraintModel, opts: &PlaceOptions) -> Result<Problem<'a>, Vec<CheckResult>> {
@@ -972,11 +996,14 @@ fn build_problem_with<'a>(model: &'a ConstraintModel, opts: &PlaceOptions, keep:
                 let mirror = if bottom { -1 } else { 1 };
                 let mut pads: Vec<(String, (Nm, Nm))> = fp.pads.iter().map(|p| (p.number.clone(), (p.at.0 * mirror, p.at.1))).collect();
                 pads.sort_by(|a, b| a.0.cmp(&b.0));
-                let (hw, hh) = fp.courtyard_half();
+                // the courtyard where it is (`Footprint::courtyard_box`): its centre is off the origin for a footprint whose origin is pin 1
+                let (x0, y0, x1, y1) = fp.courtyard_box();
+                let (hw, hh) = ((x1 - x0) / 2, (y1 - y0) / 2);
+                let (ox, oy) = ((x0 + x1) / 2, (y0 + y1) / 2);
                 let half = (hw + opts.spacing, hh + opts.spacing);
-                let pad_inset = fp.pads.iter().map(|p| (half.0 - p.at.0.abs() - p.size.0 / 2).min(half.1 - p.at.1.abs() - p.size.1 / 2)).min().unwrap_or(Nm::ZERO);
+                let pad_inset = fp.pads.iter().map(|p| (half.0 - (p.at.0 - ox).abs() - p.size.0 / 2).min(half.1 - (p.at.1 - oy).abs() - p.size.1 / 2)).min().unwrap_or(Nm::ZERO);
                 let boxed = boxed_pads(&pads, mm(1.3));
-                items.push(Item { id: part.reference.clone(), connector: is_edge_connector(part), half, pads, pad_inset, boxed, frozen: false, bottom, obstacle: None });
+                items.push(Item { id: part.reference.clone(), connector: is_edge_connector(part), half, offset: (ox * mirror, oy), pads, pad_inset, boxed, frozen: false, bottom, obstacle: None });
             }
             // A footprint that stays and that the model has no geometry for is no obstacle it can know of.
             None if fixed.is_some() => {}
@@ -998,7 +1025,7 @@ fn build_problem_with<'a>(model: &'a ConstraintModel, opts: &PlaceOptions, keep:
     for (k, r) in keep.map(|k| k.blocked).unwrap_or(&[]).iter().enumerate() {
         let half = ((r.2 - r.0) / 2 + edge, (r.3 - r.1) / 2 + edge);
         let centre = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
-        items.push(Item { id: format!("Edge.Cuts#{k}"), connector: false, half, pads: Vec::new(), pad_inset: Nm::ZERO, boxed: Vec::new(), frozen: true, bottom: false, obstacle: Some(centre) });
+        items.push(Item { id: format!("Edge.Cuts#{k}"), connector: false, half, offset: (Nm::ZERO, Nm::ZERO), pads: Vec::new(), pad_inset: Nm::ZERO, boxed: Vec::new(), frozen: true, bottom: false, obstacle: Some(centre) });
     }
     let index: HashMap<String, usize> = items.iter().enumerate().map(|(i, it)| (it.id.clone(), i)).collect();
 
@@ -1225,7 +1252,9 @@ fn initial(pb: &Problem, snap_nm: Nm) -> Vec<Pose> {
                     2 => (bx1 - c, by1 - thick / 2),
                     _ => (bx0 + thick / 2, by1 - c),
                 };
-                poses[i] = pb.flush_to_edge(i, Pose { x: snap(x, snap_nm), y: snap(y, snap_nm), rot, label: LabelSide::Above }, snap_nm);
+                // (x, y) is where the courtyard's centre goes; the position is off it by the courtyard's shift
+                let (dx, dy) = centre_shift(&pb.items[i], rot);
+                poses[i] = pb.flush_to_edge(i, Pose { x: snap(x - dx, snap_nm), y: snap(y - dy, snap_nm), rot, label: LabelSide::Above }, snap_nm);
                 inset[edge] = inset[edge].max(thick);
                 along += long;
                 placed = true;
@@ -1235,7 +1264,8 @@ fn initial(pb: &Problem, snap_nm: Nm) -> Vec<Pose> {
             along = Nm::ZERO;
         }
         if !placed {
-            poses[i] = pb.flush_to_edge(i, Pose { x: bx0 + long / 2, y: by0 + thick / 2, rot: 0, label: LabelSide::Above }, snap_nm);
+            let (dx, dy) = centre_shift(&pb.items[i], 0);
+            poses[i] = pb.flush_to_edge(i, Pose { x: bx0 + long / 2 - dx, y: by0 + thick / 2 - dy, rot: 0, label: LabelSide::Above }, snap_nm);
         }
     }
 
@@ -1252,7 +1282,8 @@ fn initial(pb: &Problem, snap_nm: Nm) -> Vec<Pose> {
             y += row_h;
             row_h = Nm::ZERO;
         }
-        poses[i] = Pose { x: snap(x + w / 2, snap_nm), y: snap(y + h / 2, snap_nm), rot: 0, label: LabelSide::Above };
+        let (dx, dy) = centre_shift(&pb.items[i], 0);
+        poses[i] = Pose { x: snap(x + w / 2 - dx, snap_nm), y: snap(y + h / 2 - dy, snap_nm), rot: 0, label: LabelSide::Above };
         x += w;
         row_h = row_h.max(h);
     }
@@ -1386,7 +1417,8 @@ fn anneal(pb: &Problem, poses: &mut [Pose], opts: &PlaceOptions) {
                     3 => pb.bbox.3 - h / 2,
                     _ => Nm::new(rng.range((pb.bbox.1 + h / 2).get(), ((pb.bbox.3 - h / 2).max(pb.bbox.1 + h / 2) + Nm::new(1)).get())),
                 };
-                poses[i] = Pose { x: snap(x, opts.snap), y: snap(y, opts.snap), rot, label: LabelSide::Above };
+                let (dx, dy) = centre_shift(&pb.items[i], rot);
+                poses[i] = Pose { x: snap(x - dx, opts.snap), y: snap(y - dy, opts.snap), rot, label: LabelSide::Above };
             } else {
                 poses[i] = Pose {
                     x: snap(Nm::new(rng.range(pb.bbox.0.get(), (pb.bbox.2 + Nm::new(1)).get())), opts.snap),
@@ -1484,13 +1516,17 @@ fn polish(pb: &Problem, poses: &mut [Pose], snap_nm: Nm) {
                 let probe = Pose { rot, ..start };
                 let ci = pb.keepout(i, probe);
                 let (w, h) = (ci.2 - ci.0, ci.3 - ci.1);
-                let mut cands: Vec<(Nm, Nm)> = vec![(start.x, start.y)];
+                // The candidates below are where the courtyard's centre goes; the pose is off it by the courtyard's shift
+                // (`centre_shift`, zero for a courtyard symmetric about the origin). The first is the pose as it is.
+                let (sx, sy) = centre_shift(&pb.items[i], rot);
+                let mut cands: Vec<(Nm, Nm)> = vec![(start.x + sx, start.y + sy)];
                 for j in 0..n {
                     if j == i {
                         continue;
                     }
                     let cj = pb.keepout(j, poses[j]);
-                    let (jx, jy) = (poses[j].x, poses[j].y);
+                    let (jdx, jdy) = centre_shift(&pb.items[j], poses[j].rot);
+                    let (jx, jy) = (poses[j].x + jdx, poses[j].y + jdy);
                     // Right / left / below / above of j, centre-aligned and
                     // aligned to j's near corners.
                     // Snapped outward so the snapped courtyards still
@@ -1535,6 +1571,7 @@ fn polish(pb: &Problem, poses: &mut [Pose], snap_nm: Nm) {
                     }
                 }
                 for (x, y) in cands {
+                    let (x, y) = (x - sx, y - sy);
                     poses[i] = Pose { x: snap(x, snap_nm), y: snap(y, snap_nm), rot, label: LabelSide::Above };
                     if clean_at(pb, poses, i) {
                         let c = cost_of(pb, poses, i);

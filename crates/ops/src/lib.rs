@@ -337,9 +337,11 @@ pub enum Cmd {
     /// that cannot undo paints itself into a corner at part eighty.
     Rip { part: String },
     /// Turn a placed part over to the other side of the board. Pad
-    /// positions mirror because `footprint::to_board` reads `side`; the
-    /// courtyard does not move (it is symmetric about the origin), so
-    /// nothing else about the placement needs rechecking.
+    /// positions mirror because `footprint::to_board` reads `side`, and so
+    /// does the courtyard: an off-centre one (a pin header with its origin
+    /// at pin 1) lands on the other side of the origin, as KiCad's does
+    /// (`placed_courtyard`). Like `Rotate`, nothing refuses it; the gates
+    /// judge where the courtyard lands (`placement_within_outline`).
     ///
     /// KiCad keeps a part's tracks attached when it moves (ratsnest
     /// aside); this codebase does not model that yet, so a `Flip`, like
@@ -4220,6 +4222,9 @@ impl<'a> Board<'a> {
         let probe = FootprintInstance { id: part.into(), at: Point { x: Nm::ZERO, y: Nm::ZERO }, rot: 0, side: Side::Top, label: LabelSide::Above };
         let c = self.courtyard_at(part, &probe)?;
         let (half_w, half_h) = ((c.2 - c.0) / 2, (c.3 - c.1) / 2);
+        // Where the courtyard's centre is from the part's origin: off it for a footprint whose origin is pin 1 (`placed_courtyard`, the real
+        // courtyard as KiCad has it), zero for a symmetric one. The stand-off below places the courtyard; the position is off it by this.
+        let (ox, oy) = ((c.0 + c.2) / 2, (c.1 + c.3) / 2);
 
         let (ax, ay) = ((anchor_keep.0 + anchor_keep.2) / 2, (anchor_keep.1 + anchor_keep.3) / 2);
         let (dx, dy) = side.delta();
@@ -4232,7 +4237,7 @@ impl<'a> Board<'a> {
         };
         // A stand-off that falls half way between two grid points takes the one nearer the anchor (`- 1`): in micrometres the
         // halving above truncated the half away, and the placer's results were made on that rule.
-        let base = (ax + dx * (stand_off - Nm::new(1)), ay + dy * (stand_off - Nm::new(1)));
+        let base = (ax + dx * (stand_off - Nm::new(1)) - ox, ay + dy * (stand_off - Nm::new(1)) - oy);
 
         // Slide perpendicular to the placement direction.
         let (sx, sy) = if dx != 0 { (0, 1) } else { (1, 0) };
@@ -4347,6 +4352,9 @@ impl<'a> Board<'a> {
         let probe = FootprintInstance { id: part.into(), at: Point { x: Nm::ZERO, y: Nm::ZERO }, rot, side: Side::Top, label: LabelSide::Above };
         let c = self.courtyard_at(part, &probe)?;
         let (half_w, half_h) = ((c.2 - c.0) / 2, (c.3 - c.1) / 2);
+        // The courtyard's centre from the part's origin, turned: off it for a footprint whose origin is pin 1 (the real courtyard,
+        // `placed_courtyard`), zero for a symmetric one. `at` below is where the courtyard's centre goes; the position is off it by this.
+        let (ox, oy) = ((c.0 + c.2) / 2, (c.1 + c.3) / 2);
 
         let along = |lo: Nm, hi: Nm, half: Nm| -> Nm {
             let usable = (hi - half) - (lo + half);
@@ -4388,7 +4396,7 @@ impl<'a> Board<'a> {
             Dir::West => Point { x: bb.0 + half_w + step.max(w), y: along(bb.1 + n, bb.3 - s, half_h) },
             Dir::East => Point { x: bb.2 - half_w - step.max(e), y: along(bb.1 + n, bb.3 - s, half_h) },
         };
-        let at = self.snap_point(at.x, at.y);
+        let at = self.snap_point(at.x - ox, at.y - oy);
         let fp = FootprintInstance { id: part.into(), at, rot, side: Side::Top, label: LabelSide::Above };
         // A part longer than the edge it was given does not fit on it,
         // and saying so is the whole point. The other two resolvers
@@ -8081,6 +8089,8 @@ fn overlaps(a: (Nm, Nm, Nm, Nm), b: (Nm, Nm, Nm, Nm)) -> bool {
 mod review_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod offcentre_courtyard_tests;
 #[cfg(test)]
 mod sch_control_tests;
 #[cfg(test)]
