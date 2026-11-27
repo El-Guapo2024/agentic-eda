@@ -35,7 +35,7 @@ use crate::autoroute::batch::{autoroute_item, autoroute_passes, autoroute_passes
 use crate::autoroute::optimize::{optimize_board, OptSummary};
 use crate::board::PadShape;
 use crate::board::AreaShape;
-use crate::geometry::{Circle, Direction, FloatPoint, IntBox, IntPoint, Line, PolygonShape, TileShape};
+use crate::geometry::{Circle, Direction, FloatPoint, IntBox, IntPoint, Line, PolygonShape, PolylineArea, PolylineShape, TileShape};
 use crate::model::{AreaKind, AutorouteSettings, Board, ExitRestriction, FixedState, Item, ItemKind, Layer, Net, NetClass, Padstack, Rules, ViaInfo};
 use crate::routing::RoutingBoard;
 use crate::rules::ClearanceMatrix;
@@ -212,6 +212,87 @@ struct PlanClass {
     clearance: i64,
 }
 
+/// A copper zone of the design on one of its copper layers, as KiCad's
+/// Specctra export writes it (`specctra_export.cpp`, "zones (not keepout
+/// areas) become wiring polygons"): a `(wire (polygon ..) (net ..) (type
+/// protect))` of its net, the outline its polygon and the outline less the
+/// fill its `(window ..)`s. FreeRouting reads that as a conduction area of
+/// the net, user fixed (`Wiring.read_wire_scope`, `calc_fixed`): the net's
+/// pads touching it are connected by it, and other nets' traces may cross
+/// it, as the fill then flows round them -- unless the board's conduction
+/// areas are made obstacles ([`eda_model::RoutingTuning::conduction_is_obstacle`],
+/// FreeRouting's "ignore conduction areas" switched off).
+struct PlanZone {
+    /// Index into [`Plan::nets`].
+    net: usize,
+    layer: usize,
+    /// nm, closed.
+    outline: Vec<IrPoint>,
+    /// nm, each closed: the zone's own holes, then the windows of its fill.
+    holes: Vec<Vec<IrPoint>>,
+    /// An inner zone covering at least half the board: a plane, as
+    /// FreeRouting's `DsnFile.adjust_plane_autoroute_settings` finds one --
+    /// its net routed as a plane net, its layer taken out of routing.
+    plane: bool,
+}
+
+/// What a rule area keeps out, as KiCad's export types its keep-out
+/// (`specctra_export.cpp`, "zones flagged keepout areas become keepout").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuleAreaKind {
+    /// `keepout`: tracks and vias, and a rule area keeping out neither.
+    Keepout,
+    /// `via_keepout`.
+    Via,
+    /// `wire_keepout`: FreeRouting reads it as a plain keep-out.
+    Wire,
+}
+
+impl RuleAreaKind {
+    fn dsn(self) -> &'static str {
+        match self {
+            RuleAreaKind::Keepout => "keepout",
+            RuleAreaKind::Via => "via_keepout",
+            RuleAreaKind::Wire => "wire_keepout",
+        }
+    }
+}
+
+/// A rule area of the design on one of its copper layers: a keep-out of
+/// its outline less its holes, with no clearance class of its own.
+struct PlanRuleArea {
+    kind: RuleAreaKind,
+    layer: usize,
+    /// nm, closed.
+    outline: Vec<IrPoint>,
+    /// nm, each closed.
+    holes: Vec<Vec<IrPoint>>,
+}
+
+/// The windows of the zones' fills, by `(zone id, layer)`: each zone's
+/// outline less its fill on that layer, nm rings -- what KiCad's export
+/// writes as the zone wire's `(window ..)`s. A zone with no entry has no
+/// fill known, and is its outline.
+pub type ZoneWindows = BTreeMap<(String, String), Vec<Vec<IrPoint>>>;
+
+/// A ring closed, as the DSN writes a polygon.
+fn closed(ring: &[IrPoint]) -> Vec<IrPoint> {
+    let mut r = ring.to_vec();
+    if r.len() >= 2 && r.first() != r.last() {
+        r.push(r[0]);
+    }
+    r
+}
+
+/// The area a closed ring encloses, nm², either winding.
+fn ring_area(ring: &[IrPoint]) -> f64 {
+    let mut a = 0.0;
+    for w in ring.windows(2) {
+        a += w[0].x.get() as f64 * w[1].y.get() as f64 - w[1].x.get() as f64 * w[0].y.get() as f64;
+    }
+    (a / 2.0).abs()
+}
+
 /// A keep-out for traces and vias on one layer: a refdes label, or the
 /// strip between two SMD pads of one footprint. µm, `(x0, y0, x1, y1)`.
 struct PlanKeepout {
@@ -307,8 +388,16 @@ struct Plan {
     /// In the order the DSN lists them: by footprint, its pad strips then
     /// its label.
     keepouts: Vec<PlanKeepout>,
+    /// The rule areas, per copper layer each is on, in the design's order:
+    /// after the keep-outs, as KiCad writes them after the footprints'.
+    rule_areas: Vec<PlanRuleArea>,
     /// The pours whose net has a placed pin, in the rules' order.
     planes: Vec<PlanPlane>,
+    /// The design's copper zones whose net has a placed pin (or none), per
+    /// copper layer each is on, in the design's order: the DSN's wiring.
+    zones: Vec<PlanZone>,
+    /// Conduction areas are obstacles to other nets.
+    conduction_is_obstacle: bool,
     /// Board units.
     track_half_width: i64,
     /// Between copper, from copper to the outline's, and from copper to a
@@ -322,6 +411,10 @@ struct Plan {
 
 impl Plan {
     fn of(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> Result<Plan, String> {
+        Plan::of_with(design, model, rules, None)
+    }
+
+    fn of_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, windows: Option<&ZoneWindows>) -> Result<Plan, String> {
         let placement = design.placement.as_ref().ok_or("the design has no placement")?;
         let layer_count = rules.layers.len();
         if layer_count == 0 {
@@ -466,6 +559,75 @@ impl Plan {
             net_no[i] = nets.len();
             nets.push(PlanNet { name: net.name.clone(), class: class_no[class_of(&net.name)], plane: poured(&net.name) });
         }
+        // The design's zones, as KiCad's export walks `BOARD::Zones()`: the
+        // board's own, not those inside a footprint; each on the copper
+        // layers of its set, in stackup order.
+        let board_zones: Vec<&eda_model::ir::Zone> =
+            design.routing.as_ref().map_or(&[][..], |r| r.zones.as_slice()).iter().filter(|z| z.parent_footprint.is_none() && z.outline.len() >= 3).collect();
+        let copper_layers = |z: &eda_model::ir::Zone| -> Vec<usize> { (0..layer_count).filter(|&l| z.is_on_layer(&rules.layers[l])).collect() };
+        let mut rule_areas = Vec::new();
+        for z in board_zones.iter().filter(|z| z.is_rule_area) {
+            let kind = match (z.keepout_vias, z.keepout_tracks) {
+                (true, true) => RuleAreaKind::Keepout,
+                (true, false) => RuleAreaKind::Via,
+                (false, true) => RuleAreaKind::Wire,
+                (false, false) => RuleAreaKind::Keepout,
+            };
+            for layer in copper_layers(z) {
+                rule_areas.push(PlanRuleArea { kind, layer, outline: closed(&z.outline), holes: z.holes.iter().filter(|h| h.len() >= 3).map(|h| closed(h)).collect() });
+            }
+        }
+        // A zone with no net is on a net of its own, `@:no_net_N`, as KiCad
+        // names it; one on a net with no placed pin has no net FreeRouting
+        // knows, and is passed over as the reader passes it over.
+        let board_area = ring_area(&outline) - cutouts.iter().map(|c| ring_area(c)).sum::<f64>();
+        let mut zones = Vec::new();
+        let mut netless = 0;
+        if class_no[0] == usize::MAX && board_zones.iter().any(|z| !z.is_rule_area && z.net.is_empty() && !copper_layers(z).is_empty()) {
+            // The no-net nets are in the default class, which may have had
+            // no net before them.
+            class_no[0] = classes.len();
+            classes.push(PlanClass { name: "kicad_default".to_string(), half_width: units(rules.track_width) / 2, clearance: units(rules.clearance) + ROUNDING_MARGIN });
+        }
+        for z in board_zones.iter().filter(|z| !z.is_rule_area) {
+            let layers = copper_layers(z);
+            if layers.is_empty() {
+                continue;
+            }
+            let net = if z.net.is_empty() {
+                nets.push(PlanNet { name: format!("@:no_net_{netless}"), class: class_no[0], plane: false });
+                netless += 1;
+                nets.len() - 1
+            } else if let Some(n) = nets.iter().position(|n| n.name == z.net) {
+                n
+            } else {
+                continue;
+            };
+            for layer in layers {
+                let mut holes: Vec<Vec<IrPoint>> = z.holes.iter().filter(|h| h.len() >= 3).map(|h| closed(h)).collect();
+                let outline = closed(&z.outline);
+                if let Some(w) = windows.and_then(|w| w.get(&(z.id.clone(), rules.layers[layer].clone()))) {
+                    let own = holes.len();
+                    holes.extend(w.iter().filter(|h| h.len() >= 3).map(|h| closed(h)));
+                    // The port's split of an area into convex pieces (`PolylineArea.split_to_convex`) gives up where a cut leaves a
+                    // piece with no area, and on a plane with a hundred-odd windows it does: the area would have no pieces, no copper at
+                    // all. The zone is its outline then, as with no fill known.
+                    if area_shape(&outline, &holes).split_to_convex().is_none_or(|p| p.is_empty()) {
+                        crate::autoroute::batch::progress(|| format!("zone {} on {}: its fill's windows do not split; the outline stands for it", z.id, rules.layers[layer]));
+                        holes.truncate(own);
+                    }
+                }
+                // `adjust_plane_autoroute_settings`: on a board of more than
+                // two layers, an inner zone covering half the board or more
+                // makes its net a plane net and its layer a plane.
+                let copper = ring_area(&outline) - holes.iter().map(|h| ring_area(h)).sum::<f64>();
+                let plane = layer_count > 2 && layer > 0 && layer < layer_count - 1 && copper >= 0.5 * board_area;
+                if plane {
+                    nets[net].plane = true;
+                }
+                zones.push(PlanZone { net, layer, outline, holes, plane });
+            }
+        }
         let mut planes = Vec::new();
         for pour in &rules.pours {
             // A pour on a net with nothing to reach is a claim about a
@@ -494,7 +656,10 @@ impl Plan {
             nets,
             classes,
             keepouts,
+            rule_areas,
             planes,
+            zones,
+            conduction_is_obstacle: rules.tuning.conduction_is_obstacle,
             track_half_width: units(rules.track_width) / 2,
             clearance: units(rules.clearance) + margin,
             // The outline is copper `OUTLINE_HALF_WIDTH` wide either side
@@ -512,6 +677,31 @@ impl Plan {
     /// layer.
     fn cutout_items(&self) -> usize {
         self.cutouts.len() * self.layers.len()
+    }
+
+    /// The item number of the first plane, as [`board_from_design`]
+    /// numbers the items: after the outline, the cutouts, the keep-outs and
+    /// the rule areas.
+    fn first_plane_id(&self) -> u32 {
+        (1 + self.cutout_items() + self.keepouts.len() + self.rule_areas.len()) as u32 + 1
+    }
+
+    /// The layers taken out of routing: an inner layer carrying a pour,
+    /// or a zone FreeRouting takes for a plane ([`PlanZone::plane`]).
+    fn plane_layers(&self) -> Vec<bool> {
+        let n = self.layers.len();
+        let mut out = vec![false; n];
+        if n > 2 {
+            for p in &self.planes {
+                if p.layer > 0 && p.layer < n - 1 {
+                    out[p.layer] = true;
+                }
+            }
+            for z in self.zones.iter().filter(|z| z.plane) {
+                out[z.layer] = true;
+            }
+        }
+        out
     }
 
     /// The board's bounding box, board units: the outline's, grown by
@@ -588,6 +778,25 @@ pub fn to_dsn(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> R
         let (x0, y0, x1, y1) = k.rect;
         let _ = writeln!(out, "    (keepout \"\" (rect {} {} {} {} {}) (clearance_class keepout))", layer(k.layer), um(units(x0)), um(units(y0)), um(units(x1)), um(units(y1)));
     }
+    // The rule areas, as KiCad writes a zone flagged a keep-out area: the
+    // outline its polygon, its holes the windows, no clearance class.
+    let ring = |out: &mut String, l: usize, r: &[IrPoint]| {
+        let _ = write!(out, "(polygon {} 0", layer(l));
+        for p in r {
+            let _ = write!(out, " {} {}", um(units(p.x)), um(units(p.y)));
+        }
+        let _ = write!(out, ")");
+    };
+    for a in &plan.rule_areas {
+        let _ = write!(out, "    ({} \"\" ", a.kind.dsn());
+        ring(&mut out, a.layer, &a.outline);
+        for h in &a.holes {
+            let _ = write!(out, " (window ");
+            ring(&mut out, a.layer, h);
+            let _ = write!(out, ")");
+        }
+        let _ = writeln!(out, ")");
+    }
     for p in &plan.planes {
         let _ = write!(out, "    (plane {} (polygon {} 0", quoted(&plan.nets[p.net].name), layer(p.layer));
         for c in &plan.outline {
@@ -639,7 +848,20 @@ pub fn to_dsn(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> R
             um(2 * class.half_width)
         );
     }
-    let _ = writeln!(out, "  )\n  (wiring\n  )\n)");
+    // The zones, as KiCad writes them: protected wires of their nets.
+    let _ = writeln!(out, "  )\n  (wiring");
+    for z in &plan.zones {
+        let _ = write!(out, "    (wire ");
+        ring(&mut out, z.layer, &z.outline);
+        let _ = write!(out, "(net {})(type protect)", quoted(&plan.nets[z.net].name));
+        for h in &z.holes {
+            let _ = write!(out, " (window ");
+            ring(&mut out, z.layer, h);
+            let _ = write!(out, ")");
+        }
+        let _ = writeln!(out, ")");
+    }
+    let _ = writeln!(out, "  )\n)");
     Ok(out)
 }
 
@@ -790,7 +1012,7 @@ fn default_layer_rules(bounds: &IntBox, layer_count: usize) -> Vec<LayerRule> {
 }
 
 /// The layer rules a plan routes with. FreeRouting's defaults, with an
-/// inner layer carrying a plane taken out of routing and the preferred
+/// inner layer carrying a plane ([`Plan::plane_layers`]) taken out of routing and the preferred
 /// directions of the others alternating anew, as FreeRouting adjusts a
 /// board read with planes (`DsnFile.adjust_plane_autoroute_settings`);
 /// and an outer layer carrying one made [`POUR_LAYER_COST_FACTOR`] times as
@@ -799,10 +1021,11 @@ fn layer_rules(plan: &Plan, bounds: &IntBox) -> Vec<LayerRule> {
     let layer_count = plan.layers.len();
     let mut rules = default_layer_rules(bounds, layer_count);
     let outer = |l: usize| l == 0 || l == layer_count - 1;
-    if layer_count > 2 && plan.planes.iter().any(|p| !outer(p.layer)) {
+    let plane_layers = plan.plane_layers();
+    if plane_layers.iter().any(|&p| p) {
         let mut horizontal = rules[0].horizontal;
         for (l, r) in rules.iter_mut().enumerate() {
-            if plan.planes.iter().any(|p| p.layer == l && !outer(l)) {
+            if plane_layers[l] {
                 r.active = false;
             } else if r.active {
                 r.horizontal = horizontal;
@@ -863,7 +1086,27 @@ fn exit_restrictions(shape: &PadShape, pin_count: usize) -> Vec<ExitRestriction>
 /// The board FreeRouting reads from the DSN [`to_dsn`] writes for the
 /// design, built directly.
 pub fn board_from_design(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> Result<Board, String> {
-    let plan = Plan::of(design, model, rules)?;
+    board_from_design_with(design, model, rules, None)
+}
+
+/// An area of an outline less its holes, nm rings, as FreeRouting's
+/// `Shape.transform_area_to_board` makes it: the polygon alone, or the
+/// polygon with its holes.
+fn area_shape(outline: &[IrPoint], holes: &[Vec<IrPoint>]) -> AreaShape {
+    let polygon = |r: &[IrPoint]| PolygonShape::new(&r.iter().map(|p| IntPoint::new(units(p.x), units(p.y))).collect::<Vec<_>>());
+    if holes.is_empty() {
+        AreaShape::Polygon(polygon(outline))
+    } else {
+        AreaShape::WithHoles(PolylineArea { border: PolylineShape::Polygon(polygon(outline)), holes: holes.iter().map(|h| PolylineShape::Polygon(polygon(h))).collect() })
+    }
+}
+
+/// [`board_from_design`] with the zones' fills known: their windows.
+pub fn board_from_design_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, windows: Option<&ZoneWindows>) -> Result<Board, String> {
+    Ok(board_from_plan(&Plan::of_with(design, model, rules, windows)?))
+}
+
+fn board_from_plan(plan: &Plan) -> Board {
     let layer_count = plan.layers.len();
     let layers = plan.layers.iter().map(|name| Layer { name: name.clone(), is_signal: true }).collect();
     let corners: Vec<IntPoint> = plan.outline.iter().map(|p| IntPoint::new(units(p.x), units(p.y))).collect();
@@ -996,13 +1239,31 @@ pub fn board_from_design(design: &Design, model: &ConstraintModel, rules: &Board
             nets: Vec::new(),
         });
     }
+    // A rule area keeps out with the default class's clearance, naming
+    // none of its own: `Structure.insert_keepout`.
+    for a in &plan.rule_areas {
+        let layer = a.layer as i32;
+        let kind = if a.kind == RuleAreaKind::Via { AreaKind::ViaKeepout } else { AreaKind::Keepout };
+        items.push(Item {
+            id: items.len() as u32 + 1,
+            kind: ItemKind::Area { kind, layer, shape: area_shape(&a.outline, &a.holes) },
+            first_layer: layer,
+            last_layer: layer,
+            clearance_class: 1,
+            fixed: FixedState::SystemFixed,
+            component: 0,
+            nets: Vec::new(),
+        });
+    }
+    debug_assert_eq!(items.len() as u32 + 1, plan.first_plane_id());
     // A plane is copper of its net over the whole board, which the traces
     // of other nets may cross: the pour flows round them.
+    let is_obstacle = plan.conduction_is_obstacle;
     for p in &plan.planes {
         let layer = p.layer as i32;
         items.push(Item {
             id: items.len() as u32 + 1,
-            kind: ItemKind::Area { kind: AreaKind::Conduction { is_obstacle: false }, layer, shape: AreaShape::Polygon(PolygonShape::new(&corners)) },
+            kind: ItemKind::Area { kind: AreaKind::Conduction { is_obstacle }, layer, shape: AreaShape::Polygon(PolygonShape::new(&corners)) },
             first_layer: layer,
             last_layer: layer,
             clearance_class: 1,
@@ -1039,13 +1300,30 @@ pub fn board_from_design(design: &Design, model: &ConstraintModel, rules: &Board
             });
         }
     }
+    // The zones last, as the DSN's wiring is read last: conduction areas
+    // of their nets, user fixed (`(type protect)`), in their net class's
+    // clearance class.
+    for z in &plan.zones {
+        let layer = z.layer as i32;
+        let class = &rules_out.net_classes[plan.nets[z.net].class + 1];
+        items.push(Item {
+            id: items.len() as u32 + 1,
+            kind: ItemKind::Area { kind: AreaKind::Conduction { is_obstacle }, layer, shape: area_shape(&z.outline, &z.holes) },
+            first_layer: layer,
+            last_layer: layer,
+            clearance_class: class.trace_clearance_class,
+            fixed: FixedState::UserFixed,
+            component: 0,
+            nets: vec![z.net as i32 + 1],
+        });
+    }
     let id_max = items.len() as u32;
     items.reverse();
     // Traces keep their class's width into narrow pins: the routing gates
     // hold every track to it.
     let settings = AutorouteSettings { automatic_neckdown: false, ..autoroute_settings(&layer_rules(&plan, &bounds)) };
     // The DSN's micrometres at resolution 10.
-    Ok(Board { bounds, layers, rules: rules_out, settings, items, host_cad: true, area_section: 50_000.0, id_max, user_unit: (0.1, 1.0) })
+    Board { bounds, layers, rules: rules_out, settings, items, host_cad: true, area_section: 50_000.0, id_max, user_unit: (0.1, 1.0) }
 }
 
 /// Whether `p` lies on the pad, border included.
@@ -1078,8 +1356,9 @@ fn to_nm(p: FloatPoint) -> IrPoint {
 pub fn routing_section(design: &Design, model: &ConstraintModel, rules: &BoardRules, rb: &RoutingBoard) -> Result<RoutingSection, String> {
     let plan = Plan::of(design, model, rules)?;
     // "REF.PIN" of every pin, by item number as `board_from_design` gives
-    // them: after the outline, the cutouts, the keep-outs and the planes.
-    let first_pin = (plan.cutout_items() + plan.keepouts.len() + plan.planes.len()) as u32 + 2;
+    // them: after the outline, the cutouts, the keep-outs, the rule areas
+    // and the planes.
+    let first_pin = plan.first_plane_id() + plan.planes.len() as u32;
     let mut pin_names: BTreeMap<u32, String> = BTreeMap::new();
     for c in &plan.components {
         for pin in &c.pins {
@@ -1201,23 +1480,51 @@ pub struct RoutedDesign {
 /// `optimizer_passes` passes. A net poured on an outer layer goes first:
 /// see [`route_pour_nets`]. The routes back as the design's routing section.
 pub fn route_design(design: &Design, model: &ConstraintModel, rules: &BoardRules, max_passes: i32, optimizer_passes: i32) -> Result<RoutedDesign, String> {
-    let plan = Plan::of(design, model, rules)?;
-    let board = board_from_design(design, model, rules)?;
+    route_design_with(design, model, rules, &RouteOptions::new(max_passes, optimizer_passes))
+}
+
+/// How [`route_design_with`] routes.
+#[derive(Debug, Clone)]
+pub struct RouteOptions<'a> {
+    /// The batch passes at most, and the optimizer's.
+    pub max_passes: i32,
+    pub optimizer_passes: i32,
+    /// The windows of the zones' fills, where their fills are known.
+    pub zone_windows: Option<&'a ZoneWindows>,
+    /// Where the run reports how far it got and is asked to stop. A stop
+    /// lets the item being routed finish, skips the rescue passes and the
+    /// optimizer, and hands back the board as routed so far, as
+    /// FreeRouting's stop button leaves it.
+    pub progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>,
+}
+
+impl RouteOptions<'_> {
+    pub fn new(max_passes: i32, optimizer_passes: i32) -> Self {
+        RouteOptions { max_passes, optimizer_passes, zone_windows: None, progress: None }
+    }
+}
+
+/// [`route_design`] with the zones' fills, a watcher and a stop.
+pub fn route_design_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, opts: &RouteOptions) -> Result<RoutedDesign, String> {
+    let (max_passes, optimizer_passes) = (opts.max_passes, opts.optimizer_passes);
+    let plan = Plan::of_with(design, model, rules, opts.zone_windows)?;
+    let board = board_from_plan(&plan);
     crate::autoroute::batch::progress(|| {
         let names: Vec<String> = plan.nets.iter().enumerate().map(|(i, n)| format!("{}={}", i + 1, n.name)).collect();
         format!("nets: {}; outer pour nets {:?}", names.join(" "), outer_pour_nets(&plan))
     });
-    let (mut rb, mut passes) = route_board(&plan, &board, max_passes);
+    let (mut rb, mut passes) = route_board(&plan, &board, max_passes, opts.progress.clone());
     let left = pass_items(&rb).len();
-    if left > 0 {
+    if left > 0 && !rb.stop_requested() {
         let next = passes.last().map_or(1, |p| p.pass_no + 1);
         let rescue = autoroute_passes_with(&mut rb, next, RESCUE_PASSES, RESCUE_MARGIN);
-        if pass_items(&rb).len() <= left {
+        // Stopped in the rescue, the board stays as it is.
+        if pass_items(&rb).len() <= left || rb.stop_requested() {
             passes.extend(rescue);
         } else {
             // The rescue ripped up more than it laid: the plain result,
             // again, for it is deterministic.
-            (rb, passes) = route_board(&plan, &board, max_passes);
+            (rb, passes) = route_board(&plan, &board, max_passes, opts.progress.clone());
         }
     }
     // The optimizer counts vias first, and a poured net's are what joins
@@ -1233,6 +1540,9 @@ pub fn route_design(design: &Design, model: &ConstraintModel, rules: &BoardRules
     }
     crate::autoroute::batch::progress(|| format!("optimizer: up to {optimizer_passes} pass(es)"));
     let optimized = optimize_board(&mut rb, optimizer_passes);
+    if let Some(p) = &opts.progress {
+        p.set_stage("writing");
+    }
     let mut unrouted: Vec<String> = Vec::new();
     for i in pass_items(&rb) {
         for &net in &rb.board.items[i].nets {
@@ -1261,19 +1571,23 @@ fn outer_pour_nets(plan: &Plan) -> Vec<i32> {
 
 /// The board routed: the outer pours' nets first, then FreeRouting's
 /// passes over the rest.
-fn route_board(plan: &Plan, board: &Board, max_passes: i32) -> (RoutingBoard, Vec<PassSummary>) {
+fn route_board(plan: &Plan, board: &Board, max_passes: i32, progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>) -> (RoutingBoard, Vec<PassSummary>) {
     let first = outer_pour_nets(plan);
     let mut board = board.clone();
     if !first.is_empty() {
         // Those planes stay out of the routing; the zones stand for them.
-        board.items.retain(|i| !(matches!(i.kind, ItemKind::Area { kind: AreaKind::Conduction { .. }, .. }) && i.nets.iter().any(|n| first.contains(n))));
+        // The design's own zones of those nets stay: they are copper.
+        let planes = plan.first_plane_id()..plan.first_plane_id() + plan.planes.len() as u32;
+        board.items.retain(|i| !(planes.contains(&i.id) && i.nets.iter().any(|n| first.contains(n))));
         for net in board.rules.nets.values_mut() {
-            if first.contains(&net.no) {
+            if first.contains(&net.no) && !plan.zones.iter().any(|z| z.plane && z.net as i32 + 1 == net.no) {
                 net.contains_plane = false;
             }
         }
     }
     let mut rb = RoutingBoard::new(board);
+    crate::autoroute::batch::progress(|| format!("board: {} item(s)", rb.board.items.len()));
+    rb.progress = progress;
     let mut passes = route_pour_nets(&mut rb, plan, &first, max_passes);
     let next = passes.last().map_or(1, |p| p.pass_no + 1);
     passes.extend(autoroute_passes(&mut rb, next, max_passes));
@@ -1304,13 +1618,22 @@ fn route_pour_nets(rb: &mut RoutingBoard, plan: &Plan, nets: &[i32], max_passes:
         }
         let mut seen = std::collections::HashSet::new();
         for _ in 0..max_passes {
+            if rb.stop_requested() {
+                break;
+            }
             let items: Vec<usize> = pass_items(rb).into_iter().filter(|&i| rb.item(i).nets.contains(&net)).collect();
             if items.is_empty() || !seen.insert(rb.routing_hash()) {
                 break;
             }
             let mut summary = PassSummary { pass_no, items: items.len(), routed: 0, not_routed: 0, insert_errors: 0 };
             crate::autoroute::batch::progress(|| format!("pour net {net} pass {pass_no}: {} item(s)", items.len()));
+            if let Some(p) = &rb.progress {
+                p.start_pass("routing", pass_no, items.len());
+            }
             for item in items {
+                if rb.stop_requested() {
+                    break;
+                }
                 match autoroute_item(rb, item, net, pass_no).result {
                     RouteResult::Routed | RouteResult::AlreadyConnected => summary.routed += 1,
                     RouteResult::NotRouted => summary.not_routed += 1,
@@ -1318,6 +1641,9 @@ fn route_pour_nets(rb: &mut RoutingBoard, plan: &Plan, nets: &[i32], max_passes:
                         summary.not_routed += 1;
                         summary.insert_errors += 1;
                     }
+                }
+                if let Some(p) = &rb.progress {
+                    p.item_done(&summary);
                 }
             }
             remove_pass_tails(rb);
@@ -1782,4 +2108,215 @@ mod tests {
         let (least, inside) = copper_to_ring(&routed.routing, &ring);
         assert!(!inside && least >= 500_000.0 - 1_000.0, "copper {least} nm from the hole's rim: {:?}", routed.routing.tracks);
     }
+
+    /// A 20 x 12 mm four-layer board: GND on two through-hole pads with a zone over the whole of In1.Cu, VCC on two SMD pads with a zone
+    /// round both on F.Cu, and net A from (3, 6) to (17, 6) mm, straight through the VCC zone.
+    fn zoned_board(conduction_is_obstacle: bool) -> (Design, ConstraintModel) {
+        use eda_model::ir::{FootprintInstance, PlacementSection, Provenance, Zone};
+        use eda_model::{Footprint, Net, Pad, PadKind, Part, Pin, PinKind};
+        let footprint = |name: &str, kind: PadKind, size: f64| Footprint {
+            name: name.into(),
+            pads: vec![Pad {
+                opposite_side: false,
+                ext: Default::default(),
+                number: "1".into(),
+                at: (Nm::ZERO, Nm::ZERO),
+                size: (mm(size), mm(size)),
+                shape: ModelPadShape::Rect,
+                kind,
+                drill: (kind == PadKind::ThroughHole).then(|| mm(0.8)),
+                drill_slot: None,
+                rot: 0,
+                roundrect_ratio: None,
+            }],
+            courtyard: None,
+            model: None,
+            courtyard_outlines: vec![],
+            models3d: vec![],
+            art: Default::default(),
+        };
+        let part = |r: &str, fp: &str| Part {
+            reference: r.into(),
+            mpn: None,
+            lcsc: None,
+            value: None,
+            package: Some(fp.into()),
+            footprint: Some(fp.into()),
+            symbol: None,
+            datasheet: None,
+            pins: vec![Pin { number: "1".into(), name: None, kind: PinKind::Signal }],
+            body_nm: None,
+            edge: None,
+        };
+        let mut tuning = eda_model::RoutingTuning::default();
+        tuning.conduction_is_obstacle = conduction_is_obstacle;
+        let model = ConstraintModel {
+            parts: vec![part("G1", "TH1"), part("G2", "TH1"), part("V1", "PAD1"), part("V2", "PAD1"), part("A1", "PAD1"), part("A2", "PAD1")],
+            nets: vec![
+                Net { name: "GND".into(), pins: vec!["G1.1".into(), "G2.1".into()] },
+                Net { name: "VCC".into(), pins: vec!["V1.1".into(), "V2.1".into()] },
+                Net { name: "A".into(), pins: vec!["A1.1".into(), "A2.1".into()] },
+            ],
+            footprints: vec![footprint("PAD1", PadKind::Smd, 1.0), footprint("TH1", PadKind::ThroughHole, 1.6)],
+            board: BoardRules { clearance: mm(0.2), layers: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].map(String::from).to_vec(), tuning, ..BoardRules::default() },
+            ..Default::default()
+        };
+        let at = |x: f64, y: f64| IrPoint { x: mm(x), y: mm(y) };
+        let fp = |id: &str, x: f64, y: f64| FootprintInstance { id: id.into(), at: at(x, y), rot: 0, side: Side::Top, label: Default::default() };
+        let placement = PlacementSection {
+            outline: vec![at(0.0, 0.0), at(20.0, 0.0), at(20.0, 12.0), at(0.0, 12.0)],
+            footprints: vec![fp("G1", 2.0, 10.0), fp("G2", 18.0, 10.0), fp("V1", 8.5, 6.0), fp("V2", 11.5, 6.0), fp("A1", 3.0, 6.0), fp("A2", 17.0, 6.0)],
+            modules: Vec::new(),
+        };
+        let zone = |id: &str, net: &str, layer: &str, ring: &[(f64, f64)]| Zone { id: id.into(), net: net.into(), layer: layer.into(), outline: ring.iter().map(|&(x, y)| at(x, y)).collect(), ..Default::default() };
+        let zones = vec![
+            zone("zone_gnd", "GND", "In1.Cu", &[(0.5, 0.5), (19.5, 0.5), (19.5, 11.5), (0.5, 11.5)]),
+            zone("zone_vcc", "VCC", "F.Cu", &VCC_ZONE),
+        ];
+        let routing = RoutingSection {
+            tracks: vec![],
+            vias: vec![],
+            zones,
+            track_width_presets: Default::default(),
+            via_presets: Default::default(),
+            diff_pair_presets: Default::default(),
+            teardrop_settings: Default::default(),
+        };
+        let design = Design {
+            footprint_library: None,
+            sheet_contents: None,
+            bus_aliases: vec![],
+            symbol_library: None,
+            schema: eda_model::ir::SCHEMA_VERSION,
+            provenance: Provenance { engine_version: "test".into(), intent_hash: "x".into(), seed: 0, stage_hashes: vec![] },
+            schematic: None,
+            nets: None,
+            placement: Some(placement),
+            routing: Some(routing),
+            drawings: None,
+        };
+        (design, model)
+    }
+
+    /// The VCC zone of [`zoned_board`], mm.
+    const VCC_ZONE: [(f64, f64); 4] = [(7.0, 4.0), (13.0, 4.0), (13.0, 8.0), (7.0, 8.0)];
+
+    /// Bug 8: the design's copper zones reach the router as KiCad's Specctra export writes them -- a `(wire (polygon ..) (type protect))`
+    /// of the zone's net per copper layer, which FreeRouting reads as user-fixed conduction copper of the net -- so a net whose pads the
+    /// zones join is not routed at all, and is not reported unrouted; an inner zone over the whole board is a plane, its layer out of
+    /// routing (`adjust_plane_autoroute_settings`).
+    #[test]
+    fn the_zones_are_copper_the_router_sees() {
+        let (design, model) = zoned_board(false);
+        let dsn = to_dsn(&design, &model, &model.board).unwrap();
+        assert!(dsn.contains("(wire (polygon \"F.Cu\" 0 7000 4000 13000 4000 13000 8000 7000 8000 7000 4000)(net \"VCC\")(type protect))"), "{dsn}");
+        assert!(dsn.contains("(wire (polygon \"In1.Cu\" 0 ") && dsn.contains("(net \"GND\")(type protect))"), "{dsn}");
+
+        let board = board_from_design(&design, &model, &model.board).unwrap();
+        let areas: Vec<&Item> = board.items.iter().filter(|i| matches!(i.kind, ItemKind::Area { kind: AreaKind::Conduction { is_obstacle: false }, .. })).collect();
+        assert_eq!(areas.len(), 2, "one conduction area per zone layer");
+        let plan = Plan::of(&design, &model, &model.board).unwrap();
+        let net_no = |name: &str| plan.nets.iter().position(|n| n.name == name).unwrap() as i32 + 1;
+        for (net, layer) in [("VCC", 0), ("GND", 1)] {
+            let a = areas.iter().find(|a| a.nets == vec![net_no(net)]).unwrap_or_else(|| panic!("no area of {net}"));
+            assert_eq!((a.first_layer, a.fixed), (layer, FixedState::UserFixed), "{net}: on its layer, protected");
+        }
+        assert!(board.rules.net(net_no("GND")).unwrap().contains_plane, "the GND zone covers the board: a plane net");
+        assert!(!board.rules.net(net_no("VCC")).unwrap().contains_plane);
+        assert_eq!(board.settings.layer_active, vec![true, false, true, true], "In1.Cu, the plane's layer, is out of routing");
+
+        let routed = route_design(&design, &model, &model.board, 20, 2).expect("routes");
+        assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
+        let r = &routed.routing;
+        for net in ["GND", "VCC"] {
+            assert!(!r.tracks.iter().any(|t| t.net == net) && !r.vias.iter().any(|v| v.net == net), "{net} is joined by its zone, and not routed: {:?} {:?}", r.tracks, r.vias);
+        }
+        assert!(r.tracks.iter().any(|t| t.net == "A"), "A is routed");
+        assert_eq!(r.zones.len(), 2, "the design's zones stay as they were");
+        assert!(r.tracks.iter().all(|t| t.layer != "In1.Cu"), "nothing on the plane's layer");
+        // FreeRouting's default: a zone is no obstacle, and A takes the short way, through the VCC zone between its pads -- KiCad's
+        // refill then flows round the track. `with_conduction_areas_obstacles_no_other_net_crosses_a_zone` is the other choice.
+        let ring: Vec<P> = VCC_ZONE.iter().map(|&(x, y)| (x * 1e6, y * 1e6)).collect();
+        let on_front = RoutingSection { tracks: r.tracks.iter().filter(|t| t.layer == "F.Cu").cloned().collect(), ..r.clone() };
+        assert!(copper_to_ring(&on_front, &ring).0 <= 0.0, "A crosses the zone: {:?}", r.tracks);
+    }
+
+    /// FreeRouting's "ignore conduction areas" switched off (`RoutingTuning::conduction_is_obstacle`): the other nets keep clear of the
+    /// zones, and A goes round the VCC zone instead of through it.
+    #[test]
+    fn with_conduction_areas_obstacles_no_other_net_crosses_a_zone() {
+        let (design, model) = zoned_board(true);
+        let board = board_from_design(&design, &model, &model.board).unwrap();
+        assert_eq!(board.items.iter().filter(|i| matches!(i.kind, ItemKind::Area { kind: AreaKind::Conduction { is_obstacle: true }, .. })).count(), 2);
+        let routed = route_design(&design, &model, &model.board, 20, 2).expect("routes");
+        assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
+        let r = &routed.routing;
+        for net in ["GND", "VCC"] {
+            assert!(!r.tracks.iter().any(|t| t.net == net) && !r.vias.iter().any(|v| v.net == net), "{net}: {:?} {:?}", r.tracks, r.vias);
+        }
+        // Every via is copper on F.Cu; A's tracks on F.Cu.
+        let on_front = RoutingSection { tracks: r.tracks.iter().filter(|t| t.layer == "F.Cu").cloned().collect(), ..r.clone() };
+        let ring: Vec<P> = VCC_ZONE.iter().map(|&(x, y)| (x * 1e6, y * 1e6)).collect();
+        let (least, inside) = copper_to_ring(&on_front, &ring);
+        assert!(!inside && least >= 200_000.0 - 1_000.0, "A's copper {least} nm from the VCC zone: {:?} {:?}", r.tracks, r.vias);
+        assert!(r.tracks.iter().all(|t| t.layer != "In1.Cu"), "nothing crosses the GND zone either");
+    }
+
+    /// The windows of a zone's fill are holes of its conduction area, and a rule area is a keep-out on each of its copper layers, as
+    /// KiCad's export writes both.
+    #[test]
+    fn a_zones_fill_windows_and_a_rule_area_reach_the_board() {
+        let (mut design, model) = zoned_board(false);
+        let at = |x: f64, y: f64| IrPoint { x: mm(x), y: mm(y) };
+        let routing = design.routing.as_mut().unwrap();
+        routing.zones.push(eda_model::ir::Zone {
+            id: "ko".into(),
+            layer: "F.Cu".into(),
+            layers: vec!["F.Cu".into(), "B.Cu".into()],
+            outline: vec![at(14.0, 1.0), at(15.0, 1.0), at(15.0, 2.0), at(14.0, 2.0)],
+            is_rule_area: true,
+            keepout_vias: true,
+            keepout_tracks: false,
+            ..Default::default()
+        });
+        let mut windows = ZoneWindows::new();
+        windows.insert(("zone_vcc".into(), "F.Cu".into()), vec![vec![at(9.6, 4.2), at(10.4, 4.2), at(10.4, 5.0), at(9.6, 5.0)]]);
+        let board = board_from_design_with(&design, &model, &model.board, Some(&windows)).unwrap();
+        let vcc = board.items.iter().find(|i| matches!(i.kind, ItemKind::Area { kind: AreaKind::Conduction { .. }, layer: 0, .. })).unwrap();
+        let ItemKind::Area { shape: AreaShape::WithHoles(a), .. } = &vcc.kind else { panic!("the window is a hole: {:?}", vcc.kind) };
+        assert_eq!(a.holes.len(), 1);
+        let keepouts: Vec<i32> = board.items.iter().filter_map(|i| match i.kind {
+            ItemKind::Area { kind: AreaKind::ViaKeepout, layer, .. } => Some(layer),
+            _ => None,
+        }).collect();
+        assert_eq!(keepouts, vec![3, 0], "a via keep-out on F.Cu and B.Cu, listed last in first");
+        let dsn = to_dsn(&design, &model, &model.board).unwrap();
+        assert!(dsn.contains("(via_keepout \"\" (polygon \"F.Cu\" 0 14000 1000 15000 1000 15000 2000 14000 2000 14000 1000))"), "{dsn}");
+        // The pins keep their numbers: routing still names their pads.
+        let routed = route_design(&design, &model, &model.board, 20, 2).expect("routes");
+        assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
+        assert!(routed.routing.tracks.iter().filter(|t| t.net == "A").all(|t| t.pins.iter().all(|p| p.starts_with("A"))), "{:?}", routed.routing.tracks);
+    }
+
+    /// Bug 7: a stop asked for before the run starts leaves the board unrouted and the run over at once; the progress says so.
+    #[test]
+    fn a_stop_keeps_the_board_as_routed_so_far() {
+        let (design, model) = two_pads_with_cutouts(Vec::new());
+        let progress = std::sync::Arc::new(crate::autoroute::batch::RouteProgress::default());
+        progress.request_stop();
+        let opts = RouteOptions { progress: Some(progress.clone()), ..RouteOptions::new(20, 10) };
+        let routed = route_design_with(&design, &model, &model.board, &opts).expect("routes");
+        assert!(routed.passes.is_empty() && routed.optimized.passes == 0, "{:?} {:?}", routed.passes, routed.optimized);
+        assert_eq!(routed.unrouted, vec!["A".to_string()]);
+        assert!(progress.snapshot().stopping);
+
+        let progress = std::sync::Arc::new(crate::autoroute::batch::RouteProgress::default());
+        let opts = RouteOptions { progress: Some(progress.clone()), ..RouteOptions::new(20, 2) };
+        let routed = route_design_with(&design, &model, &model.board, &opts).expect("routes");
+        assert!(routed.unrouted.is_empty());
+        let snap = progress.snapshot();
+        assert_eq!(snap.stage, "writing");
+        assert!(snap.pass_no >= 1 && !snap.stopping, "{snap:?}");
+    }
 }
+

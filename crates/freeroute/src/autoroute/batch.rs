@@ -5,6 +5,8 @@
 //! `AutorouteEngine.autoroute_connection`, the connected sets of `Item`,
 //! and `RoutingBoard.remove_trace_tails`.
 
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+
 use crate::model::{AreaKind, ItemKind};
 use crate::routing::insert::insert_found_connection;
 use crate::routing::pull_tight::PullTight;
@@ -354,6 +356,129 @@ pub struct PassSummary {
     pub insert_errors: usize,
 }
 
+/// How far a batch run has got, shared with whoever watches it from
+/// another thread, and its stop: FreeRouting's status line (pass, items
+/// to route, routed, not routed) and its stop button, which lets the item
+/// being routed finish and keeps the board as routed so far.
+#[derive(Debug)]
+pub struct RouteProgress {
+    started: std::time::Instant,
+    stage: std::sync::Mutex<&'static str>,
+    pass_no: AtomicI32,
+    items: AtomicUsize,
+    done: AtomicUsize,
+    routed: AtomicUsize,
+    not_routed: AtomicUsize,
+    improved: AtomicUsize,
+    stop: AtomicBool,
+}
+
+/// What [`RouteProgress::snapshot`] reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgressSnapshot {
+    /// `"routing"`, `"rescue"`, `"optimizing"`, or `"starting"` before the
+    /// first pass.
+    pub stage: &'static str,
+    /// The pass under way, from 1; 0 before the first.
+    pub pass_no: i32,
+    /// The pass's items (0 in the optimizer, which does not count them
+    /// up front), how many of them are done, and the connections routed
+    /// (or found connected) and not routed by the routing pass -- the last
+    /// one's, in the optimizer.
+    pub items: usize,
+    pub done: usize,
+    pub routed: usize,
+    pub not_routed: usize,
+    /// The items the optimizer has improved so far.
+    pub improved: usize,
+    pub elapsed: std::time::Duration,
+    /// A stop has been asked for.
+    pub stopping: bool,
+}
+
+impl Default for RouteProgress {
+    fn default() -> Self {
+        RouteProgress {
+            started: std::time::Instant::now(),
+            stage: std::sync::Mutex::new("starting"),
+            pass_no: AtomicI32::new(0),
+            items: AtomicUsize::new(0),
+            done: AtomicUsize::new(0),
+            routed: AtomicUsize::new(0),
+            not_routed: AtomicUsize::new(0),
+            improved: AtomicUsize::new(0),
+            stop: AtomicBool::new(false),
+        }
+    }
+}
+
+impl RouteProgress {
+    /// Ask the run to stop after the item it is routing.
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stop_requested(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub fn snapshot(&self) -> ProgressSnapshot {
+        ProgressSnapshot {
+            stage: *self.stage.lock().unwrap_or_else(|e| e.into_inner()),
+            pass_no: self.pass_no.load(Ordering::Relaxed),
+            items: self.items.load(Ordering::Relaxed),
+            done: self.done.load(Ordering::Relaxed),
+            routed: self.routed.load(Ordering::Relaxed),
+            not_routed: self.not_routed.load(Ordering::Relaxed),
+            improved: self.improved.load(Ordering::Relaxed),
+            elapsed: self.started.elapsed(),
+            stopping: self.stop_requested(),
+        }
+    }
+
+    pub(crate) fn set_stage(&self, stage: &'static str) {
+        *self.stage.lock().unwrap_or_else(|e| e.into_inner()) = stage;
+    }
+
+    /// A pass of `items` begins.
+    pub(crate) fn start_pass(&self, stage: &'static str, pass_no: i32, items: usize) {
+        self.set_stage(stage);
+        self.pass_no.store(pass_no, Ordering::Relaxed);
+        self.items.store(items, Ordering::Relaxed);
+        self.done.store(0, Ordering::Relaxed);
+        self.routed.store(0, Ordering::Relaxed);
+        self.not_routed.store(0, Ordering::Relaxed);
+    }
+
+    /// An optimizer pass begins: the routing passes' last counts stay.
+    pub(crate) fn start_optimizer_pass(&self, pass_no: i32) {
+        self.set_stage("optimizing");
+        self.pass_no.store(pass_no, Ordering::Relaxed);
+        self.items.store(0, Ordering::Relaxed);
+        self.done.store(0, Ordering::Relaxed);
+    }
+
+    /// An optimizer item is done, and how many it has improved so far.
+    pub(crate) fn optimizer_item_done(&self, improved: usize) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+        self.improved.store(improved, Ordering::Relaxed);
+    }
+
+    /// An item of the pass is done, the pass's counts so far.
+    pub(crate) fn item_done(&self, summary: &PassSummary) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+        self.routed.store(summary.routed, Ordering::Relaxed);
+        self.not_routed.store(summary.not_routed, Ordering::Relaxed);
+    }
+}
+
+impl RoutingBoard {
+    /// Whether the run's watcher asked it to stop.
+    pub fn stop_requested(&self) -> bool {
+        self.progress.as_ref().is_some_and(|p| p.stop_requested())
+    }
+}
+
 /// A progress line on stderr when `EDA_ROUTE_PROGRESS` is set (read once,
 /// the clock started then): the FreeRouting window's pass / unrouted
 /// readout, for following a long batch run from a terminal.
@@ -381,15 +506,26 @@ pub fn autoroute_passes_with(rb: &mut RoutingBoard, start_pass_no: i32, max_pass
     let mut summaries = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for pass_no in start_pass_no..start_pass_no + max_passes {
+        if rb.stop_requested() {
+            break;
+        }
         let items = pass_items(rb);
+        progress(|| format!("pass {pass_no}: items listed"));
         // A board seen before would only go round again.
         if items.is_empty() || !seen.insert(rb.routing_hash()) {
             break;
         }
         let mut summary = PassSummary { pass_no, items: items.len(), routed: 0, not_routed: 0, insert_errors: 0 };
         progress(|| format!("pass {pass_no}: {} item(s) to route (margin {search_margin})", items.len()));
+        if let Some(p) = &rb.progress {
+            p.start_pass(if search_margin > 0 { "rescue" } else { "routing" }, pass_no, items.len());
+        }
         let mut failed: std::collections::BTreeMap<i32, usize> = Default::default();
         for (k, &item) in items.iter().enumerate() {
+            // The stop button: the item routed last stays, as the rest.
+            if rb.stop_requested() {
+                break;
+            }
             if k % 20 == 0 && k > 0 {
                 progress(|| format!("pass {pass_no}: item {k}/{} routed {} not {}", items.len(), summary.routed, summary.not_routed));
             }
@@ -408,6 +544,9 @@ pub fn autoroute_passes_with(rb: &mut RoutingBoard, start_pass_no: i32, max_pass
                         summary.insert_errors += 1;
                     }
                 }
+            }
+            if let Some(p) = &rb.progress {
+                p.item_done(&summary);
             }
         }
         remove_pass_tails(rb);

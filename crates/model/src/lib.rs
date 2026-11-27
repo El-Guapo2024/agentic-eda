@@ -748,6 +748,13 @@ pub struct RoutingTuning {
     /// trace for fewer vias and less copper; it stops sooner once a pass
     /// improves the board too little. 0 skips it.
     pub optimizer_passes: u32,
+    /// The autoroute treats every conduction area -- a pour, a copper zone
+    /// -- as an obstacle to the other nets, which then keep their clearance
+    /// from it instead of crossing it: FreeRouting's Route Parameter
+    /// "ignore conduction areas" switched off (`RoutingBoard.change_conduction_is_obstacle`).
+    /// Off by default, as in FreeRouting: other nets cross a zone, and the
+    /// fill flows round them.
+    pub conduction_is_obstacle: bool,
 }
 
 /// KiCad's default board-setup copper-to-edge clearance, which
@@ -772,7 +779,7 @@ impl RoutingTuning {
 }
 impl Default for RoutingTuning {
     fn default() -> Self {
-        RoutingTuning { edge_clearance_nm: Nm::new(500_000), between_pads_max_gap_nm: Nm::new(2_000_000), preflight_reach_cells: 2000, optimizer_passes: 10 }
+        RoutingTuning { edge_clearance_nm: Nm::new(500_000), between_pads_max_gap_nm: Nm::new(2_000_000), preflight_reach_cells: 2000, optimizer_passes: 10, conduction_is_obstacle: false }
     }
 }
 

@@ -54,8 +54,19 @@ mod tests {
 }
 
 
+/// The router's options, its fills input and its watcher, for callers
+/// that route through this crate.
+pub use eda_freeroute::autoroute::batch::{ProgressSnapshot, RouteProgress};
+pub use eda_freeroute::design::{RouteOptions, ZoneWindows};
+
 /// Passes the router runs before it gives up on what is left.
-const FREEROUTE_MAX_PASSES: i32 = 20;
+pub const FREEROUTE_MAX_PASSES: i32 = 20;
+
+/// The router's options as [`route_partial`] routes: [`FREEROUTE_MAX_PASSES`]
+/// passes, the rules' optimizer passes, no zone fills known, no watcher.
+pub fn default_route_options(rules: &RouteRules) -> eda_freeroute::design::RouteOptions<'static> {
+    eda_freeroute::design::RouteOptions::new(FREEROUTE_MAX_PASSES, i32::try_from(rules.tuning.optimizer_passes).unwrap_or(i32::MAX))
+}
 
 /// Route a placed design: the gated contract. The routed design, or every
 /// failure -- a net left apart, a pour cut off, a precondition unmet.
@@ -82,8 +93,19 @@ pub fn route_partial(
     model: &eda_model::ConstraintModel,
     rules: &RouteRules,
 ) -> (Option<eda_model::ir::Design>, Vec<eda_model::CheckResult>) {
+    route_partial_with(design, model, rules, &default_route_options(rules))
+}
+
+/// [`route_partial`] with the router's options: its passes, the zones'
+/// fills, a watcher and a stop.
+pub fn route_partial_with(
+    design: &eda_model::ir::Design,
+    model: &eda_model::ConstraintModel,
+    rules: &RouteRules,
+    opts: &eda_freeroute::design::RouteOptions,
+) -> (Option<eda_model::ir::Design>, Vec<eda_model::CheckResult>) {
     use eda_model::CheckResult;
-    match eda_freeroute::design::route_design(design, model, rules, FREEROUTE_MAX_PASSES, i32::try_from(rules.tuning.optimizer_passes).unwrap_or(i32::MAX)) {
+    match eda_freeroute::design::route_design_with(design, model, rules, opts) {
         Err(e) => (None, vec![CheckResult::fail("route_precondition", "design", e)]),
         Ok(routed) => {
             let passes = routed.passes.len();

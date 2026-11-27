@@ -2791,16 +2791,72 @@ fn shape_kind(shape: &Shape) -> &'static str {
     }
 }
 
+/// The windows of the zones' current fills (`<board>/.kicad/zone_fills.json`), as KiCad's Specctra export writes them
+/// (`specctra_export.cpp`): per zone and copper layer with a fill that is not empty, the zone's outline less the fill, unfractured, each
+/// outline of the difference a window. A zone with no current fill has none, and the router takes its whole outline for copper.
+pub(crate) fn zone_windows(dir: &Path, design: &eda_model::ir::Design) -> eda::ZoneWindows {
+    use eda_clipper2::Point64;
+    use eda_shape_poly_set::ShapePolySet;
+    let mut out = eda::ZoneWindows::new();
+    let Some(fills) = eda_kicad::zone_fills::load(dir).map(|f| f.fills_nm(design)) else { return out };
+    let chain = |ring: &[eda_model::ir::Point]| ring.iter().map(|p| Point64::new(p.x.get(), p.y.get())).collect::<Vec<_>>();
+    for z in design.routing.as_ref().map_or(&[][..], |r| r.zones.as_slice()) {
+        if z.is_rule_area || z.outline.len() < 3 {
+            continue;
+        }
+        for layer in z.layer_set() {
+            let Some(fill) = fills.get(&(z.id.clone(), layer.to_string())) else { continue };
+            if fill.is_empty() {
+                continue;
+            }
+            let mut fill = fill.clone();
+            fill.unfracture();
+            let mut cutouts = ShapePolySet::from_outline(chain(&z.outline));
+            for h in &z.holes {
+                cutouts.add_hole(chain(h), Some(0));
+            }
+            cutouts.boolean_subtract(&fill);
+            let windows: Vec<Vec<eda_model::ir::Point>> = (0..cutouts.outline_count())
+                .map(|c| cutouts.outline(c).iter().map(|p| eda_model::ir::Point { x: eda_model::units::Nm::new(p.x), y: eda_model::units::Nm::new(p.y) }).collect::<Vec<_>>())
+                .filter(|w| w.len() >= 3)
+                .collect();
+            if !windows.is_empty() {
+                out.insert((z.id.clone(), layer.to_string()), windows);
+            }
+        }
+    }
+    out
+}
+
 /// Route the board as it stands and keep the routing, logged as `by`
 /// did it.
 pub(crate) fn route_board(dir: &Path, by: &str) -> Result<String, Vec<CheckResult>> {
+    route_board_with(dir, by, None, None)
+}
+
+/// [`route_board`] with at most `max_passes` batch passes (the default when `None`) and `progress` to report to and take a stop from. A
+/// run stopped keeps the board as routed so far.
+pub(crate) fn route_board_with(dir: &Path, by: &str, max_passes: Option<i32>, progress: Option<std::sync::Arc<eda::RouteProgress>>) -> Result<String, Vec<CheckResult>> {
     let r = (|| {
         let (_, design, model) = load(dir)?;
         let t = std::time::Instant::now();
-        let (routed, fails) = eda::route_partial(&design, &model, &model.board);
+        let windows = zone_windows(dir, &design);
+        let mut opts = eda::default_route_options(&model.board);
+        if let Some(n) = max_passes {
+            opts.max_passes = n;
+        }
+        opts.zone_windows = (!windows.is_empty()).then_some(&windows);
+        opts.progress = progress.clone();
+        let (routed, fails) = eda::route_partial_with(&design, &model, &model.board, &opts);
+        let stopped = progress.as_ref().is_some_and(|p| p.stop_requested());
         let Some(routed) = routed else { return Err(fails) };
+        // Stopped before it laid any copper, the run has nothing to keep: the board stays as it was, its own routing and all.
+        if stopped && routed.routing.as_ref().is_none_or(|r| r.tracks.is_empty() && r.vias.is_empty()) {
+            return Err(fail("route_stopped", "route", "the route was stopped before it laid any copper; the board is as it was".to_string()));
+        }
         let summary = format!(
-            "route: {} track(s), {} via(s) in {:.1?}{}",
+            "route{}: {} track(s), {} via(s) in {:.1?}{}",
+            if stopped { " (stopped)" } else { "" },
             routed.routing.as_ref().map_or(0, |r| r.tracks.len()),
             routed.routing.as_ref().map_or(0, |r| r.vias.len()),
             t.elapsed(),

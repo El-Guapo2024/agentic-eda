@@ -408,14 +408,28 @@ pub fn optimize_board(rb: &mut RoutingBoard, max_passes: i32) -> OptSummary {
     let mut route_improved: f64 = -1.0;
     let mut pass_no = 0;
     while (route_improved >= IMPROVEMENT_THRESHOLD as f64 || route_improved < 0.0) && pass_no < max_passes {
+        // The stop button stops the optimizer too, between two items: each
+        // one's change is kept or put back whole.
+        if rb.stop_requested() {
+            break;
+        }
         pass_no += 1;
+        if let Some(p) = &rb.progress {
+            p.start_optimizer_pass(pass_no);
+        }
         let mut pass = opt.begin_pass(rb, pass_no);
         while let Some(item) = pass.items.next(rb) {
+            if rb.stop_requested() {
+                break;
+            }
             let Some(attempt) = opt.begin_item(rb, item, &pass) else { continue };
             route_attempt(rb, &attempt);
             summary.attempts += 1;
             if opt.finish_item(rb, &attempt, &mut pass).improved {
                 summary.improved += 1;
+            }
+            if let Some(p) = &rb.progress {
+                p.optimizer_item_done(summary.improved);
             }
         }
         route_improved = opt.end_pass(&pass) as f64;
