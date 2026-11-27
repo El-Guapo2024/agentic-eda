@@ -485,7 +485,9 @@ impl<'b> Engine<'b> {
                 if !TileShape::Octagon(room_shape).intersects(&connection) {
                     continue;
                 }
-                let item_shape = self.tree_shape(item, index).expect("tree entry").clone();
+                // A room completed before the item left the board can still list its entry: the Java's tree drops the entry with
+                // the item, so it is no target there.
+                let Some(item_shape) = self.tree_shape(item, index).cloned() else { continue };
                 let shape = item_shape.intersection(&TileShape::Octagon(room_shape));
                 self.targets.push(TargetDoor { item, tree_entry_no: index, room, shape, element: SearchElement::default() });
                 made.push(self.targets.len() - 1);

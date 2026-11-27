@@ -14,7 +14,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use crate::board::clearance_offset;
+use crate::board::{clearance_offset, drill_tree_shape};
 use crate::door::{RoomId, RoomState};
 use crate::geometry::{FloatLine, FloatPoint, Line, Polyline, TileShape};
 use crate::model::{FixedState, ItemKind};
@@ -454,12 +454,22 @@ impl<'e, 'b> MazeSearch<'e, 'b> {
     /// of the net: a trace by its half width and clearance, a via by its
     /// shape. `MazeSearchAlgo.room_shape_is_thick`.
     fn room_shape_is_thick(&self, room: RoomId) -> bool {
-        let (item, _) = self.engine.obstacle_item(room).expect("an obstacle room");
+        let (item, index) = self.engine.obstacle_item(room).expect("an obstacle room");
         let layer = self.engine.graph.room(room).layer;
         let it = &self.engine.board.items[item];
         let obstacle_half_width = match &it.kind {
             ItemKind::Trace { half_width, .. } => (*half_width + clearance_offset(&self.engine.board.rules.clearance, it.clearance_class, self.ctrl.trace_clearance_class, layer)) as f64,
-            ItemKind::Via { .. } => 0.5 * self.engine.tree_shape(item, (layer - it.first_layer) as u32).expect("a via's shape on the layer").max_width(),
+            // The via's shape on the room's layer, as the Java takes it; where the tree has no leaf for that one (a via whose shapes the
+            // tree holds fewer of than its layers, met on a board with planes), the shape the room itself is of.
+            ItemKind::Via { pads, .. } => match self.engine.tree_shape(item, (layer - it.first_layer) as u32).or_else(|| self.engine.tree_shape(item, index)) {
+                Some(shape) => 0.5 * shape.max_width(),
+                None => {
+                    crate::autoroute::batch::progress(|| format!("via {} met as an obstacle on layer {layer} has no tree shape (on board: {})", it.id, self.engine.rb.is_on_board(item)));
+                    // Its pad on the layer, grown by the clearance, as the tree would hold it.
+                    let o = clearance_offset(&self.engine.board.rules.clearance, it.clearance_class, self.ctrl.trace_clearance_class, layer);
+                    pads.get((layer - it.first_layer) as usize).and_then(|p| p.as_ref()).and_then(|p| drill_tree_shape(p, o)).map_or(0.0, |s| 0.5 * TileShape::Octagon(s).max_width())
+                }
+            },
             _ => 0.0,
         };
         obstacle_half_width >= self.ctrl.compensated_trace_half_width[layer as usize] as f64

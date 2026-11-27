@@ -230,9 +230,8 @@ struct PlanZone {
     outline: Vec<IrPoint>,
     /// nm, each closed: the zone's own holes, then the windows of its fill.
     holes: Vec<Vec<IrPoint>>,
-    /// An inner zone covering at least half the board: a plane, as
-    /// FreeRouting's `DsnFile.adjust_plane_autoroute_settings` finds one --
-    /// its net routed as a plane net, its layer taken out of routing.
+    /// On a layer typed `power`: the layer's plane -- its net routed as a
+    /// plane net, an inner layer taken out of routing.
     plane: bool,
 }
 
@@ -282,15 +281,6 @@ fn closed(ring: &[IrPoint]) -> Vec<IrPoint> {
         r.push(r[0]);
     }
     r
-}
-
-/// The area a closed ring encloses, nm², either winding.
-fn ring_area(ring: &[IrPoint]) -> f64 {
-    let mut a = 0.0;
-    for w in ring.windows(2) {
-        a += w[0].x.get() as f64 * w[1].y.get() as f64 - w[1].x.get() as f64 * w[0].y.get() as f64;
-    }
-    (a / 2.0).abs()
 }
 
 /// A keep-out for traces and vias on one layer: a refdes label, or the
@@ -580,7 +570,6 @@ impl Plan {
         // A zone with no net is on a net of its own, `@:no_net_N`, as KiCad
         // names it; one on a net with no placed pin has no net FreeRouting
         // knows, and is passed over as the reader passes it over.
-        let board_area = ring_area(&outline) - cutouts.iter().map(|c| ring_area(c)).sum::<f64>();
         let mut zones = Vec::new();
         let mut netless = 0;
         if class_no[0] == usize::MAX && board_zones.iter().any(|z| !z.is_rule_area && z.net.is_empty() && !copper_layers(z).is_empty()) {
@@ -617,11 +606,14 @@ impl Plan {
                         holes.truncate(own);
                     }
                 }
-                // `adjust_plane_autoroute_settings`: on a board of more than
-                // two layers, an inner zone covering half the board or more
-                // makes its net a plane net and its layer a plane.
-                let copper = ring_area(&outline) - holes.iter().map(|h| ring_area(h)).sum::<f64>();
-                let plane = layer_count > 2 && layer > 0 && layer < layer_count - 1 && copper >= 0.5 * board_area;
+                // On a layer Board Setup types `power`, the zone is the
+                // layer's plane: KiCad exports the layer `(type power)`, and
+                // FreeRouting keeps the other nets off such a layer when a
+                // `(plane ..)` is on it -- its net a plane net reaching it by
+                // via, the layer out of routing, as the intent's inner pours.
+                // On a signal or mixed layer it is conduction copper only,
+                // which FreeRouting lets the other nets cross.
+                let plane = rules.layer_setup.layer_type(&rules.layers[layer]) == eda_model::layers::LayerType::Power;
                 if plane {
                     nets[net].plane = true;
                 }
@@ -687,7 +679,7 @@ impl Plan {
     }
 
     /// The layers taken out of routing: an inner layer carrying a pour,
-    /// or a zone FreeRouting takes for a plane ([`PlanZone::plane`]).
+    /// or a zone on a layer typed `power` ([`PlanZone::plane`]).
     fn plane_layers(&self) -> Vec<bool> {
         let n = self.layers.len();
         let mut out = vec![false; n];
@@ -697,7 +689,7 @@ impl Plan {
                     out[p.layer] = true;
                 }
             }
-            for z in self.zones.iter().filter(|z| z.plane) {
+            for z in self.zones.iter().filter(|z| z.plane && z.layer > 0 && z.layer < n - 1) {
                 out[z.layer] = true;
             }
         }
@@ -2109,7 +2101,7 @@ mod tests {
         assert!(!inside && least >= 500_000.0 - 1_000.0, "copper {least} nm from the hole's rim: {:?}", routed.routing.tracks);
     }
 
-    /// A 20 x 12 mm four-layer board: GND on two through-hole pads with a zone over the whole of In1.Cu, VCC on two SMD pads with a zone
+    /// A 20 x 12 mm four-layer board, In1.Cu typed `power`: GND on two through-hole pads with a zone over the whole of In1.Cu, VCC on two SMD pads with a zone
     /// round both on F.Cu, and net A from (3, 6) to (17, 6) mm, straight through the VCC zone.
     fn zoned_board(conduction_is_obstacle: bool) -> (Design, ConstraintModel) {
         use eda_model::ir::{FootprintInstance, PlacementSection, Provenance, Zone};
@@ -2150,6 +2142,8 @@ mod tests {
         };
         let mut tuning = eda_model::RoutingTuning::default();
         tuning.conduction_is_obstacle = conduction_is_obstacle;
+        let mut layer_setup = eda_model::layers::LayerSetup::default();
+        layer_setup.types.insert("In1.Cu".into(), eda_model::layers::LayerType::Power);
         let model = ConstraintModel {
             parts: vec![part("G1", "TH1"), part("G2", "TH1"), part("V1", "PAD1"), part("V2", "PAD1"), part("A1", "PAD1"), part("A2", "PAD1")],
             nets: vec![
@@ -2158,7 +2152,7 @@ mod tests {
                 Net { name: "A".into(), pins: vec!["A1.1".into(), "A2.1".into()] },
             ],
             footprints: vec![footprint("PAD1", PadKind::Smd, 1.0), footprint("TH1", PadKind::ThroughHole, 1.6)],
-            board: BoardRules { clearance: mm(0.2), layers: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].map(String::from).to_vec(), tuning, ..BoardRules::default() },
+            board: BoardRules { clearance: mm(0.2), layers: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].map(String::from).to_vec(), tuning, layer_setup, ..BoardRules::default() },
             ..Default::default()
         };
         let at = |x: f64, y: f64| IrPoint { x: mm(x), y: mm(y) };
@@ -2203,8 +2197,8 @@ mod tests {
 
     /// Bug 8: the design's copper zones reach the router as KiCad's Specctra export writes them -- a `(wire (polygon ..) (type protect))`
     /// of the zone's net per copper layer, which FreeRouting reads as user-fixed conduction copper of the net -- so a net whose pads the
-    /// zones join is not routed at all, and is not reported unrouted; an inner zone over the whole board is a plane, its layer out of
-    /// routing (`adjust_plane_autoroute_settings`).
+    /// zones join is not routed at all, and is not reported unrouted; a zone on a layer typed `power` is the layer's plane, the layer out
+    /// of routing, as FreeRouting keeps a power layer with a `(plane ..)` on it; on a signal layer the same zone is conduction copper only.
     #[test]
     fn the_zones_are_copper_the_router_sees() {
         let (design, model) = zoned_board(false);
@@ -2221,9 +2215,13 @@ mod tests {
             let a = areas.iter().find(|a| a.nets == vec![net_no(net)]).unwrap_or_else(|| panic!("no area of {net}"));
             assert_eq!((a.first_layer, a.fixed), (layer, FixedState::UserFixed), "{net}: on its layer, protected");
         }
-        assert!(board.rules.net(net_no("GND")).unwrap().contains_plane, "the GND zone covers the board: a plane net");
+        assert!(board.rules.net(net_no("GND")).unwrap().contains_plane, "the GND zone is on a power layer: a plane net");
         assert!(!board.rules.net(net_no("VCC")).unwrap().contains_plane);
         assert_eq!(board.settings.layer_active, vec![true, false, true, true], "In1.Cu, the plane's layer, is out of routing");
+        let mut signal = model.clone();
+        signal.board.layer_setup = Default::default();
+        let on_signal = board_from_design(&design, &signal, &signal.board).unwrap();
+        assert!(!on_signal.rules.net(net_no("GND")).unwrap().contains_plane && on_signal.settings.layer_active == vec![true; 4], "In1.Cu a signal layer: the zone only conducts");
 
         let routed = route_design(&design, &model, &model.board, 20, 2).expect("routes");
         assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
