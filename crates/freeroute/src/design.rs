@@ -910,7 +910,13 @@ impl Plan {
 /// the rules' own classes. For asking FreeRouting what board it makes of
 /// the design; [`board_from_design`] builds the same board directly.
 pub fn to_dsn(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> Result<String, String> {
-    let plan = Plan::of(design, model, rules)?;
+    to_dsn_with(design, model, rules, None)
+}
+
+/// [`to_dsn`] with the windows of the zones' fills, as [`route_design_with`]
+/// routes with them: the DSN of the very board the port routes.
+pub fn to_dsn_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, windows: Option<&ZoneWindows>) -> Result<String, String> {
+    let plan = Plan::of_with(design, model, rules, windows)?;
     let layer = |l: usize| quoted(&plan.layers[l]);
     let mut out = String::new();
     let _ = writeln!(out, "(pcb design.dsn");
@@ -993,6 +999,22 @@ pub fn to_dsn(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> R
         }
         let _ = writeln!(out, "))");
     }
+    // A zone on a layer typed `power` is that layer's plane, as the port
+    // routes it ([`PlanZone::plane`]): its net a plane net, its layer out of
+    // routing (the layer rule above) but a signal layer still, as the port
+    // has it ([`board_from_plan`]). KiCad writes
+    // every zone as a protected wire (its export has no `plane`), which
+    // FreeRouting reads as conduction copper of a plain net.
+    for z in plan.zones.iter().filter(|z| z.plane) {
+        let _ = write!(out, "    (plane {} ", quoted(&plan.nets[z.net].name));
+        ring(&mut out, z.layer, &z.outline);
+        for h in &z.holes {
+            let _ = write!(out, " (window ");
+            ring(&mut out, z.layer, h);
+            let _ = write!(out, ")");
+        }
+        let _ = writeln!(out, ")");
+    }
     let _ = writeln!(out, "  )");
     let _ = writeln!(out, "  (placement");
     for c in &plan.components {
@@ -1039,7 +1061,7 @@ pub fn to_dsn(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> R
     }
     // The zones, as KiCad writes them: protected wires of their nets.
     let _ = writeln!(out, "  )\n  (wiring");
-    for z in &plan.zones {
+    for z in plan.zones.iter().filter(|z| !z.plane) {
         let _ = write!(out, "    (wire ");
         ring(&mut out, z.layer, &z.outline);
         let _ = write!(out, "(net {})(type protect)", quoted(&plan.nets[z.net].name));
@@ -1734,6 +1756,12 @@ pub fn route_design_with(design: &Design, model: &ConstraintModel, rules: &Board
     let (max_passes, optimizer_passes) = (opts.max_passes, opts.optimizer_passes);
     let plan = Plan::of_with(design, model, rules, opts.zone_windows, opts.stage)?;
     let board = board_from_plan(&plan);
+    // The DSN of this very board, for routing it with FreeRouting itself.
+    if let Some(path) = std::env::var_os("EDA_ROUTE_DUMP_DSN") {
+        if let Err(e) = to_dsn_with(design, model, rules, opts.zone_windows).and_then(|dsn| std::fs::write(&path, dsn).map_err(|e| e.to_string())) {
+            crate::autoroute::batch::progress(|| format!("writing the DSN: {e}"));
+        }
+    }
     crate::autoroute::batch::progress(|| {
         let names: Vec<String> = plan.nets.iter().enumerate().map(|(i, n)| format!("{}={}", i + 1, n.name)).collect();
         format!("nets: {}; outer pour nets {:?}", names.join(" "), outer_pour_nets(&plan))
@@ -1896,6 +1924,12 @@ fn route_board(plan: &Plan, board: &Board, max_passes: i32, progress: Option<std
         }
     }
     let mut rb = RoutingBoard::new(board);
+    // FreeRouting 2.x's via price for SMD-only nets, as KiCad users' FreeRouting
+    // routes: on the DSN `to_dsn` writes, the first connection FreeRouting
+    // 2.5.0 routes differently from v1.9 (and the port) is the first one
+    // this changes, and with it the port's first pass on the boards of
+    // tests/design comes to within a connection or two of 2.5.0's.
+    rb.smd_via_discount = true;
     crate::autoroute::batch::progress(|| format!("board: {} item(s)", rb.board.items.len()));
     rb.progress = progress;
     if let Some(stage) = &plan.stage_nets {
@@ -2547,7 +2581,7 @@ mod tests {
     const VCC_ZONE: [(f64, f64); 4] = [(7.0, 4.0), (13.0, 4.0), (13.0, 8.0), (7.0, 8.0)];
 
     /// Bug 8: the design's copper zones reach the router as KiCad's Specctra export writes them -- a `(wire (polygon ..) (type protect))`
-    /// of the zone's net per copper layer, which FreeRouting reads as user-fixed conduction copper of the net -- so a net whose pads the
+    /// of the zone's net per copper layer (the DSN writes a zone on a `power` layer as that layer's `(plane ..)`, as the port routes it), which FreeRouting reads as user-fixed conduction copper of the net -- so a net whose pads the
     /// zones join is not routed at all, and is not reported unrouted; a zone on a layer typed `power` is the layer's plane, the layer out
     /// of routing, as FreeRouting keeps a power layer with a `(plane ..)` on it; on a signal layer the same zone is conduction copper only.
     #[test]
@@ -2555,7 +2589,8 @@ mod tests {
         let (design, model) = zoned_board(false);
         let dsn = to_dsn(&design, &model, &model.board).unwrap();
         assert!(dsn.contains("(wire (polygon \"F.Cu\" 0 7000 4000 13000 4000 13000 8000 7000 8000 7000 4000)(net \"VCC\")(type protect))"), "{dsn}");
-        assert!(dsn.contains("(wire (polygon \"In1.Cu\" 0 ") && dsn.contains("(net \"GND\")(type protect))"), "{dsn}");
+        // On In1.Cu, typed `power`, the zone is the layer's plane, as the port routes it.
+        assert!(dsn.contains("(plane \"GND\" (polygon \"In1.Cu\" 0 ") && !dsn.contains("(net \"GND\")(type protect))"), "{dsn}");
 
         let board = board_from_design(&design, &model, &model.board).unwrap();
         let areas: Vec<&Item> = board.items.iter().filter(|i| matches!(i.kind, ItemKind::Area { kind: AreaKind::Conduction { is_obstacle: false }, .. })).collect();

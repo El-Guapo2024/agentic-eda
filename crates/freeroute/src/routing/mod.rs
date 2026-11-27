@@ -108,6 +108,10 @@ pub struct RoutingBoard {
     /// Whether each connection routed records the autoroute tree's layout
     /// (`Routed::tree`), for the parity tests; it costs a walk of the tree.
     pub fingerprint_trees: bool,
+    /// Whether a via of a net made of SMD pads only costs a tenth, as
+    /// FreeRouting 2.x prices it (see [`crate::autoroute::batch::pure_smd_net`]).
+    /// Off for the v1.9 parity replays; on wherever a design is routed.
+    pub smd_via_discount: bool,
     /// What changed since the snapshot, while one is open.
     undo: Option<UndoLevel>,
     /// Where a batch run reports how far it got, and is asked to stop:
@@ -152,7 +156,7 @@ impl RoutingBoard {
         let id_max = board.id_max.max(board.items.iter().map(|i| i.id).max().unwrap_or(0));
         let min_trace_half_width = board.rules.min_trace_half_width;
         let max_trace_half_width = board.rules.board_max_trace_half_width;
-        RoutingBoard { board, tree, autoroute_trees: RefCell::new(Vec::new()), area_pieces: RefCell::new(HashMap::new()), on_board, on_board_list, on_board_pos, id_max: Cell::new(id_max), changed_area: None, min_trace_half_width, max_trace_half_width, fingerprint_trees: false, undo: None, progress: None }
+        RoutingBoard { board, tree, autoroute_trees: RefCell::new(Vec::new()), area_pieces: RefCell::new(HashMap::new()), on_board, on_board_list, on_board_pos, id_max: Cell::new(id_max), changed_area: None, min_trace_half_width, max_trace_half_width, fingerprint_trees: false, smd_via_discount: false, undo: None, progress: None }
     }
 
     /// The autoroute tree for traces of clearance class `class`, made from

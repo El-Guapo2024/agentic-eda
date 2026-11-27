@@ -189,6 +189,21 @@ pub fn pass_items(rb: &RoutingBoard) -> Vec<usize> {
     list
 }
 
+/// What a via costs a net made of SMD pads only, against FreeRouting
+/// v1.9's price: FreeRouting 2.x (`AutorouteControl.rebuildViaInfo`)
+/// multiplies the minimum via cost by 0.1 for such a net, so its search
+/// takes a via to a cheap inner layer, or to the other side, where v1.9
+/// wound a long trace round on its pads' layer.
+pub const PURE_SMD_VIA_COST_FACTOR: f64 = 0.1;
+
+/// Whether every connectable item of `net` on the board is a pin on one
+/// layer: no through-hole pin, trace, via or pour yet. FreeRouting 2.x's
+/// `AutorouteControl.isPureSmdNet`, false for a net with nothing.
+pub fn pure_smd_net(rb: &RoutingBoard, net: i32) -> bool {
+    let items = rb.connectable_items(net);
+    !items.is_empty() && items.iter().all(|&i| matches!(rb.board.items[i].kind, ItemKind::Pin { .. }) && rb.board.items[i].first_layer == rb.board.items[i].last_layer)
+}
+
 /// What routing one item did.
 #[derive(Debug, Clone)]
 pub struct Routed {
@@ -256,6 +271,10 @@ pub fn autoroute_item_params(rb: &mut RoutingBoard, item: usize, net: i32, pass_
     };
     for w in &mut ctrl.compensated_trace_half_width {
         *w += search_margin;
+    }
+    if rb.smd_via_discount && rb.board.layer_count() > 1 && pure_smd_net(rb, net) {
+        ctrl.min_normal_via_cost *= PURE_SMD_VIA_COST_FACTOR;
+        ctrl.min_cheap_via_cost = 0.8 * ctrl.min_normal_via_cost;
     }
     let unconnected = rb.unconnected_set(item, net);
     if unconnected.is_empty() {
@@ -550,8 +569,9 @@ pub fn autoroute_passes_with(rb: &mut RoutingBoard, start_pass_no: i32, max_pass
             }
         }
         remove_pass_tails(rb);
-        progress(|| format!("pass {pass_no} done: routed {} not routed {}", summary.routed, summary.not_routed));
+        progress(|| format!("pass {pass_no} done: routed {} not routed {}; {} connection(s) missing", summary.routed, summary.not_routed, super::optimize::incomplete_count(rb)));
         progress(|| format!("pass {pass_no} failed nets: {failed:?}"));
+        progress(|| format!("pass {pass_no} missing connections by net: {:?}", super::optimize::incomplete_by_net(rb)));
         summaries.push(summary);
     }
     summaries

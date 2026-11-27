@@ -133,6 +133,11 @@ pub fn via_count(rb: &RoutingBoard) -> usize {
 /// The connections still missing: per net, its connectable items in so
 /// many connected sets less one. `RatsNest.incomplete_count`.
 pub fn incomplete_count(rb: &RoutingBoard) -> usize {
+    incomplete_by_net(rb).values().sum()
+}
+
+/// [`incomplete_count`] per net, for the nets missing any.
+pub fn incomplete_by_net(rb: &RoutingBoard) -> std::collections::BTreeMap<i32, usize> {
     let mut by_net: std::collections::BTreeMap<i32, Vec<usize>> = std::collections::BTreeMap::new();
     for i in rb.items_in_order() {
         let it = rb.item(i);
@@ -142,7 +147,7 @@ pub fn incomplete_count(rb: &RoutingBoard) -> usize {
             }
         }
     }
-    let mut result = 0;
+    let mut result = std::collections::BTreeMap::new();
     for (net, items) in by_net {
         let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
         let mut sets = 0;
@@ -152,7 +157,9 @@ pub fn incomplete_count(rb: &RoutingBoard) -> usize {
                 seen.extend(rb.connected_set(i, net));
             }
         }
-        result += sets.max(1) - 1;
+        if sets > 1 {
+            result.insert(net, sets - 1);
+        }
     }
     result
 }
