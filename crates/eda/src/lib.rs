@@ -57,7 +57,7 @@ mod tests {
 /// The router's options, its fills input and its watcher, for callers
 /// that route through this crate.
 pub use eda_freeroute::autoroute::batch::{ProgressSnapshot, RouteProgress};
-pub use eda_freeroute::design::{RouteOptions, ZoneWindows};
+pub use eda_freeroute::design::{route_design_with, RouteOptions, RoutedDesign, Stage, StageResult, ZoneWindows};
 
 /// Passes the router runs before it gives up on what is left.
 pub const FREEROUTE_MAX_PASSES: i32 = 20;

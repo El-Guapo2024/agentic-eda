@@ -89,20 +89,18 @@ fn route_progress_json(dir: &Path) -> Value {
     })
 }
 
-/// The batch passes a `POST /api/route` body asks for: `{}` (or no body) for the router's own number, `{"max_passes": n}` for at most
-/// `n`, `n` from 1.
-fn route_request_passes(body: &[u8]) -> Result<Option<i32>, String> {
-    if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(None);
-    }
-    let req: Value = serde_json::from_slice(body).map_err(|e| format!("the request is not JSON: {e}"))?;
-    match req.get("max_passes") {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => match v.as_i64() {
-            Some(n) if (1..=i64::from(i32::MAX)).contains(&n) => Ok(Some(n as i32)),
-            _ => Err(format!("max_passes must be a whole number from 1, not {v}")),
-        },
-    }
+/// The last autoroute run's result on each open board, by its folder (`/api/state`'s `route_result`): a staged run's added and removed
+/// ids and its before/after counts (`route_stage::route_staged`), or a plain run's summary.
+static ROUTE_RESULTS: Mutex<Vec<(PathBuf, Value)>> = Mutex::new(Vec::new());
+
+fn set_route_result(dir: &Path, v: Value) {
+    let mut r = ROUTE_RESULTS.lock().unwrap_or_else(|e| e.into_inner());
+    r.retain(|(d, _)| d != dir);
+    r.push((dir.to_path_buf(), v));
+}
+
+fn route_result(dir: &Path) -> Value {
+    ROUTE_RESULTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(d, _)| d == dir).map_or(Value::Null, |(_, v)| v.clone())
 }
 
 /// Where the built React UI lives, in precedence order: `--ui <dir>`,
@@ -1391,8 +1389,9 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
             respond(stream, "200 OK", "application/json", reply.to_string().as_bytes())
         }
         ("POST", "/api/route") => {
-            let max_passes = match route_request_passes(&body) {
-                Ok(n) => n,
+            // `{}` routes the board afresh; `nets` / `keep_existing` / `window_mm` / `width_override` make a staged run (`route_stage`).
+            let req = match crate::route_stage::RouteRequest::from_json(&body) {
+                Ok(r) => r,
                 Err(e) => return respond(stream, "400 Bad Request", "application/json", json!({ "ok": false, "message": e }).to_string().as_bytes()),
             };
             let mut j = job.lock().map_err(|e| e.to_string())?;
@@ -1402,11 +1401,28 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
             *j = "running".into();
             drop(j);
             let progress = start_route_run(dir);
-            let (dir, job) = (dir.to_path_buf(), job.clone());
+            set_route_result(dir, Value::Null);
+            let (dir, job, lane) = (dir.to_path_buf(), job.clone(), lane.clone());
             std::thread::spawn(move || {
-                let end = match board::route_board_with(&dir, "ui", max_passes, Some(progress)) {
-                    Ok(s) => s,
-                    Err(e) => format!("route failed: {}", board::reasons(&e)),
+                let r = if req.is_staged() {
+                    // the DRC before and after, when asked, through the kicad-cli lane like any other kicad-cli run
+                    let drc = |d: &Path| {
+                        let opts = eda_kicad_engine::DrcOptions { refill_zones: true, schematic_parity: false, all_track_errors: false };
+                        lane.run(&format!("{} route drc", d.display()), || String::new(), || crate::kicad_engine::drc_with_options(d, opts).unwrap_or_else(|e| json!({ "error": board::reasons(&e) })))
+                    };
+                    crate::route_stage::route_staged(&dir, "ui", &req, Some(progress), &drc).map(|v| (v["summary"].as_str().unwrap_or("").to_string(), v))
+                } else {
+                    board::route_board_with(&dir, "ui", req.max_passes, req.zones_are_obstacles, Some(progress)).map(|s| (s.clone(), json!({ "ok": true, "staged": false, "summary": s })))
+                };
+                let end = match r {
+                    Ok((s, v)) => {
+                        set_route_result(&dir, v);
+                        s
+                    }
+                    Err(e) => {
+                        set_route_result(&dir, json!({ "ok": false, "message": board::reasons(&e) }));
+                        format!("route failed: {}", board::reasons(&e))
+                    }
                 };
                 if let Ok(mut j) = job.lock() {
                     *j = end;
@@ -2163,6 +2179,8 @@ pub(crate) fn state_in(dir: &Path, job: &Job, clock: eda_model::text_vars::Clock
     });
     // The autoroute run's progress beside `job` (`route_progress_json`), set apart for the same reason
     state["route_progress"] = route_progress_json(dir);
+    // and the last run's result: a staged run's added and removed ids and its counts before and after
+    state["route_result"] = route_result(dir);
     // Schematic Setup > Net Classes' columns of the board's classes (wire and bus widths, colour, line style), by class name -- set apart, the `json!` above being
     // at the macro's recursion limit
     state["board_rules"]["net_class_schematic"] = json!(model.board.net_class_schematic);
@@ -3842,12 +3860,13 @@ mod tests {
     /// `POST /api/route`'s body: `{}` or nothing keeps the router's own passes, `max_passes` caps them, anything else is refused.
     #[test]
     fn a_route_request_takes_max_passes() {
-        assert_eq!(route_request_passes(b""), Ok(None));
-        assert_eq!(route_request_passes(b"{}"), Ok(None));
-        assert_eq!(route_request_passes(br#"{"max_passes": null}"#), Ok(None));
-        assert_eq!(route_request_passes(br#"{"max_passes": 3}"#), Ok(Some(3)));
+        let passes = |b: &[u8]| crate::route_stage::RouteRequest::from_json(b).map(|r| r.max_passes);
+        assert_eq!(passes(b""), Ok(None));
+        assert_eq!(passes(b"{}"), Ok(None));
+        assert_eq!(passes(br#"{"max_passes": null}"#), Ok(None));
+        assert_eq!(passes(br#"{"max_passes": 3}"#), Ok(Some(3)));
         for bad in [&br#"{"max_passes": 0}"#[..], br#"{"max_passes": 2.5}"#, br#"{"max_passes": "3"}"#, b"max_passes=3"] {
-            assert!(route_request_passes(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+            assert!(passes(bad).is_err(), "{}", String::from_utf8_lossy(bad));
         }
     }
 

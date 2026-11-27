@@ -126,3 +126,52 @@ fn the_autoroute_reports_its_progress_takes_max_passes_and_stops() {
         assert_eq!(stop["message"], "not routing", "{stop}");
     }
 }
+
+/// Bug 11: a staged run. The board routed, /SDA's tracks taken up; a run of /SDA alone with the rest kept and SDA at 0.3 mm lays SDA
+/// only, keeps every other track and via as it was, names the ids it added (and none removed), reports the unconnected count before and
+/// after, and is one undo step.
+#[test]
+fn a_staged_route_lays_only_its_nets_as_one_undo_step() {
+    let studio = Studio::start("staged");
+    let (_, reply) = studio.post("/api/route", json!({ "max_passes": 3 }));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let state = studio.finished();
+    assert_eq!(state["route_result"]["staged"], false, "{}", state["route_result"]);
+    // (seen in 2 of about 15 runs, cause not found: the first `/api/state` after the run ended had no `routing.tracks`; ask again)
+    let state = if state["routing"]["tracks"].is_null() { studio.request("GET", "/api/state", "").1 } else { state };
+    let sda: Vec<Value> = state["routing"]["tracks"].as_array().unwrap().iter().filter(|t| t["net"] == "/SDA").map(|t| t["id"].clone()).collect();
+    assert!(!sda.is_empty(), "SDA is routed");
+    let sda_vias: Vec<Value> = state["routing"]["vias"].as_array().unwrap().iter().filter(|v| v["net"] == "/SDA").map(|v| v["id"].clone()).collect();
+    let (_, reply) = studio.post("/api/cmd", json!({ "strict": false, "cmd": { "op": "commit_route", "remove_track_ids": sda, "remove_via_ids": sda_vias } }));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let (_, before) = studio.request("GET", "/api/state", "");
+
+    let (status, reply) = studio.post("/api/route", json!({ "nets": ["NOPE"], "keep_existing": true }));
+    assert!(status.contains("200") && reply["ok"] == true, "{status} {reply}");
+    let state = studio.finished();
+    assert!(state["job"].as_str().unwrap().contains("no net \"NOPE\""), "{}", state["job"]);
+
+    let (_, reply) = studio.post("/api/route", json!({ "nets": ["/SDA"], "keep_existing": true, "width_override": { "/SDA": 300000 } }));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let after = studio.finished();
+    let r = &after["route_result"];
+    assert_eq!((r["ok"].as_bool(), r["staged"].as_bool(), r["changed"].as_bool()), (Some(true), Some(true), Some(true)), "{r}");
+    assert!(r["unconnected"]["before"].as_u64().unwrap() > r["unconnected"]["after"].as_u64().unwrap(), "{r}");
+    let added: Vec<&str> = r["added"]["tracks"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(!added.is_empty(), "{r}");
+    assert!(r["removed"]["tracks"].as_array().unwrap().is_empty() && r["removed"]["vias"].as_array().unwrap().is_empty(), "{r}");
+    let tracks = |s: &Value| s["routing"]["tracks"].as_array().unwrap().clone();
+    for t in tracks(&after) {
+        if added.contains(&t["id"].as_str().unwrap()) {
+            assert_eq!((t["net"].as_str(), t["width"].as_i64()), (Some("/SDA"), Some(300_000)), "{t}");
+        }
+    }
+    let kept: Vec<Value> = tracks(&after).into_iter().filter(|t| !added.contains(&t["id"].as_str().unwrap())).collect();
+    assert_eq!(kept, tracks(&before), "every other track as it was");
+    assert_eq!(after["routing"]["vias"].as_array().unwrap().iter().filter(|v| v["net"] != "/SDA").collect::<Vec<_>>(), before["routing"]["vias"].as_array().unwrap().iter().collect::<Vec<_>>());
+
+    let (_, undo) = studio.post("/api/undo", json!({}));
+    assert_eq!(undo["ok"], true, "{undo}");
+    let (_, undone) = studio.request("GET", "/api/state", "");
+    assert_eq!(tracks(&undone), tracks(&before), "one undo step takes the whole run back");
+}

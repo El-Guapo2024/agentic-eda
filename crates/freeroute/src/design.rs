@@ -35,7 +35,7 @@ use crate::autoroute::batch::{autoroute_item, autoroute_passes, autoroute_passes
 use crate::autoroute::optimize::{optimize_board, OptSummary};
 use crate::board::PadShape;
 use crate::board::AreaShape;
-use crate::geometry::{Circle, Direction, FloatPoint, IntBox, IntPoint, Line, PolygonShape, PolylineArea, PolylineShape, TileShape};
+use crate::geometry::{Circle, Direction, FloatPoint, IntBox, IntPoint, Line, PolygonShape, Polyline, PolylineArea, PolylineShape, TileShape};
 use crate::model::{AreaKind, AutorouteSettings, Board, ExitRestriction, FixedState, Item, ItemKind, Layer, Net, NetClass, Padstack, Rules, ViaInfo};
 use crate::routing::RoutingBoard;
 use crate::rules::ClearanceMatrix;
@@ -218,10 +218,12 @@ struct PlanClass {
 /// protect))` of its net, the outline its polygon and the outline less the
 /// fill its `(window ..)`s. FreeRouting reads that as a conduction area of
 /// the net, user fixed (`Wiring.read_wire_scope`, `calc_fixed`): the net's
-/// pads touching it are connected by it, and other nets' traces may cross
-/// it, as the fill then flows round them -- unless the board's conduction
-/// areas are made obstacles ([`eda_model::RoutingTuning::conduction_is_obstacle`],
-/// FreeRouting's "ignore conduction areas" switched off).
+/// pads touching it are connected by it. Here it is also an obstacle to the
+/// other nets by default ([`eda_model::RoutingTuning::zones_are_obstacles`],
+/// FreeRouting's "ignore conduction areas" switched off, which FreeRouting's
+/// own default leaves on): a signal crossing a power pour cuts it into
+/// islands (dog-board finding 12). Off, other nets cross it and the fill
+/// flows round them.
 struct PlanZone {
     /// Index into [`Plan::nets`].
     net: usize,
@@ -273,6 +275,166 @@ struct PlanRuleArea {
 /// writes as the zone wire's `(window ..)`s. A zone with no entry has no
 /// fill known, and is its outline.
 pub type ZoneWindows = BTreeMap<(String, String), Vec<Vec<IrPoint>>>;
+
+/// A staged run of the router: route a chosen set of nets on the board as
+/// it stands, its existing copper kept, and hand back only what changed.
+///
+/// The existing tracks and vias go to the router as the DSN's wiring does
+/// (`specctra_export.cpp`, `SPECCTRA_DB::FromBOARD`: each track a `wire`,
+/// each via a `via`, a locked one `(type fix)`, the rest `(type route)`),
+/// read as FreeRouting's `Wiring.read_wire_scope` reads them: a fixed one
+/// user fixed (`FixedState.USER_FIXED`), which the autorouter neither rips
+/// up nor moves, a free one unfixed. Which are free is the caller's choice:
+/// a rip-up window round the missing connections, or the stage's own nets.
+///
+/// Only the stage's nets are routed, as FreeRouting's "autoroute selection"
+/// routes only the selected items (`SelectedItemState.autoroute`): every
+/// other net's pads and copper stay obstacles. A net outside the stage that
+/// is not finished when the run starts is set aside for the run, its class
+/// ignored by the autorouter (`NetClass.is_ignored_by_autorouter`), so the
+/// run does not take it up; one that is finished is routed again only if the
+/// run rips some of its free copper up.
+///
+/// KiCad has no staged autoroute of its own; its "Route Selected" and
+/// FreeRouting's GUI selection are the nearest.
+#[derive(Debug, Clone, Default)]
+pub struct Stage {
+    /// The nets to route; `None` for every net.
+    pub nets: Option<std::collections::BTreeSet<String>>,
+    /// The ids of the existing tracks and vias the router may rip up and
+    /// route again; every other one is fixed.
+    pub free_tracks: std::collections::BTreeSet<String>,
+    pub free_vias: std::collections::BTreeSet<String>,
+    /// Nets routed at a width of their own (nm), in place of their class's:
+    /// a sense tap on a power net. Each is a class of its own for the run,
+    /// with its class's clearance; the via stays the board's.
+    pub width_override: BTreeMap<String, Nm>,
+}
+
+/// What a staged run changed: the copper it laid, and the ids of the
+/// existing tracks and vias it ripped up. Every other track and via is as
+/// it was, id and all.
+#[derive(Debug, Clone, Default)]
+pub struct StageResult {
+    pub added_tracks: Vec<Track>,
+    pub added_vias: Vec<IrVia>,
+    pub removed_tracks: Vec<String>,
+    pub removed_vias: Vec<String>,
+}
+
+/// A piece of the board's existing copper: a track, or a piece of one cut
+/// where another of its net's tracks ends on it or one of its vias stands
+/// on it, as FreeRouting's `insert_trace` normalizes a wire it reads; or a
+/// via.
+struct PlanWire {
+    /// The design's track or via id; the pieces of a track share it.
+    id: String,
+    /// Index into [`Plan::nets`]; `None` for copper on no net the router
+    /// knows, an obstacle to every net.
+    net: Option<usize>,
+    kind: PlanWireKind,
+    /// User fixed: the autorouter neither rips it up nor moves it.
+    fixed: bool,
+}
+
+enum PlanWireKind {
+    /// Its layer, half width and corners, board units.
+    Trace { layer: usize, half_width: i64, corners: Vec<IntPoint> },
+    /// Its centre, board units, and its stack, an index into
+    /// [`Plan::wiring_vias`].
+    Via { center: IntPoint, padstack: usize },
+}
+
+/// The board's tracks and vias as a staged run's wiring, and the stacks of
+/// its vias. A track (an arc as the tessellation `pts` holds) is cut at
+/// every point where another track of its net on its layer ends, or a via of
+/// its net stands, on it -- within its half width, the cut at that point --
+/// so that every junction is a corner FreeRouting's contacts find
+/// (`Trace.get_normal_contacts` takes only trace ends and drill centres).
+fn plan_wiring(design: &Design, rules: &BoardRules, nets: &[PlanNet], stage: &Stage) -> (Vec<PlanWire>, Vec<PlanPadstack>) {
+    let Some(routing) = design.routing.as_ref() else { return (Vec::new(), Vec::new()) };
+    let net_of = |name: &str| if name.is_empty() { None } else { nets.iter().position(|n| n.name == name) };
+    let layer_of = |name: &str| rules.layers.iter().position(|l| l == name);
+    let ip = |p: &IrPoint| IntPoint::new(units(p.x), units(p.y));
+    // The junction points, by (net, layer).
+    let mut ends: BTreeMap<(Option<usize>, usize), Vec<IntPoint>> = BTreeMap::new();
+    for t in &routing.tracks {
+        let (Some(layer), (Some(a), Some(b))) = (layer_of(&t.layer), (t.pts.first(), t.pts.last())) else { continue };
+        let e = ends.entry((net_of(&t.net), layer)).or_default();
+        e.push(ip(a));
+        e.push(ip(b));
+    }
+    let mut wiring_vias: Vec<PlanPadstack> = Vec::new();
+    let mut vias = Vec::new();
+    for v in &routing.vias {
+        let (Some(from), Some(to)) = (layer_of(&v.from_layer), layer_of(&v.to_layer)) else { continue };
+        let (from, to) = (from.min(to), from.max(to));
+        let radius = units(v.diameter) / 2;
+        let name = format!("Via[{from}-{to}]_{}:{}_um", um(units(v.diameter)), um(units(v.drill)));
+        let padstack = match wiring_vias.iter().position(|p| p.name == name) {
+            Some(i) => i,
+            None => {
+                wiring_vias.push(PlanPadstack { name, form: PadForm::Circle { radius }, from_layer: from, to_layer: to });
+                wiring_vias.len() - 1
+            }
+        };
+        let net = net_of(&v.net);
+        for l in from..=to {
+            ends.entry((net, l)).or_default().push(ip(&v.at));
+        }
+        vias.push(PlanWire { id: v.id.clone(), net, kind: PlanWireKind::Via { center: ip(&v.at), padstack }, fixed: !stage.free_vias.contains(&v.id) });
+    }
+    let mut wiring = Vec::new();
+    for t in &routing.tracks {
+        let Some(layer) = layer_of(&t.layer) else { continue };
+        let net = net_of(&t.net);
+        let half_width = units(t.width) / 2;
+        let pts: Vec<IntPoint> = t.pts.iter().map(ip).collect();
+        let junctions = ends.get(&(net, layer)).map_or(&[][..], |v| v.as_slice());
+        let mut piece = vec![pts[0]];
+        let mut pieces = Vec::new();
+        for w in pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let mut cuts: Vec<(f64, IntPoint)> = junctions.iter().filter(|&&p| p != a && p != b).filter_map(|&p| interior_param(a, b, p, half_width).map(|u| (u, p))).collect();
+            cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
+            cuts.dedup_by(|x, y| x.1 == y.1);
+            for (_, p) in cuts {
+                piece.push(p);
+                pieces.push(std::mem::replace(&mut piece, vec![p]));
+            }
+            piece.push(b);
+        }
+        pieces.push(piece);
+        let fixed = !stage.free_tracks.contains(&t.id);
+        for mut corners in pieces {
+            corners.dedup();
+            // A piece too short to be a trace (its corners merged) is left out, as FreeRouting's `insert_trace` drops it.
+            if Polyline::from_points(&corners).corner_count() >= 2 {
+                wiring.push(PlanWire { id: t.id.clone(), net, kind: PlanWireKind::Trace { layer, half_width, corners }, fixed });
+            }
+        }
+    }
+    // The DSN's order: the wires, then the vias.
+    wiring.extend(vias);
+    (wiring, wiring_vias)
+}
+
+/// Where `p` lies along the segment `a`-`b` (0 at `a`, 1 at `b`), if it is
+/// within `tolerance` of the segment strictly between its ends.
+fn interior_param(a: IntPoint, b: IntPoint, p: IntPoint, tolerance: i64) -> Option<f64> {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0.0 {
+        return None;
+    }
+    let u = ((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / len2;
+    if u <= 0.0 || u >= 1.0 {
+        return None;
+    }
+    let (qx, qy) = (a.x as f64 + u * dx, a.y as f64 + u * dy);
+    let d = ((p.x as f64 - qx).powi(2) + (p.y as f64 - qy).powi(2)).sqrt();
+    (d <= tolerance.max(1) as f64).then_some(u)
+}
 
 /// A ring closed, as the DSN writes a polygon.
 fn closed(ring: &[IrPoint]) -> Vec<IrPoint> {
@@ -386,8 +548,18 @@ struct Plan {
     /// The design's copper zones whose net has a placed pin (or none), per
     /// copper layer each is on, in the design's order: the DSN's wiring.
     zones: Vec<PlanZone>,
-    /// Conduction areas are obstacles to other nets.
-    conduction_is_obstacle: bool,
+    /// The design's zones are obstacles to other nets
+    /// ([`eda_model::RoutingTuning::zones_are_obstacles`]).
+    zones_are_obstacles: bool,
+    /// A staged run's existing copper, read last as the DSN's wiring is:
+    /// see [`Stage`]. Empty when the run routes the board afresh.
+    wiring: Vec<PlanWire>,
+    /// The stacks of the existing vias, by diameter and layer span, after
+    /// the router's own via in the board's padstack list.
+    wiring_vias: Vec<PlanPadstack>,
+    /// A staged run's nets to route, by index into [`Plan::nets`]; `None`
+    /// routes every net.
+    stage_nets: Option<Vec<usize>>,
     /// Board units.
     track_half_width: i64,
     /// Between copper, from copper to the outline's, and from copper to a
@@ -401,10 +573,10 @@ struct Plan {
 
 impl Plan {
     fn of(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> Result<Plan, String> {
-        Plan::of_with(design, model, rules, None)
+        Plan::of_with(design, model, rules, None, None)
     }
 
-    fn of_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, windows: Option<&ZoneWindows>) -> Result<Plan, String> {
+    fn of_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, windows: Option<&ZoneWindows>, stage: Option<&Stage>) -> Result<Plan, String> {
         let placement = design.placement.as_ref().ok_or("the design has no placement")?;
         let layer_count = rules.layers.len();
         if layer_count == 0 {
@@ -630,6 +802,28 @@ impl Plan {
             let layer = rules.layers.iter().position(|l| *l == pour.layer).expect("checked above");
             planes.push(PlanPlane { net, layer });
         }
+        // A staged run: its nets' width overrides, each a class of its own (the net's class with the width changed), and the board's
+        // existing copper.
+        let (mut wiring, mut wiring_vias, mut stage_nets) = (Vec::new(), Vec::new(), None);
+        if let Some(stage) = stage {
+            for (name, &width) in &stage.width_override {
+                let Some(n) = nets.iter().position(|net| &net.name == name) else { return Err(format!("width_override names net {name}, which has no placed pad")) };
+                if width <= Nm::ZERO {
+                    return Err(format!("width_override for {name} is {width} nm"));
+                }
+                let clearance = classes[nets[n].class].clearance;
+                classes.push(PlanClass { name: format!("width_{}", classes.len()), half_width: units(width) / 2, clearance });
+                nets[n].class = classes.len() - 1;
+            }
+            if let Some(names) = &stage.nets {
+                let mut idx = Vec::new();
+                for name in names {
+                    idx.push(nets.iter().position(|net| &net.name == name).ok_or_else(|| format!("the stage names net {name}, which has no placed pad"))?);
+                }
+                stage_nets = Some(idx);
+            }
+            (wiring, wiring_vias) = plan_wiring(design, rules, &nets, stage);
+        }
         let components = placed
             .into_iter()
             .map(|(reference, pins)| PlanComponent {
@@ -651,7 +845,10 @@ impl Plan {
             rule_areas,
             planes,
             zones,
-            conduction_is_obstacle: rules.tuning.conduction_is_obstacle,
+            zones_are_obstacles: rules.tuning.zones_are_obstacles,
+            wiring,
+            wiring_vias,
+            stage_nets,
             track_half_width: units(rules.track_width) / 2,
             clearance: units(rules.clearance) + margin,
             // The outline is copper `OUTLINE_HALF_WIDTH` wide either side
@@ -1095,7 +1292,7 @@ fn area_shape(outline: &[IrPoint], holes: &[Vec<IrPoint>]) -> AreaShape {
 
 /// [`board_from_design`] with the zones' fills known: their windows.
 pub fn board_from_design_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, windows: Option<&ZoneWindows>) -> Result<Board, String> {
-    Ok(board_from_plan(&Plan::of_with(design, model, rules, windows)?))
+    Ok(board_from_plan(&Plan::of_with(design, model, rules, windows, None)?))
 }
 
 fn board_from_plan(plan: &Plan) -> Board {
@@ -1121,9 +1318,11 @@ fn board_from_plan(plan: &Plan) -> Board {
             own_clearance_class.entry(class.clearance).or_insert_with(|| matrix.add_own_clearance_class(class.clearance) as i32);
         }
     }
+    // The pins' stacks and the router's via, then the stacks of a staged run's existing vias.
     let padstacks: Vec<Padstack> = plan
         .padstacks
         .iter()
+        .chain(plan.wiring_vias.iter())
         .enumerate()
         .map(|(i, ps)| {
             let shape = ps.form.shape();
@@ -1137,7 +1336,7 @@ fn board_from_plan(plan: &Plan) -> Board {
             }
         })
         .collect();
-    let via_no = padstacks.len();
+    let via_no = plan.padstacks.len();
     let default_class = NetClass {
         trace_clearance_class: 1,
         via_rule: Some(0),
@@ -1250,12 +1449,11 @@ fn board_from_plan(plan: &Plan) -> Board {
     debug_assert_eq!(items.len() as u32 + 1, plan.first_plane_id());
     // A plane is copper of its net over the whole board, which the traces
     // of other nets may cross: the pour flows round them.
-    let is_obstacle = plan.conduction_is_obstacle;
     for p in &plan.planes {
         let layer = p.layer as i32;
         items.push(Item {
             id: items.len() as u32 + 1,
-            kind: ItemKind::Area { kind: AreaKind::Conduction { is_obstacle }, layer, shape: AreaShape::Polygon(PolygonShape::new(&corners)) },
+            kind: ItemKind::Area { kind: AreaKind::Conduction { is_obstacle: false }, layer, shape: AreaShape::Polygon(PolygonShape::new(&corners)) },
             first_layer: layer,
             last_layer: layer,
             clearance_class: 1,
@@ -1292,9 +1490,10 @@ fn board_from_plan(plan: &Plan) -> Board {
             });
         }
     }
-    // The zones last, as the DSN's wiring is read last: conduction areas
-    // of their nets, user fixed (`(type protect)`), in their net class's
-    // clearance class.
+    // The zones, as the DSN's wiring is read last: conduction areas of their
+    // nets, user fixed (`(type protect)`), in their net class's clearance
+    // class; obstacles to the other nets unless the tuning lets them cross.
+    let is_obstacle = plan.zones_are_obstacles;
     for z in &plan.zones {
         let layer = z.layer as i32;
         let class = &rules_out.net_classes[plan.nets[z.net].class + 1];
@@ -1308,6 +1507,21 @@ fn board_from_plan(plan: &Plan) -> Board {
             component: 0,
             nets: vec![z.net as i32 + 1],
         });
+    }
+    // A staged run's existing copper last: its tracks, then its vias.
+    for w in &plan.wiring {
+        let nets = w.net.map(|n| vec![n as i32 + 1]).unwrap_or_default();
+        let class = w.net.map_or(1, |n| rules_out.net_classes[plan.nets[n].class + 1].trace_clearance_class);
+        let fixed = if w.fixed { FixedState::UserFixed } else { FixedState::Unfixed };
+        let (kind, first_layer, last_layer) = match &w.kind {
+            PlanWireKind::Trace { layer, half_width, corners } => (ItemKind::Trace { layer: *layer as i32, half_width: *half_width, polyline: Polyline::from_points(corners) }, *layer as i32, *layer as i32),
+            PlanWireKind::Via { center, padstack } => {
+                let ps = &rules_out.padstacks[plan.padstacks.len() + padstack];
+                let pads = (ps.from_layer..=ps.to_layer).map(|l| ps.shapes.get(l as usize).cloned().flatten().map(|s| s.translate(center.x, center.y))).collect();
+                (ItemKind::Via { center: *center, padstack: ps.no, pads, attach_allowed: false }, ps.from_layer, ps.to_layer)
+            }
+        };
+        items.push(Item { id: items.len() as u32 + 1, kind, first_layer, last_layer, clearance_class: class, fixed, component: 0, nets });
     }
     let id_max = items.len() as u32;
     items.reverse();
@@ -1346,7 +1560,46 @@ fn to_nm(p: FloatPoint) -> IrPoint {
 /// as the design's routing section: traces as tracks and vias, in nm, with
 /// corners off the nanometre grid rounded onto it. A track lists the pads its ends lie on. The design's zones stay.
 pub fn routing_section(design: &Design, model: &ConstraintModel, rules: &BoardRules, rb: &RoutingBoard) -> Result<RoutingSection, String> {
-    let plan = Plan::of(design, model, rules)?;
+    Ok(routing_section_of(&Plan::of(design, model, rules)?, design, rules, rb))
+}
+
+fn routing_section_of(plan: &Plan, design: &Design, rules: &BoardRules, rb: &RoutingBoard) -> RoutingSection {
+    let (tracks, vias) = routes_of(plan, rules, rb, &|_| true);
+    // The pours as zones, the board's outline filled; the design's own
+    // zones stay.
+    let mut zones = design.routing.as_ref().map(|r| r.zones.clone()).unwrap_or_default();
+    for p in &plan.planes {
+        let (net, layer) = (&plan.nets[p.net].name, &plan.layers[p.layer]);
+        if !zones.iter().any(|z| &z.net == net && z.is_on_layer(layer)) {
+            zones.push(eda_model::ir::Zone {
+                id: String::new(),
+                net: net.clone(),
+                layer: layer.clone(),
+                outline: design.placement.as_ref().map(|pl| pl.outline.clone()).unwrap_or_default(),
+                ..Default::default()
+            });
+        }
+    }
+    // Track-width/via-size presets (Board Setup's own lists, GAPS.md's
+    // Board Setup dialog item) are a studio/UI setting, not something
+    // routing produces -- carried forward unchanged, same as the zones
+    // above.
+    let track_width_presets = design.routing.as_ref().map(|r| r.track_width_presets.clone()).unwrap_or_default();
+    let via_presets = design.routing.as_ref().map(|r| r.via_presets.clone()).unwrap_or_default();
+    let diff_pair_presets = design.routing.as_ref().map(|r| r.diff_pair_presets.clone()).unwrap_or_default();
+    // Teardrop settings (Board Setup's own page) carried forward unchanged
+    // too, same reasoning as the presets above.
+    let teardrop_settings = design.routing.as_ref().map(|r| r.teardrop_settings).unwrap_or_default();
+    let mut rt = RoutingSection { tracks, vias, zones, track_width_presets, via_presets, diff_pair_presets, teardrop_settings };
+    // Assigned here, at the router's own output, so every track/via/zone
+    // is addressable the moment a route finishes -- deterministically:
+    // the same design routed twice gets the same ids both times.
+    rt.assign_missing_ids();
+    rt
+}
+
+/// The traces and vias on `rb` that `keep` takes (by item index), as the design's tracks and vias, with no ids yet.
+fn routes_of(plan: &Plan, rules: &BoardRules, rb: &RoutingBoard, keep: &dyn Fn(usize) -> bool) -> (Vec<Track>, Vec<IrVia>) {
     // "REF.PIN" of every pin, by item number as `board_from_design` gives
     // them: after the outline, the cutouts, the keep-outs, the rule areas
     // and the planes.
@@ -1361,7 +1614,7 @@ pub fn routing_section(design: &Design, model: &ConstraintModel, rules: &BoardRu
     let net_name = |item: &Item| item.nets.first().and_then(|&n| plan.nets.get((n - 1) as usize)).map(|n| n.name.clone());
     let (mut tracks, mut vias) = (Vec::new(), Vec::new());
     for i in 0..rb.board.items.len() {
-        if !rb.is_on_board(i) {
+        if !rb.is_on_board(i) || !keep(i) {
             continue;
         }
         let item = rb.item(i);
@@ -1418,37 +1671,7 @@ pub fn routing_section(design: &Design, model: &ConstraintModel, rules: &BoardRu
     let mut tracks = drop_pad_loops(split_at_own_pads(tracks, &pads), &vias, &pads);
     tracks.sort_by(|a: &Track, b: &Track| (&a.net, &a.layer, a.pts.first()).cmp(&(&b.net, &b.layer, b.pts.first())));
     vias.sort_by(|a: &IrVia, b: &IrVia| (&a.net, a.at).cmp(&(&b.net, b.at)));
-    // The pours as zones, the board's outline filled; the design's own
-    // zones stay.
-    let mut zones = design.routing.as_ref().map(|r| r.zones.clone()).unwrap_or_default();
-    for p in &plan.planes {
-        let (net, layer) = (&plan.nets[p.net].name, &plan.layers[p.layer]);
-        if !zones.iter().any(|z| &z.net == net && z.is_on_layer(layer)) {
-            zones.push(eda_model::ir::Zone {
-                id: String::new(),
-                net: net.clone(),
-                layer: layer.clone(),
-                outline: design.placement.as_ref().map(|pl| pl.outline.clone()).unwrap_or_default(),
-                ..Default::default()
-            });
-        }
-    }
-    // Track-width/via-size presets (Board Setup's own lists, GAPS.md's
-    // Board Setup dialog item) are a studio/UI setting, not something
-    // routing produces -- carried forward unchanged, same as the zones
-    // above.
-    let track_width_presets = design.routing.as_ref().map(|r| r.track_width_presets.clone()).unwrap_or_default();
-    let via_presets = design.routing.as_ref().map(|r| r.via_presets.clone()).unwrap_or_default();
-    let diff_pair_presets = design.routing.as_ref().map(|r| r.diff_pair_presets.clone()).unwrap_or_default();
-    // Teardrop settings (Board Setup's own page) carried forward unchanged
-    // too, same reasoning as the presets above.
-    let teardrop_settings = design.routing.as_ref().map(|r| r.teardrop_settings).unwrap_or_default();
-    let mut rt = RoutingSection { tracks, vias, zones, track_width_presets, via_presets, diff_pair_presets, teardrop_settings };
-    // Assigned here, at the router's own output, so every track/via/zone
-    // is addressable the moment a route finishes -- deterministically:
-    // the same design routed twice gets the same ids both times.
-    rt.assign_missing_ids();
-    Ok(rt)
+    (tracks, vias)
 }
 
 /// A design routed by [`route_design`].
@@ -1462,6 +1685,9 @@ pub struct RoutedDesign {
     /// The nets whose pins the passes left apart, in the order a next pass
     /// would take them.
     pub unrouted: Vec<String>,
+    /// A staged run's changes ([`RouteOptions::stage`]); `routing` is then
+    /// the design's routing with them made.
+    pub stage: Option<StageResult>,
 }
 
 /// A placed design routed as FreeRouting's batch autorouter routes it: up
@@ -1488,18 +1714,22 @@ pub struct RouteOptions<'a> {
     /// optimizer, and hands back the board as routed so far, as
     /// FreeRouting's stop button leaves it.
     pub progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>,
+    /// A staged run: the board's existing copper kept, only the stage's nets
+    /// routed ([`Stage`]). `None` routes the board afresh, its tracks and vias
+    /// replaced.
+    pub stage: Option<&'a Stage>,
 }
 
 impl RouteOptions<'_> {
     pub fn new(max_passes: i32, optimizer_passes: i32) -> Self {
-        RouteOptions { max_passes, optimizer_passes, zone_windows: None, progress: None }
+        RouteOptions { max_passes, optimizer_passes, zone_windows: None, progress: None, stage: None }
     }
 }
 
 /// [`route_design`] with the zones' fills, a watcher and a stop.
 pub fn route_design_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, opts: &RouteOptions) -> Result<RoutedDesign, String> {
     let (max_passes, optimizer_passes) = (opts.max_passes, opts.optimizer_passes);
-    let plan = Plan::of_with(design, model, rules, opts.zone_windows)?;
+    let plan = Plan::of_with(design, model, rules, opts.zone_windows, opts.stage)?;
     let board = board_from_plan(&plan);
     crate::autoroute::batch::progress(|| {
         let names: Vec<String> = plan.nets.iter().enumerate().map(|(i, n)| format!("{}={}", i + 1, n.name)).collect();
@@ -1544,7 +1774,92 @@ pub fn route_design_with(design: &Design, model: &ConstraintModel, rules: &Board
             }
         }
     }
-    Ok(RoutedDesign { routing: routing_section(design, model, rules, &rb)?, passes, optimized, unrouted })
+    if opts.stage.is_some() {
+        let changes = stage_result(&plan, rules, &board, &rb);
+        let mut routing = design.routing.clone().unwrap_or_else(|| RoutingSection {
+            tracks: Vec::new(),
+            vias: Vec::new(),
+            zones: Vec::new(),
+            track_width_presets: Default::default(),
+            via_presets: Default::default(),
+            diff_pair_presets: Default::default(),
+            teardrop_settings: Default::default(),
+        });
+        routing.tracks.retain(|t| !changes.removed_tracks.contains(&t.id));
+        routing.vias.retain(|v| !changes.removed_vias.contains(&v.id));
+        routing.tracks.extend(changes.added_tracks.iter().cloned());
+        routing.vias.extend(changes.added_vias.iter().cloned());
+        routing.assign_missing_ids();
+        return Ok(RoutedDesign { routing, passes, optimized, unrouted, stage: Some(changes) });
+    }
+    Ok(RoutedDesign { routing: routing_section_of(&plan, design, rules, &rb), passes, optimized, unrouted, stage: None })
+}
+
+/// What a staged run changed on `rb`, routed from `board`: an existing track
+/// whose pieces are all on the board as they were is kept, id and all; a free
+/// one the run ripped up or moved is removed, and what is left of it comes
+/// back as new copper with the copper the run laid. A fixed one is never
+/// removed: a piece of it a via of the run split off (`split_traces`) is
+/// left out of the new copper, the track standing for it.
+fn stage_result(plan: &Plan, rules: &BoardRules, board: &Board, rb: &RoutingBoard) -> StageResult {
+    let first = board.id_max + 1 - plan.wiring.len() as u32;
+    let initial: BTreeMap<u32, &Item> = board.items.iter().filter(|i| i.id >= first).map(|i| (i.id, i)).collect();
+    let mut on_board: BTreeMap<u32, usize> = BTreeMap::new();
+    for i in 0..rb.board.items.len() {
+        if rb.is_on_board(i) {
+            on_board.insert(rb.board.items[i].id, i);
+        }
+    }
+    let intact = |id: u32| on_board.get(&id).is_some_and(|&i| initial.get(&id).is_some_and(|it| rb.board.items[i].kind == it.kind));
+    let mut by_id: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for (k, w) in plan.wiring.iter().enumerate() {
+        by_id.entry(w.id.as_str()).or_default().push(first + k as u32);
+    }
+    let mut out = StageResult::default();
+    let mut selected: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut broken_fixed: Vec<&Item> = Vec::new();
+    for (id, pieces) in &by_id {
+        if pieces.iter().all(|&p| intact(p)) {
+            continue;
+        }
+        let w = &plan.wiring[(pieces[0] - first) as usize];
+        if w.fixed {
+            broken_fixed.extend(pieces.iter().filter_map(|p| initial.get(p).copied()));
+            continue;
+        }
+        match w.kind {
+            PlanWireKind::Trace { .. } => out.removed_tracks.push(id.to_string()),
+            PlanWireKind::Via { .. } => out.removed_vias.push(id.to_string()),
+        }
+        selected.extend(pieces.iter().filter(|&&p| intact(p)).map(|p| on_board[p]));
+    }
+    // Whether the trace `it` lies along a fixed track the run split.
+    let on_fixed = |it: &Item| {
+        let ItemKind::Trace { layer, polyline, .. } = &it.kind else { return false };
+        (0..polyline.corner_count()).all(|k| {
+            let c = polyline.corner_float(k);
+            broken_fixed.iter().any(|f| {
+                let ItemKind::Trace { layer: fl, half_width, polyline: fp } = &f.kind else { return false };
+                fl == layer && f.nets == it.nets && (0..fp.corner_count().saturating_sub(1)).any(|j| segment_distance(c, fp.corner_float(j), fp.corner_float(j + 1)) <= *half_width as f64 + 2.0)
+            })
+        })
+    };
+    for (&id, &i) in &on_board {
+        let it = &rb.board.items[i];
+        if id > board.id_max && matches!(it.kind, ItemKind::Trace { .. } | ItemKind::Via { .. }) && !(it.is_user_fixed() && on_fixed(it)) {
+            selected.insert(i);
+        }
+    }
+    (out.added_tracks, out.added_vias) = routes_of(plan, rules, rb, &|i| selected.contains(&i));
+    out
+}
+
+/// The distance from `p` to the segment `a`-`b`.
+fn segment_distance(p: FloatPoint, a: FloatPoint, b: FloatPoint) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len2 = dx * dx + dy * dy;
+    let u = if len2 == 0.0 { 0.0 } else { (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0) };
+    ((p.x - a.x - u * dx).powi(2) + (p.y - a.y - u * dy).powi(2)).sqrt()
 }
 
 /// The poured nets whose every pour lies on an outer layer, by number.
@@ -1580,10 +1895,43 @@ fn route_board(plan: &Plan, board: &Board, max_passes: i32, progress: Option<std
     let mut rb = RoutingBoard::new(board);
     crate::autoroute::batch::progress(|| format!("board: {} item(s)", rb.board.items.len()));
     rb.progress = progress;
+    if let Some(stage) = &plan.stage_nets {
+        set_aside_unfinished_nets(&mut rb, stage);
+    }
     let mut passes = route_pour_nets(&mut rb, plan, &first, max_passes);
     let next = passes.last().map_or(1, |p| p.pass_no + 1);
     passes.extend(autoroute_passes(&mut rb, next, max_passes));
     (rb, passes)
+}
+
+/// A staged run's nets outside the stage that are not finished as the run
+/// starts: each is put in a copy of its class that the autorouter ignores
+/// (`NetClass.is_ignored_by_autorouter`, FreeRouting's net class table), so
+/// the run leaves them as they are. See [`Stage`].
+fn set_aside_unfinished_nets(rb: &mut RoutingBoard, stage: &[usize]) {
+    let stage: Vec<i32> = stage.iter().map(|&n| n as i32 + 1).collect();
+    let mut unfinished: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
+    for i in pass_items(rb) {
+        unfinished.extend(rb.board.items[i].nets.iter().copied().filter(|n| !stage.contains(n)));
+    }
+    let mut ignored_class: BTreeMap<usize, usize> = BTreeMap::new();
+    for n in unfinished {
+        let Some(class) = rb.board.rules.net(n).map(|net| net.class) else { continue };
+        let copy = match ignored_class.get(&class) {
+            Some(&c) => c,
+            None => {
+                let mut nc = rb.board.rules.net_classes[class].clone();
+                nc.ignored_by_autorouter = true;
+                rb.board.rules.net_classes.push(nc);
+                ignored_class.insert(class, rb.board.rules.net_classes.len() - 1);
+                rb.board.rules.net_classes.len() - 1
+            }
+        };
+        if let Some(net) = rb.board.rules.nets.get_mut(&n) {
+            net.class = copy;
+        }
+    }
+    crate::autoroute::batch::progress(|| format!("stage: {} unfinished net(s) outside the stage set aside", ignored_class.len()));
 }
 
 /// Route each net poured on an outer layer before anything else, as copper
@@ -2103,7 +2451,7 @@ mod tests {
 
     /// A 20 x 12 mm four-layer board, In1.Cu typed `power`: GND on two through-hole pads with a zone over the whole of In1.Cu, VCC on two SMD pads with a zone
     /// round both on F.Cu, and net A from (3, 6) to (17, 6) mm, straight through the VCC zone.
-    fn zoned_board(conduction_is_obstacle: bool) -> (Design, ConstraintModel) {
+    fn zoned_board(zones_are_obstacles: bool) -> (Design, ConstraintModel) {
         use eda_model::ir::{FootprintInstance, PlacementSection, Provenance, Zone};
         use eda_model::{Footprint, Net, Pad, PadKind, Part, Pin, PinKind};
         let footprint = |name: &str, kind: PadKind, size: f64| Footprint {
@@ -2141,7 +2489,7 @@ mod tests {
             edge: None,
         };
         let mut tuning = eda_model::RoutingTuning::default();
-        tuning.conduction_is_obstacle = conduction_is_obstacle;
+        tuning.zones_are_obstacles = zones_are_obstacles;
         let mut layer_setup = eda_model::layers::LayerSetup::default();
         layer_setup.types.insert("In1.Cu".into(), eda_model::layers::LayerType::Power);
         let model = ConstraintModel {
@@ -2232,17 +2580,18 @@ mod tests {
         assert!(r.tracks.iter().any(|t| t.net == "A"), "A is routed");
         assert_eq!(r.zones.len(), 2, "the design's zones stay as they were");
         assert!(r.tracks.iter().all(|t| t.layer != "In1.Cu"), "nothing on the plane's layer");
-        // FreeRouting's default: a zone is no obstacle, and A takes the short way, through the VCC zone between its pads -- KiCad's
-        // refill then flows round the track. `with_conduction_areas_obstacles_no_other_net_crosses_a_zone` is the other choice.
+        // With the zones crossable (FreeRouting's own default), A takes the short way, through the VCC zone between its pads -- KiCad's
+        // refill then flows round the track. `by_default_no_other_net_crosses_a_zone` is the default.
         let ring: Vec<P> = VCC_ZONE.iter().map(|&(x, y)| (x * 1e6, y * 1e6)).collect();
         let on_front = RoutingSection { tracks: r.tracks.iter().filter(|t| t.layer == "F.Cu").cloned().collect(), ..r.clone() };
         assert!(copper_to_ring(&on_front, &ring).0 <= 0.0, "A crosses the zone: {:?}", r.tracks);
     }
 
-    /// FreeRouting's "ignore conduction areas" switched off (`RoutingTuning::conduction_is_obstacle`): the other nets keep clear of the
-    /// zones, and A goes round the VCC zone instead of through it.
+    /// Bug 12: by default the design's zones are obstacles to the other nets (`RoutingTuning::zones_are_obstacles`, FreeRouting's
+    /// "ignore conduction areas" switched off), and A goes round the VCC zone instead of through it.
     #[test]
-    fn with_conduction_areas_obstacles_no_other_net_crosses_a_zone() {
+    fn by_default_no_other_net_crosses_a_zone() {
+        assert!(eda_model::RoutingTuning::default().zones_are_obstacles);
         let (design, model) = zoned_board(true);
         let board = board_from_design(&design, &model, &model.board).unwrap();
         assert_eq!(board.items.iter().filter(|i| matches!(i.kind, ItemKind::Area { kind: AreaKind::Conduction { is_obstacle: true }, .. })).count(), 2);
@@ -2316,5 +2665,103 @@ mod tests {
         assert_eq!(snap.stage, "writing");
         assert!(snap.pass_no >= 1 && !snap.stopping, "{snap:?}");
     }
-}
 
+    /// [`zoned_board`] with net B too, from B1 (3, 2) to B2 (17, 2) mm: its pads copies of A's.
+    fn zoned_board_with_b() -> (Design, ConstraintModel) {
+        let (mut design, mut model) = zoned_board(true);
+        for (r, of) in [("B1", "A1"), ("B2", "A2")] {
+            let mut part = model.parts.iter().find(|p| p.reference == of).unwrap().clone();
+            part.reference = r.into();
+            model.parts.push(part);
+        }
+        model.nets.push(eda_model::Net { name: "B".into(), pins: vec!["B1.1".into(), "B2.1".into()] });
+        let placement = design.placement.as_mut().unwrap();
+        for (id, x) in [("B1", 3.0), ("B2", 17.0)] {
+            let mut fp = placement.footprints.iter().find(|f| f.id == "A1").unwrap().clone();
+            fp.id = id.into();
+            fp.at = IrPoint { x: mm(x), y: mm(2.0) };
+            placement.footprints.push(fp);
+        }
+        (design, model)
+    }
+
+    /// Bug 11: a staged run routes only its nets on the board as it stands. Every existing track and via is kept as it was, id and
+    /// all; the run hands back only the copper it laid, which is all of the stage's net, at the stage's width override.
+    #[test]
+    fn a_staged_run_routes_its_nets_and_keeps_the_rest() {
+        let (mut design, model) = zoned_board_with_b();
+        let routed = route_design(&design, &model, &model.board, 20, 2).expect("routes");
+        assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
+        let mut routing = routed.routing;
+        routing.tracks.retain(|t| t.net != "B");
+        routing.vias.retain(|v| v.net != "B");
+        let before = routing.clone();
+        assert!(before.tracks.iter().any(|t| t.net == "A"));
+        design.routing = Some(routing);
+
+        let stage = Stage { nets: Some(["B".to_string()].into()), width_override: [("B".to_string(), mm(0.3))].into(), ..Stage::default() };
+        let opts = RouteOptions { stage: Some(&stage), ..RouteOptions::new(20, 2) };
+        let staged = route_design_with(&design, &model, &model.board, &opts).expect("routes");
+        assert!(staged.unrouted.is_empty(), "{:?}", staged.unrouted);
+        let changes = staged.stage.as_ref().expect("a staged run says what it changed");
+        assert!(changes.removed_tracks.is_empty() && changes.removed_vias.is_empty(), "{changes:?}");
+        assert!(!changes.added_tracks.is_empty() && changes.added_tracks.iter().all(|t| t.net == "B" && t.width == mm(0.3)), "{:?}", changes.added_tracks);
+        assert!(changes.added_vias.iter().all(|v| v.net == "B"));
+        for t in &before.tracks {
+            assert!(staged.routing.tracks.contains(t), "kept as it was: {t:?}");
+        }
+        for v in &before.vias {
+            assert!(staged.routing.vias.contains(v), "kept as it was: {v:?}");
+        }
+        assert_eq!(staged.routing.tracks.len(), before.tracks.len() + changes.added_tracks.len());
+        assert!(staged.routing.tracks.iter().all(|t| !t.id.is_empty()));
+
+        // A stage of A alone, which is finished, leaves B (unfinished) set aside: nothing is laid.
+        let stage = Stage { nets: Some(["A".to_string()].into()), ..Stage::default() };
+        let opts = RouteOptions { stage: Some(&stage), ..RouteOptions::new(20, 2) };
+        let staged = route_design_with(&design, &model, &model.board, &opts).expect("routes");
+        let changes = staged.stage.unwrap();
+        assert!(changes.added_tracks.is_empty() && changes.added_vias.is_empty() && changes.removed_tracks.is_empty(), "{changes:?}");
+        assert_eq!(staged.routing.tracks, design.routing.as_ref().unwrap().tracks);
+    }
+
+    /// A staged run may rip up only the free copper: a dangling stub of A that is free goes (FreeRouting's tail clean-up after a pass),
+    /// the same stub fixed stays, and the run says which ids it removed.
+    #[test]
+    fn a_staged_run_removes_only_free_copper() {
+        let (mut design, model) = zoned_board_with_b();
+        let stub = Track { id: "trk_stub".into(), net: "A".into(), pins: Vec::new(), layer: "B.Cu".into(), width: mm(0.25), pts: vec![IrPoint { x: mm(5.0), y: mm(10.5) }, IrPoint { x: mm(7.0), y: mm(10.5) }], arc_mid_offset: None };
+        design.routing.as_mut().unwrap().tracks.push(stub);
+        for (free, gone) in [(false, false), (true, true)] {
+            let stage = Stage { nets: Some(["B".to_string()].into()), free_tracks: if free { ["trk_stub".to_string()].into() } else { Default::default() }, ..Stage::default() };
+            let opts = RouteOptions { stage: Some(&stage), ..RouteOptions::new(20, 2) };
+            let staged = route_design_with(&design, &model, &model.board, &opts).expect("routes");
+            let changes = staged.stage.unwrap();
+            assert_eq!(changes.removed_tracks.contains(&"trk_stub".to_string()), gone, "free {free}: {changes:?}");
+            assert_eq!(staged.routing.tracks.iter().any(|t| t.id == "trk_stub"), !gone);
+            assert!(changes.added_tracks.iter().all(|t| t.net == "B"), "{:?}", changes.added_tracks);
+        }
+    }
+
+    /// A staged run's wiring cuts a track where another track of its net ends on it, or one of its vias stands on it, so the junction is
+    /// a corner FreeRouting's contacts find; a track of another net, or a via off it, cuts nothing. The pieces keep the track's id.
+    #[test]
+    fn a_staged_runs_wiring_is_cut_at_its_junctions() {
+        let (mut design, model) = zoned_board_with_b();
+        let at = |x: f64, y: f64| IrPoint { x: mm(x), y: mm(y) };
+        let t = |id: &str, net: &str, pts: &[(f64, f64)]| Track { id: id.into(), net: net.into(), pins: Vec::new(), layer: "B.Cu".into(), width: mm(0.2), pts: pts.iter().map(|&(x, y)| at(x, y)).collect(), arc_mid_offset: None };
+        let routing = design.routing.as_mut().unwrap();
+        routing.tracks = vec![t("long", "A", &[(2.0, 3.0), (18.0, 3.0)]), t("tee", "A", &[(6.0, 3.05), (6.0, 1.0)]), t("other", "B", &[(10.0, 3.0), (10.0, 1.0)])];
+        routing.vias = vec![IrVia { id: "v".into(), net: "A".into(), at: at(14.0, 3.0), drill: mm(0.3), diameter: mm(0.6), from_layer: "F.Cu".into(), to_layer: "B.Cu".into() }];
+        let plan = Plan::of_with(&design, &model, &model.board, None, Some(&Stage::default())).unwrap();
+        let pieces: Vec<&Vec<IntPoint>> = plan.wiring.iter().filter(|w| w.id == "long").map(|w| match &w.kind {
+            PlanWireKind::Trace { corners, .. } => corners,
+            PlanWireKind::Via { .. } => unreachable!(),
+        }).collect();
+        let u = |x: f64, y: f64| IntPoint::new(units(mm(x)), units(mm(y)));
+        assert_eq!(pieces, vec![&vec![u(2.0, 3.0), u(6.0, 3.05)], &vec![u(6.0, 3.05), u(14.0, 3.0)], &vec![u(14.0, 3.0), u(18.0, 3.0)]]);
+        assert!(plan.wiring.iter().all(|w| w.fixed), "nothing is free unless the stage says so");
+        assert_eq!(plan.wiring.iter().filter(|w| matches!(w.kind, PlanWireKind::Via { .. })).count(), 1);
+        assert_eq!(plan.wiring_vias.len(), 1);
+    }
+}

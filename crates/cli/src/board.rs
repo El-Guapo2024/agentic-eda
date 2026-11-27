@@ -2828,17 +2828,15 @@ pub(crate) fn zone_windows(dir: &Path, design: &eda_model::ir::Design) -> eda::Z
     out
 }
 
-/// Route the board as it stands and keep the routing, logged as `by`
-/// did it.
-pub(crate) fn route_board(dir: &Path, by: &str) -> Result<String, Vec<CheckResult>> {
-    route_board_with(dir, by, None, None)
-}
-
-/// [`route_board`] with at most `max_passes` batch passes (the default when `None`) and `progress` to report to and take a stop from. A
-/// run stopped keeps the board as routed so far.
-pub(crate) fn route_board_with(dir: &Path, by: &str, max_passes: Option<i32>, progress: Option<std::sync::Arc<eda::RouteProgress>>) -> Result<String, Vec<CheckResult>> {
+/// Route the board as it stands and keep the routing, logged as `by` did it: at most `max_passes` batch passes (the default when `None`), `zones_are_obstacles` in place of the tuning's
+/// when given, and `progress` to report to and take a stop from. A run stopped keeps the board as routed so far. A staged run (a set of
+/// nets, the copper kept) is `route_stage::route_staged`.
+pub(crate) fn route_board_with(dir: &Path, by: &str, max_passes: Option<i32>, zones_are_obstacles: Option<bool>, progress: Option<std::sync::Arc<eda::RouteProgress>>) -> Result<String, Vec<CheckResult>> {
     let r = (|| {
-        let (_, design, model) = load(dir)?;
+        let (_, design, mut model) = load(dir)?;
+        if let Some(z) = zones_are_obstacles {
+            model.board.tuning.zones_are_obstacles = z;
+        }
         let t = std::time::Instant::now();
         let windows = zone_windows(dir, &design);
         let mut opts = eda::default_route_options(&model.board);
@@ -3452,7 +3450,24 @@ pub fn run(
             }
             other => Err(fail("board_usage", other, "usage: eda board text <add|edit|delete|move> ...")),
         },
-        "route" => route_board(&dir, &actor()).map(|s| eprintln!("{s}")),
+        // `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM`, `--max-passes N`, `--zones-cross`, `--drc` (`route_stage`)
+        "route" => {
+            let req = crate::route_stage::RouteRequest::from_args(rest).map_err(|e| fail("board_usage", "route", e))?;
+            if req.is_staged() {
+                let drc = |d: &Path| {
+                    let opts = eda_kicad_engine::DrcOptions { refill_zones: true, schematic_parity: false, all_track_errors: false };
+                    crate::kicad_engine::drc_with_options(d, opts).unwrap_or_else(|e| serde_json::json!({ "error": reasons(&e) }))
+                };
+                crate::route_stage::route_staged(&dir, &actor(), &req, None, &drc).map(|v| {
+                    eprintln!("{}", v["summary"].as_str().unwrap_or(""));
+                    if has(rest, "--json") {
+                        println!("{v}");
+                    }
+                })
+            } else {
+                route_board_with(&dir, &actor(), req.max_passes, req.zones_are_obstacles, None).map(|s| eprintln!("{s}"))
+            }
+        }
         // CLI undo/redo has no "tab" to scope by -- `None` is the original,
         // single-timeline behavior (the most recent edit of any kind),
         // unchanged from before `Domain`-scoped undo existed for the

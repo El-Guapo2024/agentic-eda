@@ -18,6 +18,7 @@
 //! ```
 
 mod board;
+mod route_stage;
 mod net_names;
 mod sch_component_classes;
 mod board_control_api;
