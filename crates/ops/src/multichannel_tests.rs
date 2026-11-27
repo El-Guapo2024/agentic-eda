@@ -806,7 +806,6 @@ fn the_whole_repeat_is_one_command_and_one_undo_step() {
     let back: Cmd = serde_json::from_value(wire).unwrap();
     assert_eq!(back, cmd);
     assert_eq!(cmd.domain(), Domain::Pcb);
-    assert!(!cmd.clears_routing());
 }
 
 // -------------------------------------------------------------------------------------------------------------- Apply Design Block Layout

@@ -2091,7 +2091,7 @@ export type Cmd =
   | { op: "swap"; a: string; b: string }
   | { op: "rip"; part: string }
   | { op: "flip"; part: string }
-  /** Footprint Properties' "Text Placement" field (the refdes label's side) -- does not move anything, so (unlike Flip/Rotate/MoveTo) it does not clear routing. */
+  /** Footprint Properties' "Text Placement" field (the refdes label's side) -- does not move anything. (No part verb clears the routing: KiCad never deletes copper when a footprint moves.) */
   | ({ op: "set_label_side"; part: string } & { side: LabelSide })
   /** Footprint Properties' "Zone connection" and "Clearance" on a placed footprint (`FOOTPRINT::SetLocalZoneConnection` / `SetLocalClearance`): a whole-panel commit, `null` inherits. */
   | { op: "set_footprint_zone_connection"; part: string; zone_connection: PadConnection | null; clearance: Nm | null }

@@ -159,7 +159,7 @@ mod tests {
         d.symbol_library = Some(Default::default());
         let mut b = Board::new(d, &m, mm(0.1), mm(0.3));
         let cmd = Cmd::ReplaceBoard { text: FOREIGN_BOARD.into(), name: "x.brd".into(), keep_kicad_layer_names: false, project: None, rules: None };
-        assert!(cmd.replaces_board() && cmd.spans_both_editors() && !cmd.clears_routing(), "an import is judged by nobody, takes the netlist the drawing set with it, and keeps the copper it brings");
+        assert!(cmd.replaces_board() && cmd.spans_both_editors(), "an import is judged by nobody and takes the netlist the drawing set with it");
         b.apply(&cmd).unwrap();
         let d = b.design();
         let placed: Vec<&str> = d.placement.as_ref().unwrap().footprints.iter().map(|f| f.id.as_str()).collect();

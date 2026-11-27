@@ -1507,54 +1507,6 @@ fn removing_from_a_group_that_stays_above_two_members_keeps_it_alive() {
     assert_eq!(members, vec!["C2".to_string(), "U1".to_string()], "C1 should be gone, the other two still grouped");
 }
 
-// ---------------------------------------------------- clears_routing
-
-#[test]
-fn only_part_edits_and_flip_clear_routing() {
-    let copper_and_drawing_cmds = [
-        Cmd::AddTrack { net: "GND".into(), layer: "F.Cu".into(), width: mm(0.2), pts: vec![] },
-        Cmd::DeleteTrack { id: "x".into() },
-        Cmd::SetTrackWidth { id: "x".into(), width: mm(0.2) },
-        Cmd::AddVia { net: "GND".into(), x: Nm::ZERO, y: Nm::ZERO, drill: mm(0.3), diameter: mm(0.6), from_layer: "F.Cu".into(), to_layer: "B.Cu".into() },
-        Cmd::DeleteVia { id: "x".into() },
-        Cmd::MoveVia { id: "x".into(), x: Nm::ZERO, y: Nm::ZERO },
-        Cmd::AddZone { net: "GND".into(), layer: "F.Cu".into(), outline: vec![] },
-        Cmd::DeleteZone { id: "x".into() },
-        Cmd::AddShape { shape: Shape::Segment { id: String::new(), layer: "F.SilkS".into(), stroke_width: mm(0.1), filled: false, start: Point { x: Nm::ZERO, y: Nm::ZERO }, end: Point { x: Nm::ZERO, y: Nm::ZERO } } },
-        Cmd::DeleteShape { id: "x".into() },
-        Cmd::MoveShape { id: "x".into(), dx: Nm::ZERO, dy: Nm::ZERO },
-        Cmd::AddText { text: Text { id: String::new(), content: String::new(), at: Point { x: Nm::ZERO, y: Nm::ZERO }, angle: 0, layer: "F.SilkS".into(), size_nm: mm(0.1), stroke_width: mm(0.01), justify: TextJustify::Center, mirror: false } },
-        Cmd::EditText { id: "x".into(), content: String::new(), angle: 0, layer: "F.SilkS".into(), size_nm: mm(0.1), stroke_width: mm(0.01), justify: TextJustify::Center, mirror: false, bold: None },
-        Cmd::DeleteText { id: "x".into() },
-        Cmd::MoveText { id: "x".into(), x: Nm::ZERO, y: Nm::ZERO },
-        Cmd::Duplicate { ids: vec!["x".into()] },
-        Cmd::PasteItems { tracks: vec![], vias: vec![], zones: vec![], shapes: vec![], texts: vec![] },
-        Cmd::EditTracksAndVias { ids: vec!["x".into()], track_width: None, via_size: None, layer: None, unconnected: None, protection: None },
-        Cmd::EditTextAndGraphics { shape_ids: vec!["x".into()], text_ids: vec![], dimension_ids: vec![], layer_defaults: false, layer: None, line_width: None, text_size: None, text_thickness: None, footprint: Default::default(), rows: Default::default() },
-    ];
-    for c in &copper_and_drawing_cmds {
-        assert!(!c.clears_routing(), "{c:?} must not clear routing -- only part edits do");
-    }
-
-    let part_edit_cmds = [
-        Cmd::Place { part: "U1".into(), anchor: "U2".into(), side: Dir::North },
-        Cmd::PlaceEdge { part: "U1".into(), edge: Dir::North, fraction: 0.5 },
-        Cmd::PlaceRegion { part: "U1".into(), region: Region::Centre },
-        Cmd::PlaceAt { part: "U1".into(), x: Nm::ZERO, y: Nm::ZERO },
-        Cmd::MoveTo { part: "U1".into(), x: Nm::ZERO, y: Nm::ZERO },
-        Cmd::Nudge { part: "U1".into(), dir: Dir::North, steps: 1 },
-        Cmd::Rotate { part: "U1".into(), quarter_turns: 1 },
-        Cmd::Swap { a: "U1".into(), b: "U2".into() },
-        Cmd::Rip { part: "U1".into() },
-        Cmd::Flip { part: "U1".into() },
-        Cmd::MoveExact { parts: vec!["U1".into()], dx: Nm::ZERO, dy: Nm::ZERO, rotate_millideg: 0, pivot: None },
-        Cmd::CreateArray { ids: vec!["U1".into()], geometry: ArrayGeometry::Grid { nx: 2, ny: 1, dx: mm(1.0), dy: Nm::ZERO, offset_x: Nm::ZERO, offset_y: Nm::ZERO, centred: false, stagger: 0, stagger_rows: true, horizontal_then_vertical: true, reverse_alternate: false }, arrange: true, reannotate: true, group_positions: Default::default() },
-    ];
-    for c in &part_edit_cmds {
-        assert!(c.clears_routing(), "{c:?} must clear routing -- it can move a part out from under a track");
-    }
-}
-
 // ---------------------------------------------------- duplicate / paste
 
 #[test]
@@ -2774,21 +2726,6 @@ fn set_dimension_settings_replaces_the_whole_struct() {
     assert_eq!(dr.dimension_settings.arrow_length, mm(2.0));
 }
 
-#[test]
-fn dimension_commands_never_clear_routing() {
-    let id = "x".to_string();
-    let cmds = [
-        Cmd::AddDimension { dimension: aligned_dim(Point { x: Nm::ZERO, y: Nm::ZERO }, Point { x: mm(1.0), y: Nm::ZERO }) },
-        Cmd::DeleteDimension { id: id.clone() },
-        Cmd::MoveDimension { id: id.clone(), dx: Nm::ZERO, dy: Nm::ZERO },
-        Cmd::EditDimension { id, dimension: aligned_dim(Point { x: Nm::ZERO, y: Nm::ZERO }, Point { x: mm(1.0), y: Nm::ZERO }) },
-        Cmd::SetDimensionSettings { settings: DimensionSettings::default() },
-    ];
-    for c in &cmds {
-        assert!(!c.clears_routing(), "{c:?} must not clear routing -- it never moves a part");
-    }
-}
-
 // ------------------------------------------------------- swap layers (task item 8)
 
 #[test]
@@ -3309,7 +3246,6 @@ fn batch_applies_every_sub_command_and_rolls_back_whole_on_a_refusal() {
     let e = b.apply(&Cmd::Batch { cmds: vec![Cmd::Rotate { part: "R1".into(), quarter_turns: 1 }, Cmd::Rotate { part: "R9".into(), quarter_turns: 1 }] });
     assert!(e.is_err());
     assert_eq!(b.pose_of("R1").unwrap().rot, r1.rot, "a refused batch changes nothing");
-    assert!(Cmd::Batch { cmds: vec![Cmd::Flip { part: "R1".into() }] }.clears_routing());
     let j: Cmd = serde_json::from_str(r#"{"op":"batch"}"#).unwrap();
     assert!(matches!(j, Cmd::Batch { ref cmds } if cmds.is_empty()));
 }

@@ -205,7 +205,7 @@ mod tests {
         let locked_before = before.drawings.as_ref().unwrap().locked_ids.clone();
         let mut b = Board::new(before, &m, mm(0.1), mm(0.3));
         let cmd = Cmd::Specctra { session: SESSION.into(), name: "r.ses".into() };
-        assert!(cmd.imports_session() && !cmd.clears_routing() && !cmd.spans_both_editors());
+        assert!(cmd.imports_session() && !cmd.spans_both_editors());
         b.apply(&cmd).unwrap();
         let d = b.design();
         let rt = d.routing.as_ref().unwrap();

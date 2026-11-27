@@ -341,11 +341,8 @@ pub enum Cmd {
     /// courtyard does not move (it is symmetric about the origin), so
     /// nothing else about the placement needs rechecking.
     ///
-    /// KiCad keeps a part's tracks attached when it moves (ratsnest
-    /// aside); this codebase does not model that yet, so a `Flip`, like
-    /// every other part edit, clears the board's routing (see
-    /// `Cmd::clears_routing` and the CLI's `step`). Deferred, not fixed
-    /// here -- see the report.
+    /// Like KiCad's Flip (`EDIT_TOOL::Flip`), it leaves the board's tracks, vias and zones where they are: what was routed to the
+    /// footprint's pads becomes unconnected.
     Flip { part: String },
     /// Footprint Properties' reference-designator "Text Placement" field
     /// (`pcb_properties_panel.cpp`'s silkscreen label side) -- which side
@@ -3129,70 +3126,6 @@ impl Cmd {
         }
     }
 
-    /// Whether this command can leave the board's routing stale. True for
-    /// anything that moves, flips or removes a part -- exactly the
-    /// commands the CLI's `step` already cleared routing for -- and false
-    /// for every copper/drawing command, which by construction only adds,
-    /// deletes or restyles the copper/graphics themselves and never moves
-    /// a part out from under them.
-    pub fn clears_routing(&self) -> bool {
-        if let Cmd::Batch { cmds } = self {
-            return cmds.iter().any(Cmd::clears_routing);
-        }
-        if let Cmd::InGroup { cmd, .. } | Cmd::OverrideLocks { cmd } = self {
-            return cmd.clears_routing();
-        }
-        matches!(
-            self,
-            Cmd::Place { .. }
-                | Cmd::PlaceEdge { .. }
-                | Cmd::PlaceRegion { .. }
-                | Cmd::PlaceAt { .. }
-                | Cmd::MoveTo { .. }
-                | Cmd::Nudge { .. }
-                | Cmd::Rotate { .. }
-                | Cmd::Swap { .. }
-                | Cmd::SwapChain { .. }
-                | Cmd::Rip { .. }
-                | Cmd::Flip { .. }
-                | Cmd::MoveExact { .. }
-                // `arrange: true` can reposition a placed part; `false`
-                // never touches one (see `Cmd::CreateArray`'s own doc) but
-                // this classification is per-variant, not per-call, so it
-                // errs the same safe direction `MoveExact` already does.
-                | Cmd::CreateArray { .. }
-        )
-    }
-
-    /// [`Cmd::clears_routing`], told what the board holds. The edit tools never clear the routing: `EDIT_TOOL::Move`, `Rotate`, `Flip`,
-    /// `DeleteItems` and the array tool act on the items they were given and leave the copper that was routed to a footprint's pads where it is
-    /// (it becomes unconnected, and the ratsnest says so). So the commands that move, turn, flip or take away *any* kind of item
-    /// ([`Cmd::MoveItems`], [`Cmd::RotateItems`], [`Cmd::FlipItems`], [`Cmd::Rip`], [`Cmd::CreateArray`]) answer `false` here, whatever the
-    /// footprints they name have routed to them; the older verbs of the CLI and the agents (`move_to`, `rotate`, `flip`, `place_at`, ...) keep their
-    /// answer, because a placement made by hand there is followed by a new routing (the placement pipeline places, then routes). `board` is the board
-    /// as it was before the command.
-    ///
-    /// The studio's own part verbs are KiCad's edit tools too, and answer `false` (round 6 E6-1: they used to delete every track, via and zone):
-    /// - [`Cmd::SwapChain`] is `EDIT_TOOL::Swap` (`edit_tool_move_fct.cpp`), which only `commit->Modify`s the selection and swaps poses;
-    /// - [`Cmd::MoveExact`] is `EDIT_TOOL::MoveExact`, a move of the selection;
-    /// - [`Cmd::PlaceAt`] of a part that is not on the board yet (the studio's unplaced list, `BOARD_EDITOR_CONTROL::PlaceFootprint`) adds one
-    ///   footprint and moves nothing that copper could have been routed to. A `place_at` of a part already placed is a re-placement and keeps the
-    ///   older verbs' answer.
-    ///
-    /// The studio's Pack and Move drop sends `move_items`.
-    pub fn clears_routing_in(&self, board: &Board<'_>) -> bool {
-        match self {
-            Cmd::Batch { cmds } => cmds.iter().any(|c| c.clears_routing_in(board)),
-            Cmd::InGroup { cmd, .. } | Cmd::OverrideLocks { cmd } => cmd.clears_routing_in(board),
-            Cmd::MoveItems { .. } | Cmd::RotateItems { .. } | Cmd::FlipItems { .. } | Cmd::MirrorTracks { .. } | Cmd::MirrorItems { .. } | Cmd::Rip { .. } | Cmd::CreateArray { .. } => false,
-            Cmd::SwapChain { .. } | Cmd::SwapItems { .. } | Cmd::MoveExact { .. } => false,
-            // the autoplacer moves footprints as the edit tools do: what was routed to them stays where it is
-            Cmd::Autoplace(_) => false,
-            Cmd::PlaceAt { part, .. } => board.pose_of(part).is_some(),
-            other => other.clears_routing(),
-        }
-    }
-
     /// A command the placement gates judge even with Strict off: the autoplacer's ("keep the placer's gates on", UI-LEFT P19). `eda board place` refuses a
     /// placement its gates fail (`stage_place`); the studio's step refuses an autoplace that adds a gate failure, naming the failures.
     pub fn always_judged(&self) -> bool {
@@ -4589,9 +4522,8 @@ impl<'a> Board<'a> {
     }
 
     /// The board's routing section, creating an empty one if this is the
-    /// first hand-added piece of copper. Unlike a part edit, adding copper
-    /// must never clear an existing routing section -- see
-    /// `Cmd::clears_routing`.
+    /// first hand-added piece of copper. No command clears an existing
+    /// routing section by itself (KiCad deletes copper only when told to).
     fn routing_mut(&mut self) -> &mut RoutingSection {
         self.design.routing.get_or_insert_with(|| RoutingSection { tracks: vec![], vias: vec![], zones: vec![], track_width_presets: vec![], via_presets: vec![], diff_pair_presets: vec![], teardrop_settings: Default::default() })
     }

@@ -63,7 +63,6 @@ fn the_verbs_leave_routing_and_the_other_editors_alone() {
         Cmd::SetRuleSeverities { severities: BTreeMap::new() },
     ] {
         assert_eq!(cmd.domain(), Domain::Pcb);
-        assert!(!cmd.clears_routing());
     }
 }
 
@@ -560,7 +559,6 @@ fn the_verbs_read_from_the_json_the_studio_sends() {
     let cmd: Cmd = serde_json::from_value(serde_json::json!({ "op": "set_text_variables", "variables": { "REVISION": "B", "Designer name": "Ada" } })).unwrap();
     assert!(matches!(&cmd, Cmd::SetTextVariables { variables } if variables.len() == 2 && variables["REVISION"] == "B"));
     assert_eq!(cmd.domain(), Domain::Pcb);
-    assert!(!cmd.clears_routing());
 }
 
 /// UI-LEFT-3 B3-4: `PANEL_SETUP_NETCLASSES::Validate` takes every size as typed -- a negative track width or clearance and a via hole as large as its via --

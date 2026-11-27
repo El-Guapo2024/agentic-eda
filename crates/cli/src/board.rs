@@ -2205,10 +2205,6 @@ fn step_quiet(dir: &Path, cmd: &Cmd, strictness: Strictness, baseline: Option<ed
         Some((b, m)) => (all_failures(b, m), b, m),
         None => (before, &was, &model),
     };
-    // What the command clears is judged against the board it found: a move of copper alone leaves the routing be, and so does
-    // one that takes a footprint nothing was routed to; one that takes a footprint with copper on its pads does not
-    // (`Cmd::clears_routing_in`).
-    let clears_routing = cmd.clears_routing_in(&was);
 
     // A refused command is not a crash: it is an answer. The caller
     // asked whether this move is possible and the gates said no, with a
@@ -2297,11 +2293,10 @@ fn step_quiet(dir: &Path, cmd: &Cmd, strictness: Strictness, baseline: Option<ed
     // of yet), so this drop makes that borrow's end explicit rather than
     // relying on NLL to notice `board` is never read again.
     drop(board);
-    // Adding copper or graphics by hand must not clear the routing the way
-    // a part edit does -- a part edit can move a footprint out from under
-    // a track, a copper/drawing edit cannot invalidate anything by
-    // construction. See `Cmd::clears_routing`.
-    let stale = if clears_routing { design.routing.take().is_some() } else { false };
+    // No command takes the routing with it (bug C: placing, moving, turning, flipping or swapping one part used to delete every track, via and zone).
+    // KiCad never deletes copper when a footprint is added, moved, rotated, flipped or swapped (`EDIT_TOOL::Move` / `Rotate` / `Flip` / `Swap`,
+    // `BOARD_EDITOR_CONTROL::PlaceFootprint`, `BOARD_NETLIST_UPDATER::addNewFootprint`): a connection the move breaks becomes unrouted, and the ratsnest and
+    // DRC report it.
     // Schematic connectivity only needs retracing after a schematic edit
     // -- see `reconcile_schematic`'s own doc on why this is the entire
     // "one netlist" mechanism and why it never touches a PCB-only board.
@@ -2315,7 +2310,7 @@ fn step_quiet(dir: &Path, cmd: &Cmd, strictness: Strictness, baseline: Option<ed
     }
     save(dir, &design)?;
     let summary = format!(
-        "{}: {placed}/{} placed ({:.0}%), {failures} failure(s){}{}",
+        "{}: {placed}/{} placed ({:.0}%), {failures} failure(s){}",
         cmd_name(cmd),
         n_parts,
         done * 100.0,
@@ -2324,7 +2319,6 @@ fn step_quiet(dir: &Path, cmd: &Cmd, strictness: Strictness, baseline: Option<ed
             d if d < 0 => format!(", {} closed", -d),
             d => format!(", {d} opened"),
         },
-        if stale { "; routing cleared" } else { "" }
     );
     Ok((summary, tag))
 }
@@ -4915,23 +4909,43 @@ pub(crate) mod tests {
         assert_eq!(load(&dir).unwrap().2.board.net_class_pcb_colors, None, "one undo takes the colour back");
     }
 
+    /// Bug C: placing, moving, turning, flipping or swapping one part used to delete the board's whole routing -- every track, via and zone
+    /// (`design.routing.take()` after `Cmd::clears_routing`): on dog_power_supply, placing 14 net ties with `place_region`, `rotate` and `move_to` took 37
+    /// zones and 88 stitching vias with it. KiCad never deletes copper for these (`EDIT_TOOL::Move` / `Rotate` / `Flip` / `Swap`,
+    /// `BOARD_EDITOR_CONTROL::PlaceFootprint`, `BOARD_NETLIST_UPDATER::addNewFootprint`): what the move disconnects is left for the ratsnest and DRC.
     #[test]
-    fn adding_copper_does_not_clear_existing_routing_but_moving_a_part_does() {
+    fn placing_moving_turning_flipping_and_swapping_a_part_keep_every_track_via_and_zone() {
         let dir = scratch("copper_persists");
         setup(&dir);
-        // Below both footprints (courtyards end at y=6000): touches no pad.
-        step(&dir, Cmd::AddTrack { net: "GND".into(), layer: "F.Cu".into(), width: mm(0.2), pts: vec![Point { x: mm(5.0), y: mm(8.0) }, Point { x: mm(8.0), y: mm(8.0) }] }, false, "test").unwrap();
-        step(&dir, Cmd::AddVia { net: "GND".into(), x: mm(8.0), y: mm(8.0), drill: mm(0.3), diameter: mm(0.6), from_layer: "F.Cu".into(), to_layer: "B.Cu".into() }, false, "test").unwrap();
+        // A track on U1's pad 1 (at (4, 5)), a via, and a zone: the routing a part edit must leave alone.
+        step(&dir, Cmd::AddTrack { net: "GND".into(), layer: "F.Cu".into(), width: mm(0.2), pts: vec![Point { x: mm(4.0), y: mm(5.0) }, Point { x: mm(4.0), y: mm(9.0) }] }, false, "test").unwrap();
+        step(&dir, Cmd::AddVia { net: "GND".into(), x: mm(4.0), y: mm(9.0), drill: mm(0.3), diameter: mm(0.6), from_layer: "F.Cu".into(), to_layer: "B.Cu".into() }, false, "test").unwrap();
+        step(&dir, Cmd::AddZone { net: "GND".into(), layer: "B.Cu".into(), outline: vec![Point { x: Nm::ZERO, y: Nm::ZERO }, Point { x: mm(20.0), y: Nm::ZERO }, Point { x: mm(20.0), y: mm(20.0) }, Point { x: Nm::ZERO, y: mm(20.0) }] }, false, "test").unwrap();
+        let copper = |dir: &Path| {
+            let (_, design, _) = load(dir).unwrap();
+            let rt = design.routing.expect("the routing is still there");
+            (rt.tracks.iter().map(|t| (t.id.clone(), t.pts.clone())).collect::<Vec<_>>(), rt.vias.iter().map(|v| (v.id.clone(), v.at)).collect::<Vec<_>>(), rt.zones.iter().map(|z| (z.id.clone(), z.outline.clone())).collect::<Vec<_>>())
+        };
+        let before = copper(&dir);
+        assert_eq!((before.0.len(), before.1.len(), before.2.len()), (1, 1, 1));
 
-        let (_, design, _) = load(&dir).unwrap();
-        let rt = design.routing.as_ref().expect("adding a via must not have cleared the track added just before it");
-        assert_eq!(rt.tracks.len(), 1);
-        assert_eq!(rt.vias.len(), 1);
-
-        // A part edit, in contrast, clears routing exactly as it always has.
-        step(&dir, Cmd::MoveTo { part: "U2".into(), x: mm(16.0), y: mm(5.0) }, false, "test").unwrap();
-        let (_, design, _) = load(&dir).unwrap();
-        assert!(design.routing.is_none(), "moving a part must still clear routing -- it can move a footprint out from under a track");
+        let verbs = [
+            Cmd::MoveTo { part: "U1".into(), x: mm(10.0), y: mm(5.0) },
+            Cmd::Nudge { part: "U1".into(), dir: eda_ops::Dir::East, steps: 1 },
+            Cmd::Rotate { part: "U1".into(), quarter_turns: 1 },
+            Cmd::Flip { part: "U1".into() },
+            Cmd::Swap { a: "U1".into(), b: "U2".into() },
+            Cmd::Rip { part: "U2".into() },
+            // a part put on the board from the unplaced list, at a point and in a region
+            Cmd::PlaceAt { part: "U2".into(), x: mm(14.0), y: mm(14.0) },
+            Cmd::Rip { part: "U2".into() },
+            Cmd::PlaceRegion { part: "U2".into(), region: eda_ops::Region::Centre },
+        ];
+        for cmd in verbs {
+            let msg = step(&dir, cmd.clone(), false, "test").unwrap_or_else(|e| panic!("{cmd:?}: {e:?}"));
+            assert!(!msg.contains("routing cleared"), "{cmd:?}: {msg}");
+            assert_eq!(copper(&dir), before, "{cmd:?} left every track, via and zone where it was");
+        }
     }
 
     /// Round 6 C6-9: the activity log's line for a Draw Via via is a command `eda board` reads back.

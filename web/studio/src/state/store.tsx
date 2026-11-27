@@ -2629,8 +2629,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           // Pack and Move: this ref's own SpreadFootprints shift rides along with the shared drag delta.
           const own = perRefOffsetNm?.[ref];
           const to = p?.placed && p.at ? { x: Math.round(p.at[0] + dxNm + (own?.[0] ?? 0)), y: Math.round(p.at[1] + dyNm + (own?.[1] ?? 0)) } : null;
-          // `move_items`, the edit tools' move (`doMoveSelection`): it moves the footprint and nothing else. `move_to` is the CLI's and the agents'
-          // re-placement verb, which clears the whole routing (round 6 E6-1: a Pack and Move drop deleted every track, via and zone).
+          // `move_items`, the edit tools' move (`doMoveSelection`): it moves the footprint and nothing else. (`move_to`, the CLI's and the agents'
+          // re-placement verb, snaps to the placement step; neither clears the routing any more, round 6 E6-1 and bug C.)
           if (to && p?.at) cmds.push({ op: "move_items", ids: [ref], dx: to.x - p.at[0], dy: to.y - p.at[1] });
           // Rotating/flipping about the part's own (already-moved) anchor is the same final pose as KiCad's live in-place spin during a single-item
           // drag -- see MovePreview's own doc comment. R presses count counter-clockwise by the preferences' rotation step, and the item verbs turn

@@ -131,7 +131,6 @@ fn the_command_has_one_wire_form_and_describes_itself() {
     let Cmd::PcbItem(pcb_items::PcbItemCmd::AddTextBox { text_box }) = &cmd else { panic!("{cmd:?}") };
     assert_eq!((text_box.text.as_str(), text_box.end, text_box.border, text_box.line_style), ("hi", p(mm(5.0), mm(3.0)), true, eda_model::pcb_items::LineStyle::Dash));
     assert_eq!(cmd.domain(), Domain::Pcb);
-    assert!(!cmd.clears_routing(), "a drawing never clears the routing");
     let back: Cmd = serde_json::from_value(serde_json::to_value(&cmd).unwrap()).unwrap();
     assert_eq!(back, cmd);
     let delete: Cmd = serde_json::from_value(serde_json::json!({"op": "pcb_item", "verb": "delete_text_box", "id": "tbx_x"})).unwrap();

@@ -441,22 +441,6 @@ fn arranging_on_a_circle_turns_a_footprint_when_asked() {
 
 // ------------------------------------------------------------------------------------------------------ the routing
 
-#[test]
-fn an_array_never_clears_the_routing_not_even_of_a_routed_footprint() {
-    let m = model(&["F.Cu", "B.Cu"]);
-    let b = board(&m);
-    assert!(!array(&["trk_a"], grid(2, 1, mm(5.0), Nm::ZERO)).clears_routing_in(&b));
-    assert!(!array(&["U2"], grid(2, 1, mm(5.0), Nm::ZERO)).clears_routing_in(&b));
-    // a track that ends on U1's pad 1 is routed to it: `ARRAY_TOOL::CreateArray` copies or arranges the items, the copper stays
-    let mut d = design();
-    let pad = eda_model::footprint::placed_pads(&m, m.part("U1").unwrap(), &d.placement.as_ref().unwrap().footprints[0].clone()).unwrap();
-    let on_pad = pad[0].center;
-    d.routing.as_mut().unwrap().tracks.push(Track { id: "trk_pad".into(), net: "GND".into(), pins: vec![], layer: "F.Cu".into(), width: mm(0.2), pts: vec![on_pad, p(on_pad.x, on_pad.y + mm(5.0))], arc_mid_offset: None });
-    let routed = Board::new(d, &m, mm(0.1), mm(0.3));
-    assert!(!array(&["U1"], grid(2, 1, mm(5.0), Nm::ZERO)).clears_routing_in(&routed));
-    assert!(!array(&["U1.1"], grid(2, 1, mm(5.0), Nm::ZERO)).clears_routing_in(&routed), "a pad stands for its footprint");
-}
-
 /// r2-pcb-edit C1's leftover: a rounded rectangle copied by a circular array that turns its copies by 45 degrees becomes the polygon of its rounded rectangle, as
 /// `Rotate` makes it (`EDA_SHAPE::rotate`), and the copy has no corner radius left; the original keeps its radius.
 #[test]

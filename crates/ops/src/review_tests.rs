@@ -128,7 +128,6 @@ fn an_exclusion_that_names_nothing_is_refused_and_stores_nothing() {
 fn the_review_verbs_belong_to_the_editor_they_work_in() {
     let add = Cmd::AddDrcExclusions { exclusions: vec![exclusion("clearance", &["a"])] };
     assert_eq!(add.domain(), Domain::Pcb);
-    assert!(!add.clears_routing());
     let sev = Cmd::SetErcSeverities { severities: BTreeMap::new() };
     assert_eq!(sev.domain(), Domain::Schematic, "Ctrl+Z on the Schematic tab undoes a severity change, not a board edit");
     assert!(!sev.edits_connectivity(), "a severity table does not re-read the drawing's nets");

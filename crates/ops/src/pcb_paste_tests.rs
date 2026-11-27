@@ -306,7 +306,6 @@ fn paste_clipboard_round_trips_through_json_and_everything_has_a_subject() {
     assert_eq!(back, c);
     assert_eq!(c.subjects(), vec!["paste"]);
     // A paste does not move footprints out from under copper: the routing stays.
-    assert!(!c.clears_routing());
     assert_eq!(id("x"), "x");
 }
 
