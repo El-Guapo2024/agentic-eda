@@ -916,7 +916,7 @@ pub fn to_dsn(design: &Design, model: &ConstraintModel, rules: &BoardRules) -> R
 /// [`to_dsn`] with the windows of the zones' fills, as [`route_design_with`]
 /// routes with them: the DSN of the very board the port routes.
 pub fn to_dsn_with(design: &Design, model: &ConstraintModel, rules: &BoardRules, windows: Option<&ZoneWindows>) -> Result<String, String> {
-    let plan = Plan::of_with(design, model, rules, windows)?;
+    let plan = Plan::of_with(design, model, rules, windows, None)?;
     let layer = |l: usize| quoted(&plan.layers[l]);
     let mut out = String::new();
     let _ = writeln!(out, "(pcb design.dsn");
@@ -2513,6 +2513,7 @@ mod tests {
             courtyard_outlines: vec![],
             models3d: vec![],
             art: Default::default(),
+            library: None,
         };
         let part = |r: &str, fp: &str| Part {
             reference: r.into(),
