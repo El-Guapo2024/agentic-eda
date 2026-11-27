@@ -419,6 +419,7 @@ pub fn optimize_board(rb: &mut RoutingBoard, max_passes: i32) -> OptSummary {
             }
         }
         route_improved = opt.end_pass(&pass) as f64;
+        crate::autoroute::batch::progress(|| format!("optimizer pass {pass_no}: {} attempt(s), {} improved, gain {route_improved:.4}", summary.attempts, summary.improved));
     }
     summary.passes = pass_no;
     summary

@@ -354,6 +354,17 @@ pub struct PassSummary {
     pub insert_errors: usize,
 }
 
+/// A progress line on stderr when `EDA_ROUTE_PROGRESS` is set (read once,
+/// the clock started then): the FreeRouting window's pass / unrouted
+/// readout, for following a long batch run from a terminal.
+pub fn progress(msg: impl FnOnce() -> String) {
+    use std::sync::OnceLock;
+    static ON: OnceLock<Option<std::time::Instant>> = OnceLock::new();
+    if let Some(t0) = ON.get_or_init(|| std::env::var_os("EDA_ROUTE_PROGRESS").map(|_| std::time::Instant::now())) {
+        eprintln!("route [{:>7.1}s] {}", t0.elapsed().as_secs_f64(), msg());
+    }
+}
+
 /// Route the board pass after pass, from `start_pass_no`, until a pass
 /// finds nothing left to route, the board comes back to a state a pass
 /// started from before, or `max_passes` have run: each routes its items
@@ -376,14 +387,22 @@ pub fn autoroute_passes_with(rb: &mut RoutingBoard, start_pass_no: i32, max_pass
             break;
         }
         let mut summary = PassSummary { pass_no, items: items.len(), routed: 0, not_routed: 0, insert_errors: 0 };
-        for &item in &items {
+        progress(|| format!("pass {pass_no}: {} item(s) to route (margin {search_margin})", items.len()));
+        let mut failed: std::collections::BTreeMap<i32, usize> = Default::default();
+        for (k, &item) in items.iter().enumerate() {
+            if k % 20 == 0 && k > 0 {
+                progress(|| format!("pass {pass_no}: item {k}/{} routed {} not {}", items.len(), summary.routed, summary.not_routed));
+            }
             // The nets as the item has them now; the item may have left the
             // board, and is routed still, as the Java routes the object.
             let nets = rb.item(item).nets.clone();
             for net in nets {
                 match autoroute_item_with(rb, item, net, pass_no, search_margin).result {
                     RouteResult::Routed | RouteResult::AlreadyConnected => summary.routed += 1,
-                    RouteResult::NotRouted => summary.not_routed += 1,
+                    RouteResult::NotRouted => {
+                        summary.not_routed += 1;
+                        *failed.entry(net).or_default() += 1;
+                    }
                     RouteResult::InsertError => {
                         summary.not_routed += 1;
                         summary.insert_errors += 1;
@@ -392,6 +411,8 @@ pub fn autoroute_passes_with(rb: &mut RoutingBoard, start_pass_no: i32, max_pass
             }
         }
         remove_pass_tails(rb);
+        progress(|| format!("pass {pass_no} done: routed {} not routed {}", summary.routed, summary.not_routed));
+        progress(|| format!("pass {pass_no} failed nets: {failed:?}"));
         summaries.push(summary);
     }
     summaries

@@ -1203,6 +1203,10 @@ pub struct RoutedDesign {
 pub fn route_design(design: &Design, model: &ConstraintModel, rules: &BoardRules, max_passes: i32, optimizer_passes: i32) -> Result<RoutedDesign, String> {
     let plan = Plan::of(design, model, rules)?;
     let board = board_from_design(design, model, rules)?;
+    crate::autoroute::batch::progress(|| {
+        let names: Vec<String> = plan.nets.iter().enumerate().map(|(i, n)| format!("{}={}", i + 1, n.name)).collect();
+        format!("nets: {}; outer pour nets {:?}", names.join(" "), outer_pour_nets(&plan))
+    });
     let (mut rb, mut passes) = route_board(&plan, &board, max_passes);
     let left = pass_items(&rb).len();
     if left > 0 {
@@ -1227,6 +1231,7 @@ pub fn route_design(design: &Design, model: &ConstraintModel, rules: &BoardRules
             }
         }
     }
+    crate::autoroute::batch::progress(|| format!("optimizer: up to {optimizer_passes} pass(es)"));
     let optimized = optimize_board(&mut rb, optimizer_passes);
     let mut unrouted: Vec<String> = Vec::new();
     for i in pass_items(&rb) {
@@ -1304,6 +1309,7 @@ fn route_pour_nets(rb: &mut RoutingBoard, plan: &Plan, nets: &[i32], max_passes:
                 break;
             }
             let mut summary = PassSummary { pass_no, items: items.len(), routed: 0, not_routed: 0, insert_errors: 0 };
+            crate::autoroute::batch::progress(|| format!("pour net {net} pass {pass_no}: {} item(s)", items.len()));
             for item in items {
                 match autoroute_item(rb, item, net, pass_no).result {
                     RouteResult::Routed | RouteResult::AlreadyConnected => summary.routed += 1,
