@@ -1306,6 +1306,12 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
                             if let Some(v) = eda_ops::notice::take_drc_violation() {
                                 reply["drc_violation"] = json!(v);
                             }
+                            // the ids of the items the command made (`eda_ops::notice::note_created`: a label, a text, a no-connect flag, a bus entry), as `created`,
+                            // so the client can edit or delete what it just added
+                            let created = eda_ops::notice::take_created();
+                            if !created.is_empty() {
+                                reply["created"] = json!(created);
+                            }
                             if let Some(report) = imports_netlist.then(eda_ops::netlist_update::take_report).flatten() {
                                 reply["report"] = crate::netlist_api::report_json(&report);
                             }

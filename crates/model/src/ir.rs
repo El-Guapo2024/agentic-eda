@@ -4325,6 +4325,12 @@ impl LibraryFootprint {
         out.graphics = graphics;
         out.texts = texts;
         out.kicad = keep;
+        // what the library footprint said of itself, which the engine's footprint carries ([`crate::footprint::Footprint::library`])
+        if let Some(lib) = fp.library.as_deref() {
+            out.attributes = lib.attributes.unwrap_or_default();
+            out.settings = lib.settings.clone();
+            out.zone_connection = lib.zone_connection;
+        }
         out
     }
 
@@ -4345,6 +4351,17 @@ impl LibraryFootprint {
             courtyard_outlines: vec![],
             models3d: self.models3d.clone(),
             art: crate::fp_art::FpArt::from_library_kept(&self.graphics, &self.texts, &self.kicad),
+            // What the footprint says of itself, which the board's copy of it has (KiCad's board footprint is the library's clone: `BOARD_NETLIST_UPDATER::addNewFootprint`,
+            // `PCB_CONTROL::PlaceFootprint`). A footprint drawn here with no courtyard keeps the box the placer derives unless it allows a missing one (a library file's
+            // footprint never gets one: `eda_kicad::parse_footprint_file`).
+            library: Some(Box::new(crate::footprint::LibraryFootprintFacts {
+                attributes: (self.attributes != FootprintAttributes::default()).then_some(self.attributes),
+                settings: self.settings.clone(),
+                zone_connection: self.zone_connection,
+                no_courtyard: self.attributes.allow_missing_courtyard && self.courtyard.is_none() && !self.graphics.iter().any(|g| matches!(g.layer(), "F.CrtYd" | "B.CrtYd")),
+                // the pads' layer sets stay what the writer gives each pad's kind, as before
+                pads: Vec::new(),
+            })),
         }
     }
 

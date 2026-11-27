@@ -125,7 +125,7 @@ pub(crate) mod tests {
     /// the board's rules as given.
     pub(crate) fn setup(dir: &Path, pitch: Nm, rules: eda_model::BoardRules) {
         let pad = |n: &str, y: Nm| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (Nm::ZERO, y), size: (mm(0.4), mm(0.4)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-        let fp = Footprint { name: "PAIR2".into(), pads: vec![pad("1", -pitch / 2), pad("2", pitch - pitch / 2)], courtyard: Some((mm(2.0), pitch + mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let fp = Footprint { name: "PAIR2".into(), pads: vec![pad("1", -pitch / 2), pad("2", pitch - pitch / 2)], courtyard: Some((mm(2.0), pitch + mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         let part = Part {
             reference: "U1".into(),
             mpn: None,

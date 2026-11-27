@@ -1507,54 +1507,6 @@ fn removing_from_a_group_that_stays_above_two_members_keeps_it_alive() {
     assert_eq!(members, vec!["C2".to_string(), "U1".to_string()], "C1 should be gone, the other two still grouped");
 }
 
-// ---------------------------------------------------- clears_routing
-
-#[test]
-fn only_part_edits_and_flip_clear_routing() {
-    let copper_and_drawing_cmds = [
-        Cmd::AddTrack { net: "GND".into(), layer: "F.Cu".into(), width: mm(0.2), pts: vec![] },
-        Cmd::DeleteTrack { id: "x".into() },
-        Cmd::SetTrackWidth { id: "x".into(), width: mm(0.2) },
-        Cmd::AddVia { net: "GND".into(), x: Nm::ZERO, y: Nm::ZERO, drill: mm(0.3), diameter: mm(0.6), from_layer: "F.Cu".into(), to_layer: "B.Cu".into() },
-        Cmd::DeleteVia { id: "x".into() },
-        Cmd::MoveVia { id: "x".into(), x: Nm::ZERO, y: Nm::ZERO },
-        Cmd::AddZone { net: "GND".into(), layer: "F.Cu".into(), outline: vec![] },
-        Cmd::DeleteZone { id: "x".into() },
-        Cmd::AddShape { shape: Shape::Segment { id: String::new(), layer: "F.SilkS".into(), stroke_width: mm(0.1), filled: false, start: Point { x: Nm::ZERO, y: Nm::ZERO }, end: Point { x: Nm::ZERO, y: Nm::ZERO } } },
-        Cmd::DeleteShape { id: "x".into() },
-        Cmd::MoveShape { id: "x".into(), dx: Nm::ZERO, dy: Nm::ZERO },
-        Cmd::AddText { text: Text { id: String::new(), content: String::new(), at: Point { x: Nm::ZERO, y: Nm::ZERO }, angle: 0, layer: "F.SilkS".into(), size_nm: mm(0.1), stroke_width: mm(0.01), justify: TextJustify::Center, mirror: false } },
-        Cmd::EditText { id: "x".into(), content: String::new(), angle: 0, layer: "F.SilkS".into(), size_nm: mm(0.1), stroke_width: mm(0.01), justify: TextJustify::Center, mirror: false, bold: None },
-        Cmd::DeleteText { id: "x".into() },
-        Cmd::MoveText { id: "x".into(), x: Nm::ZERO, y: Nm::ZERO },
-        Cmd::Duplicate { ids: vec!["x".into()] },
-        Cmd::PasteItems { tracks: vec![], vias: vec![], zones: vec![], shapes: vec![], texts: vec![] },
-        Cmd::EditTracksAndVias { ids: vec!["x".into()], track_width: None, via_size: None, layer: None, unconnected: None, protection: None },
-        Cmd::EditTextAndGraphics { shape_ids: vec!["x".into()], text_ids: vec![], dimension_ids: vec![], layer_defaults: false, layer: None, line_width: None, text_size: None, text_thickness: None, footprint: Default::default(), rows: Default::default() },
-    ];
-    for c in &copper_and_drawing_cmds {
-        assert!(!c.clears_routing(), "{c:?} must not clear routing -- only part edits do");
-    }
-
-    let part_edit_cmds = [
-        Cmd::Place { part: "U1".into(), anchor: "U2".into(), side: Dir::North },
-        Cmd::PlaceEdge { part: "U1".into(), edge: Dir::North, fraction: 0.5 },
-        Cmd::PlaceRegion { part: "U1".into(), region: Region::Centre },
-        Cmd::PlaceAt { part: "U1".into(), x: Nm::ZERO, y: Nm::ZERO },
-        Cmd::MoveTo { part: "U1".into(), x: Nm::ZERO, y: Nm::ZERO },
-        Cmd::Nudge { part: "U1".into(), dir: Dir::North, steps: 1 },
-        Cmd::Rotate { part: "U1".into(), quarter_turns: 1 },
-        Cmd::Swap { a: "U1".into(), b: "U2".into() },
-        Cmd::Rip { part: "U1".into() },
-        Cmd::Flip { part: "U1".into() },
-        Cmd::MoveExact { parts: vec!["U1".into()], dx: Nm::ZERO, dy: Nm::ZERO, rotate_millideg: 0, pivot: None },
-        Cmd::CreateArray { ids: vec!["U1".into()], geometry: ArrayGeometry::Grid { nx: 2, ny: 1, dx: mm(1.0), dy: Nm::ZERO, offset_x: Nm::ZERO, offset_y: Nm::ZERO, centred: false, stagger: 0, stagger_rows: true, horizontal_then_vertical: true, reverse_alternate: false }, arrange: true, reannotate: true, group_positions: Default::default() },
-    ];
-    for c in &part_edit_cmds {
-        assert!(c.clears_routing(), "{c:?} must clear routing -- it can move a part out from under a track");
-    }
-}
-
 // ---------------------------------------------------- duplicate / paste
 
 #[test]
@@ -2774,21 +2726,6 @@ fn set_dimension_settings_replaces_the_whole_struct() {
     assert_eq!(dr.dimension_settings.arrow_length, mm(2.0));
 }
 
-#[test]
-fn dimension_commands_never_clear_routing() {
-    let id = "x".to_string();
-    let cmds = [
-        Cmd::AddDimension { dimension: aligned_dim(Point { x: Nm::ZERO, y: Nm::ZERO }, Point { x: mm(1.0), y: Nm::ZERO }) },
-        Cmd::DeleteDimension { id: id.clone() },
-        Cmd::MoveDimension { id: id.clone(), dx: Nm::ZERO, dy: Nm::ZERO },
-        Cmd::EditDimension { id, dimension: aligned_dim(Point { x: Nm::ZERO, y: Nm::ZERO }, Point { x: mm(1.0), y: Nm::ZERO }) },
-        Cmd::SetDimensionSettings { settings: DimensionSettings::default() },
-    ];
-    for c in &cmds {
-        assert!(!c.clears_routing(), "{c:?} must not clear routing -- it never moves a part");
-    }
-}
-
 // ------------------------------------------------------- swap layers (task item 8)
 
 #[test]
@@ -3309,7 +3246,6 @@ fn batch_applies_every_sub_command_and_rolls_back_whole_on_a_refusal() {
     let e = b.apply(&Cmd::Batch { cmds: vec![Cmd::Rotate { part: "R1".into(), quarter_turns: 1 }, Cmd::Rotate { part: "R9".into(), quarter_turns: 1 }] });
     assert!(e.is_err());
     assert_eq!(b.pose_of("R1").unwrap().rot, r1.rot, "a refused batch changes nothing");
-    assert!(Cmd::Batch { cmds: vec![Cmd::Flip { part: "R1".into() }] }.clears_routing());
     let j: Cmd = serde_json::from_str(r#"{"op":"batch"}"#).unwrap();
     assert!(matches!(j, Cmd::Batch { ref cmds } if cmds.is_empty()));
 }
@@ -3672,7 +3608,7 @@ fn the_edge_band_reads_a_pads_offset() {
     use eda_model::footprint::{Footprint, Pad, PadKind, PadShape, PadShapeExt};
     let mut pad = Pad { number: "1".into(), at: (Nm::ZERO, Nm::ZERO), size: (mm(1.0), mm(1.0)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None, opposite_side: false, ext: PadShapeExt::default() };
     pad.ext.offset = Some((mm(1.0), Nm::ZERO));
-    let fp = Footprint { name: "O".into(), pads: vec![pad], courtyard: Some((mm(0.2), mm(0.2))), courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+    let fp = Footprint { name: "O".into(), pads: vec![pad], courtyard: Some((mm(0.2), mm(0.2))), courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
     let mut j1 = part("J1", "O");
     j1.footprint = Some("O".into());
     j1.pins.truncate(1);
@@ -3718,4 +3654,46 @@ fn custom_properties_are_added_edited_renamed_and_removed_and_go_with_their_item
     b.apply(&Cmd::DeleteShape { id: sid.clone() }).unwrap();
     assert!(!props(&b).contains_key(&sid), "the graphic took its properties with it");
     assert!(props(&b).contains_key("U1"), "the footprint's stay");
+}
+
+/// A label, a no-connect flag, a text, a bus entry and a wire have their id as soon as the command that adds them has run (KiCad gives every item its `KIID` as it is
+/// made), so the next command can name them: before, `AddLabel` left its label with an empty id until some later command on the sheet ran `assign_missing_ids`, and
+/// the label just added could not be deleted. The studio's `/api/cmd` reply lists the ids (`notice::take_created`).
+#[test]
+fn a_schematic_item_has_its_id_as_soon_as_it_is_added() {
+    let m = model(vec![], &[], vec![]);
+    let mut b = board(&m);
+    let p = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
+    crate::notice::clear();
+    b.apply(&Cmd::AddLabel { net: "A".into(), at: p(10.0, 10.0), kind: LabelKind::Local }).unwrap();
+    let label = b.design().schematic.as_ref().unwrap().labels[0].id.clone();
+    assert!(!label.is_empty(), "the label has an id at once");
+    assert_eq!(crate::notice::take_created(), vec![label.clone()], "and the command says which");
+    b.apply(&Cmd::AddNoConnect { at: p(20.0, 10.0) }).unwrap();
+    b.apply(&Cmd::AddSchText { content: "note".into(), at: p(30.0, 10.0), angle_millideg: 0, size_nm: mm(1.27) }).unwrap();
+    b.apply(&Cmd::AddBusEntry { at: p(40.0, 10.0), size: p(2.54, 2.54) }).unwrap();
+    b.apply(&Cmd::AddWire { pts: vec![p(50.0, 10.0), p(60.0, 10.0)], bus: false }).unwrap();
+    let sch = b.design().schematic.as_ref().unwrap();
+    assert!(!sch.no_connects[0].id.is_empty() && !sch.texts[0].id.is_empty() && !sch.bus_entries[0].id.is_empty() && sch.wires.iter().all(|w| !w.id.is_empty()), "{sch:?}");
+    // the label just added is the next command's to delete
+    b.apply(&Cmd::DeleteLabel { id: label }).unwrap();
+    assert!(b.design().schematic.as_ref().unwrap().labels.is_empty());
+}
+
+/// A symbol placed from the library takes the library symbol's Exclude from BOM / board / simulation / position files flags (`SCH_SYMBOL::SCH_SYMBOL( const
+/// LIB_SYMBOL& .. )`): `Device:NetTie_2` is `(in_bom no)`, so a net tie placed in the schematic is not in its BOM. Before, every placed symbol was in the BOM.
+#[test]
+fn a_placed_symbol_takes_the_library_symbols_bom_board_and_position_flags() {
+    let mut m = model(vec![], &[], vec![]);
+    let tie = eda_model::ir::LibrarySymbol { in_bom: false, on_board: true, exclude_from_pos_files: true, exclude_from_sim: true, ..eda_model::ir::LibrarySymbol::new_empty("test:TIE") };
+    m.library_symbols.insert("test:TIE".into(), tie);
+    let mut b = board(&m);
+    b.apply(&Cmd::AddSymbol { annotate: None, id: "NT1".into(), lib_id: "test:TIE".into(), at: Point { x: Nm::ZERO, y: Nm::ZERO }, rot_millideg: 0, value: "TIE".into(), footprint: String::new(), unit: 1 }).unwrap();
+    add_unit(&mut b, "U1", 1, mm(50.0));
+    let sch = b.design().schematic.as_ref().unwrap();
+    let nt = sch.symbols.iter().find(|s| s.id == "NT1").unwrap();
+    assert!(nt.exclude_from_bom && !nt.exclude_from_board && nt.exclude_from_sim && !nt.dnp, "{nt:?}");
+    assert!(sch.extras.excluded_from_pos_files.contains(&eda_model::ir::field_key("NT1", 1)));
+    let u1 = sch.symbols.iter().find(|s| s.id == "U1").unwrap();
+    assert!(!u1.exclude_from_bom && !u1.exclude_from_sim, "a symbol the model knows no flags of is placed with none: {u1:?}");
 }

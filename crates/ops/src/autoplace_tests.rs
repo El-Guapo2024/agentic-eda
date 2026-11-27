@@ -161,7 +161,7 @@ fn the_verb_on_the_wire_and_in_the_log() {
     assert_eq!((a.footprints.clone(), a.grid_nm, a.offboard, a.override_locks), (vec!["R1".to_string(), "R2".to_string()], Some(mm(0.05)), false, false));
     assert_eq!(a.describe(), "autoplace --selected R1,R2 --grid 0.0500");
     let off: Cmd = serde_json::from_str(r#"{"op":"autoplace","offboard":true}"#).unwrap();
-    assert!(off.always_judged() && !off.clears_routing_in(&board(&model())), "always judged, never clears the routing");
+    assert!(off.always_judged(), "always judged");
     assert_eq!(serde_json::to_value(&off).unwrap(), serde_json::json!({"op": "autoplace", "offboard": true}));
 }
 

@@ -2149,7 +2149,7 @@ mod tests {
     fn setup_footprints(dir: &Path, mut tracks: Vec<Track>) {
         use eda_model::footprint::{Footprint, Pad, PadKind, PadShape};
         let smd = |n: &str, x: Nm| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (x, Nm::ZERO), size: (mm(1.0), mm(1.0)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-        let fp = |name: &str, pads: Vec<Pad>| Footprint { name: name.into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let fp = |name: &str, pads: Vec<Pad>| Footprint { name: name.into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         let part = |r: &str, f: &str, pins: usize| eda_model::Part { reference: r.into(), mpn: None, lcsc: None, value: None, package: None, footprint: Some(f.into()), pins: (1..=pins).map(|i| eda_model::Pin { number: i.to_string(), name: None, kind: eda_model::PinKind::Passive }).collect(), body_nm: None, symbol: None, datasheet: None, edge: None };
         let net = |n: &str, pins: &[&str]| eda_model::Net { name: n.into(), pins: pins.iter().map(|s| s.to_string()).collect() };
         let model = ConstraintModel {

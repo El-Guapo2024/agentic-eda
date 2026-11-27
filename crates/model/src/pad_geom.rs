@@ -560,7 +560,7 @@ mod tests {
         // A 0.6 mm round anchor and a 0.2 mm line from it 2 mm to the right: the copper reaches x = 2100.
         let mut p = pad(PadShape::Custom, (Nm::new(600_000), Nm::new(600_000)));
         p.ext.custom = Some(PadCustom { anchor: PadAnchor::Circle, zone: Default::default(), primitives: vec![PadPrimitive { shape: Shape::Segment { id: String::new(), layer: String::new(), stroke_width: Nm::new(200_000), filled: false, start: Point { x: Nm::ZERO, y: Nm::ZERO }, end: Point { x: Nm::new(2_000_000), y: Nm::ZERO } }, proxy: false }] });
-        let footprint = Footprint { name: "C".into(), pads: vec![p], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let footprint = Footprint { name: "C".into(), pads: vec![p], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         let part = Part { reference: "J1".into(), mpn: None, lcsc: None, value: None, package: Some("C".into()), footprint: Some("C".into()), pins: vec![Pin { number: "1".into(), name: None, kind: PinKind::Passive }], body_nm: None, symbol: None, datasheet: None, edge: None };
         let model = ConstraintModel { parts: vec![part.clone()], footprints: vec![footprint], ..Default::default() };
         let at = |rot, side| FootprintInstance { id: "J1".into(), at: Point { x: Nm::new(10_000_000), y: Nm::new(5_000_000) }, rot, side, label: LabelSide::Above };
@@ -577,7 +577,7 @@ mod tests {
         let mirrored = &placed_pads(&model, &part, &at(0, Side::Bottom)).unwrap()[0];
         assert!(mirrored.signed_distance(Point { x: Nm::new(8_500_000), y: Nm::new(5_000_000) }) < 0.0 && mirrored.signed_distance(Point { x: Nm::new(11_500_000), y: Nm::new(5_000_000) }) > 0.0);
         // A plain pad has no pieces and measures as before.
-        assert!(placed_pads(&ConstraintModel { footprints: vec![Footprint { name: "C".into(), pads: vec![pad(PadShape::Rect, (Nm::new(600_000), Nm::new(600_000)))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() }], ..model.clone() }, &part, &at(0, Side::Top)).unwrap()[0].pieces.is_empty());
+        assert!(placed_pads(&ConstraintModel { footprints: vec![Footprint { name: "C".into(), pads: vec![pad(PadShape::Rect, (Nm::new(600_000), Nm::new(600_000)))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None }], ..model.clone() }, &part, &at(0, Side::Top)).unwrap()[0].pieces.is_empty());
     }
 
     /// UI-LEFT-2 PP26: a pad's offset (`PAD::SetOffset`) puts its copper off its position (`PAD::ShapePos`): the placed pad's copper box is where the
@@ -590,7 +590,7 @@ mod tests {
         // A 1 x 1 mm pad whose copper sits 1 mm to the right of its hole.
         let mut p = pad(PadShape::Rect, (Nm::new(1_000_000), Nm::new(1_000_000)));
         p.ext.offset = Some((Nm::new(1_000_000), Nm::ZERO));
-        let footprint = Footprint { name: "O".into(), pads: vec![p], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let footprint = Footprint { name: "O".into(), pads: vec![p], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         let part = Part { reference: "J1".into(), mpn: None, lcsc: None, value: None, package: Some("O".into()), footprint: Some("O".into()), pins: vec![Pin { number: "1".into(), name: None, kind: PinKind::Passive }], body_nm: None, symbol: None, datasheet: None, edge: None };
         let model = ConstraintModel { parts: vec![part.clone()], footprints: vec![footprint], ..Default::default() };
         let at = |rot, side| FootprintInstance { id: "J1".into(), at: Point { x: Nm::new(10_000_000), y: Nm::new(5_000_000) }, rot, side, label: LabelSide::Above };
@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(placed_pads(&model, &part, &at(90_000, Side::Top)).unwrap()[0].copper_bounds(), (mm(9.5), mm(5.5), mm(10.5), mm(6.5)));
         assert_eq!(placed_pads(&model, &part, &at(0, Side::Bottom)).unwrap()[0].copper_bounds(), (mm(8.5), mm(4.5), mm(9.5), mm(5.5)));
         // a pad without one is its size about its position
-        let plain = ConstraintModel { footprints: vec![Footprint { name: "O".into(), pads: vec![pad(PadShape::Rect, (mm(1.0), mm(1.0)))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() }], ..model.clone() };
+        let plain = ConstraintModel { footprints: vec![Footprint { name: "O".into(), pads: vec![pad(PadShape::Rect, (mm(1.0), mm(1.0)))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None }], ..model.clone() };
         assert_eq!(placed_pads(&plain, &part, &at(0, Side::Top)).unwrap()[0].copper_bounds(), (mm(9.5), mm(4.5), mm(10.5), mm(5.5)));
     }
 
@@ -612,7 +612,7 @@ mod tests {
         let mut p = pad(PadShape::Custom, (Nm::new(600_000), Nm::new(600_000)));
         p.ext.custom = Some(PadCustom { anchor: PadAnchor::Rect, zone: Default::default(), primitives: vec![PadPrimitive { shape: Shape::Segment { id: String::new(), layer: String::new(), stroke_width: Nm::new(200_000), filled: false, start: Point { x: Nm::ZERO, y: Nm::ZERO }, end: Point { x: Nm::ZERO, y: Nm::new(-3_000_000) } }, proxy: false }] });
         p.at = (Nm::new(1_000_000), Nm::ZERO);
-        let fp = Footprint { name: "C".into(), pads: vec![p], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let fp = Footprint { name: "C".into(), pads: vec![p], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         assert_eq!(fp.pad_bbox(), (Nm::new(700_000), Nm::new(-3_100_000), Nm::new(1_300_000), Nm::new(300_000)));
     }
 

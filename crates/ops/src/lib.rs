@@ -343,11 +343,8 @@ pub enum Cmd {
     /// (`placed_courtyard`). Like `Rotate`, nothing refuses it; the gates
     /// judge where the courtyard lands (`placement_within_outline`).
     ///
-    /// KiCad keeps a part's tracks attached when it moves (ratsnest
-    /// aside); this codebase does not model that yet, so a `Flip`, like
-    /// every other part edit, clears the board's routing (see
-    /// `Cmd::clears_routing` and the CLI's `step`). Deferred, not fixed
-    /// here -- see the report.
+    /// Like KiCad's Flip (`EDIT_TOOL::Flip`), it leaves the board's tracks, vias and zones where they are: what was routed to the
+    /// footprint's pads becomes unconnected.
     Flip { part: String },
     /// Footprint Properties' reference-designator "Text Placement" field
     /// (`pcb_properties_panel.cpp`'s silkscreen label side) -- which side
@@ -3131,70 +3128,6 @@ impl Cmd {
         }
     }
 
-    /// Whether this command can leave the board's routing stale. True for
-    /// anything that moves, flips or removes a part -- exactly the
-    /// commands the CLI's `step` already cleared routing for -- and false
-    /// for every copper/drawing command, which by construction only adds,
-    /// deletes or restyles the copper/graphics themselves and never moves
-    /// a part out from under them.
-    pub fn clears_routing(&self) -> bool {
-        if let Cmd::Batch { cmds } = self {
-            return cmds.iter().any(Cmd::clears_routing);
-        }
-        if let Cmd::InGroup { cmd, .. } | Cmd::OverrideLocks { cmd } = self {
-            return cmd.clears_routing();
-        }
-        matches!(
-            self,
-            Cmd::Place { .. }
-                | Cmd::PlaceEdge { .. }
-                | Cmd::PlaceRegion { .. }
-                | Cmd::PlaceAt { .. }
-                | Cmd::MoveTo { .. }
-                | Cmd::Nudge { .. }
-                | Cmd::Rotate { .. }
-                | Cmd::Swap { .. }
-                | Cmd::SwapChain { .. }
-                | Cmd::Rip { .. }
-                | Cmd::Flip { .. }
-                | Cmd::MoveExact { .. }
-                // `arrange: true` can reposition a placed part; `false`
-                // never touches one (see `Cmd::CreateArray`'s own doc) but
-                // this classification is per-variant, not per-call, so it
-                // errs the same safe direction `MoveExact` already does.
-                | Cmd::CreateArray { .. }
-        )
-    }
-
-    /// [`Cmd::clears_routing`], told what the board holds. The edit tools never clear the routing: `EDIT_TOOL::Move`, `Rotate`, `Flip`,
-    /// `DeleteItems` and the array tool act on the items they were given and leave the copper that was routed to a footprint's pads where it is
-    /// (it becomes unconnected, and the ratsnest says so). So the commands that move, turn, flip or take away *any* kind of item
-    /// ([`Cmd::MoveItems`], [`Cmd::RotateItems`], [`Cmd::FlipItems`], [`Cmd::Rip`], [`Cmd::CreateArray`]) answer `false` here, whatever the
-    /// footprints they name have routed to them; the older verbs of the CLI and the agents (`move_to`, `rotate`, `flip`, `place_at`, ...) keep their
-    /// answer, because a placement made by hand there is followed by a new routing (the placement pipeline places, then routes). `board` is the board
-    /// as it was before the command.
-    ///
-    /// The studio's own part verbs are KiCad's edit tools too, and answer `false` (round 6 E6-1: they used to delete every track, via and zone):
-    /// - [`Cmd::SwapChain`] is `EDIT_TOOL::Swap` (`edit_tool_move_fct.cpp`), which only `commit->Modify`s the selection and swaps poses;
-    /// - [`Cmd::MoveExact`] is `EDIT_TOOL::MoveExact`, a move of the selection;
-    /// - [`Cmd::PlaceAt`] of a part that is not on the board yet (the studio's unplaced list, `BOARD_EDITOR_CONTROL::PlaceFootprint`) adds one
-    ///   footprint and moves nothing that copper could have been routed to. A `place_at` of a part already placed is a re-placement and keeps the
-    ///   older verbs' answer.
-    ///
-    /// The studio's Pack and Move drop sends `move_items`.
-    pub fn clears_routing_in(&self, board: &Board<'_>) -> bool {
-        match self {
-            Cmd::Batch { cmds } => cmds.iter().any(|c| c.clears_routing_in(board)),
-            Cmd::InGroup { cmd, .. } | Cmd::OverrideLocks { cmd } => cmd.clears_routing_in(board),
-            Cmd::MoveItems { .. } | Cmd::RotateItems { .. } | Cmd::FlipItems { .. } | Cmd::MirrorTracks { .. } | Cmd::MirrorItems { .. } | Cmd::Rip { .. } | Cmd::CreateArray { .. } => false,
-            Cmd::SwapChain { .. } | Cmd::SwapItems { .. } | Cmd::MoveExact { .. } => false,
-            // the autoplacer moves footprints as the edit tools do: what was routed to them stays where it is
-            Cmd::Autoplace(_) => false,
-            Cmd::PlaceAt { part, .. } => board.pose_of(part).is_some(),
-            other => other.clears_routing(),
-        }
-    }
-
     /// A command the placement gates judge even with Strict off: the autoplacer's ("keep the placer's gates on", UI-LEFT P19). `eda board place` refuses a
     /// placement its gates fail (`stage_place`); the studio's step refuses an autoplace that adds a gate failure, naming the failures.
     pub fn always_judged(&self) -> bool {
@@ -4597,9 +4530,8 @@ impl<'a> Board<'a> {
     }
 
     /// The board's routing section, creating an empty one if this is the
-    /// first hand-added piece of copper. Unlike a part edit, adding copper
-    /// must never clear an existing routing section -- see
-    /// `Cmd::clears_routing`.
+    /// first hand-added piece of copper. No command clears an existing
+    /// routing section by itself (KiCad deletes copper only when told to).
     fn routing_mut(&mut self) -> &mut RoutingSection {
         self.design.routing.get_or_insert_with(|| RoutingSection { tracks: vec![], vias: vec![], zones: vec![], track_width_presets: vec![], via_presets: vec![], diff_pair_presets: vec![], teardrop_settings: Default::default() })
     }
@@ -6091,8 +6023,9 @@ impl<'a> Board<'a> {
         let shape = |s: &eda_model::ir::SchematicSection| (s.wires.iter().map(|w| (w.pts.clone(), w.bus)).collect::<Vec<_>>(), s.junctions.iter().map(|j| j.at).collect::<Vec<_>>());
         if shape(&after) != shape(sch) {
             *sch = after;
-            sch.assign_missing_ids();
         }
+        // the new wire has its id at once, whether the clean-up changed the sheet or not (KiCad gives every item its `KIID` as it is made)
+        sch.assign_missing_ids();
         Ok(())
     }
 
@@ -6107,7 +6040,10 @@ impl<'a> Board<'a> {
     }
 
     fn add_no_connect(&mut self, at: Point) -> Result<(), Vec<CheckResult>> {
-        self.schematic_mut_or_create().no_connects.push(NoConnect { id: String::new(), at, pin: String::new() });
+        let sch = self.schematic_mut_or_create();
+        sch.no_connects.push(NoConnect { id: String::new(), at, pin: String::new() });
+        sch.assign_missing_ids();
+        crate::notice::note_created(sch.no_connects.last().map(|n| n.id.clone()).unwrap_or_default());
         Ok(())
     }
 
@@ -6122,7 +6058,10 @@ impl<'a> Board<'a> {
     }
 
     fn add_bus_entry(&mut self, at: Point, size: Point) -> Result<(), Vec<CheckResult>> {
-        self.schematic_mut_or_create().bus_entries.push(eda_model::ir::BusEntry { id: String::new(), at, size });
+        let sch = self.schematic_mut_or_create();
+        sch.bus_entries.push(eda_model::ir::BusEntry { id: String::new(), at, size });
+        sch.assign_missing_ids();
+        crate::notice::note_created(sch.bus_entries.last().map(|b| b.id.clone()).unwrap_or_default());
         Ok(())
     }
 
@@ -6507,7 +6446,11 @@ impl<'a> Board<'a> {
         if net.is_empty() {
             return Err(vec![CheckResult::fail("ops_bad_label", "label", "a label needs a net name")]);
         }
-        self.schematic_mut_or_create().labels.push(NetLabel { id: String::new(), net: net.into(), at, kind });
+        // the new label has its id at once (KiCad gives every item its `KIID` as it is made), so the next command can edit or delete it
+        let sch = self.schematic_mut_or_create();
+        sch.labels.push(NetLabel { id: String::new(), net: net.into(), at, kind });
+        sch.assign_missing_ids();
+        crate::notice::note_created(sch.labels.last().map(|l| l.id.clone()).unwrap_or_default());
         Ok(())
     }
 
@@ -6538,7 +6481,10 @@ impl<'a> Board<'a> {
     /// so a backend-level refusal would never actually trigger in
     /// practice; this keeps the verb itself simple.
     fn add_sch_text(&mut self, content: &str, at: Point, angle: Millideg, size_nm: Nm) -> Result<(), Vec<CheckResult>> {
-        self.schematic_mut_or_create().texts.push(SchematicText { id: String::new(), content: content.into(), at, angle, size_nm });
+        let sch = self.schematic_mut_or_create();
+        sch.texts.push(SchematicText { id: String::new(), content: content.into(), at, angle, size_nm });
+        sch.assign_missing_ids();
+        crate::notice::note_created(sch.texts.last().map(|t| t.id.clone()).unwrap_or_default());
         Ok(())
     }
 
@@ -6662,7 +6608,15 @@ impl<'a> Board<'a> {
         if sch.symbols.iter().any(|s| s.id == id && s.unit == unit) {
             return Err(vec![CheckResult::fail("ops_duplicate_symbol", id, format!("reference '{id}' already has unit {unit} on the sheet"))]);
         }
-        sch.symbols.push(SymbolInstance { id: id.into(), at, rot, mirrored: false, mirror_y: false, lib_id: lib_id.into(), unit, value: value.into(), footprint: footprint.into(), datasheet: String::new(), dnp: false, exclude_from_bom: false, exclude_from_board: false, exclude_from_sim: false, no_footprint: false });
+        // "Inherit the include in bill of materials and board netlist settings from flattened library symbol" (`SCH_SYMBOL::SCH_SYMBOL( const LIB_SYMBOL& .. )`:
+        // `m_excludedFromSim`, `m_excludedFromBOM`, `m_excludedFromBoard`, `m_excludedFromPosFiles` from the library's): a net tie (`Device:NetTie_2`, `(in_bom no)`) is
+        // left out of the BOM as placed. The design's library entry, else the library symbol the model resolved; none known leaves them off, as before.
+        let flags = crate::sch_edit::library_symbol_flags(&self.design, self.model, lib_id);
+        let sch = self.schematic_mut_or_create();
+        sch.symbols.push(SymbolInstance { id: id.into(), at, rot, mirrored: false, mirror_y: false, lib_id: lib_id.into(), unit, value: value.into(), footprint: footprint.into(), datasheet: String::new(), dnp: false, exclude_from_bom: flags.exclude_from_bom, exclude_from_board: flags.exclude_from_board, exclude_from_sim: flags.exclude_from_sim, no_footprint: false });
+        if flags.exclude_from_pos_files {
+            sch.extras.excluded_from_pos_files.insert(eda_model::ir::field_key(id, unit));
+        }
         let last = sch.symbols.len() - 1;
         // The placed symbol's fields are copies of the library symbol's (`SCH_SYMBOL::SCH_SYMBOL( const LIB_SYMBOL& .. )`), with their face, colour and pen: kept as the
         // symbol's own (`SchExtras::field_looks`), from the design's library symbol, else the one the model resolves (PARITY-sch §87)
@@ -7388,7 +7342,7 @@ impl<'a> Board<'a> {
         if pad.size.0 <= Nm::ZERO || pad.size.1 <= Nm::ZERO {
             return Err(vec![CheckResult::fail("ops_bad_pad", &pad.number, "pad size must be positive")]);
         }
-        let probe = Footprint { name: "probe".into(), pads: vec![pad.to_engine_pad()], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let probe = Footprint { name: "probe".into(), pads: vec![pad.to_engine_pad()], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         // `padValuesOK`: what KiCad's dialog only warns about is not refused (r7 E7-F1).
         let errs = probe.validate_pad_values();
         if errs.is_empty() {

@@ -376,7 +376,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pad = |n: &str, x: Nm| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (x, Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-        let fp = Footprint { name: "R0603".into(), pads: vec![pad("1", mm(-0.8)), pad("2", mm(0.8))], courtyard: Some((mm(3.0), mm(1.5))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let fp = Footprint { name: "R0603".into(), pads: vec![pad("1", mm(-0.8)), pad("2", mm(0.8))], courtyard: Some((mm(3.0), mm(1.5))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         let part = Part {
             reference: "R1".into(),
             mpn: None,

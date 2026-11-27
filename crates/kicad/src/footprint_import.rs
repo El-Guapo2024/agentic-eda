@@ -670,6 +670,49 @@ fn xy_points(item: &[Sexpr]) -> Vec<Point> {
     sexpr::find(item, "pts").map(|pts| sexpr::find_all(pts, "xy").filter_map(|xy| Some(Point { x: mm_to_nm(sexpr::num(xy, 1)?), y: mm_to_nm(sexpr::num(xy, 2)?) })).collect()).unwrap_or_default()
 }
 
+/// The footprint-level settings of a `.kicad_mod` footprint (`root`, its `(footprint ..)` form) that the engine's footprint carries onto the board
+/// (`eda_model::footprint::LibraryFootprintFacts`): the `(attr ..)`, `(zone_connect ..)` and the forms of [`eda_model::fp_settings::SETTINGS_TAGS`] (clearance, margins,
+/// private layers, net-tie pad groups, jumpers), read as `PCB_IO_KICAD_SEXPR_PARSER::parseFOOTPRINT_unchecked` reads them. The courtyard is the caller's to judge.
+pub(crate) fn library_facts(root: &[Sexpr]) -> eda_model::footprint::LibraryFootprintFacts {
+    let mut tokens: Vec<String> = root
+        .iter()
+        .filter(|e| e.as_list().and_then(sexpr::tag).is_some_and(|t| eda_model::fp_settings::SETTINGS_TAGS.contains(&t)))
+        .map(sexpr::to_text)
+        .collect();
+    let mut settings = eda_model::fp_settings::FootprintSettings::default();
+    settings.absorb_kept(&mut tokens);
+    let mut attrs = attributes(root);
+    let words: Vec<&str> = sexpr::find(root, "attr").map(|a| a.iter().skip(1).filter_map(Sexpr::text).collect()).unwrap_or_default();
+    // `T_virtual`, the token before version 20200826: left out of the position files and the BOM
+    if words.contains(&"virtual") {
+        attrs.exclude_from_position_files = true;
+        attrs.exclude_from_bom = true;
+    }
+    // `if( m_requiredVersion < 20200826 && attributes == 0 ) attributes |= FP_THROUGH_HOLE;`
+    // A form with no `(version ..)` (a fragment, not a file KiCad wrote) and no type: the type its pads suggest, as `FootprintAttrs::derived` gives a footprint with no
+    // library behind it (`FOOTPRINT::GetLikelyAttribute`).
+    let none = !(attrs.smd || attrs.through_hole || attrs.board_only || attrs.exclude_from_position_files || attrs.exclude_from_bom || attrs.dnp);
+    match sexpr::find(root, "version").and_then(|v| sexpr::num(v, 1)).map(|v| v as i64) {
+        Some(v) if v < 20200826 && none => attrs.through_hole = true,
+        None if !(attrs.smd || attrs.through_hole) => {
+            let kinds: Vec<&str> = sexpr::find_all(root, "pad").filter_map(|p| sexpr::txt(p, 2)).collect();
+            if kinds.contains(&"thru_hole") {
+                attrs.through_hole = true;
+            } else if kinds.contains(&"smd") {
+                attrs.smd = true;
+            }
+        }
+        _ => {}
+    }
+    eda_model::footprint::LibraryFootprintFacts {
+        attributes: Some(attrs),
+        settings,
+        zone_connection: sexpr::find(root, "zone_connect").and_then(|z| sexpr::num(z, 1)).and_then(|v| crate::zone_connection_from_file(v as i64)),
+        no_courtyard: false,
+        pads: Vec::new(),
+    }
+}
+
 /// `(attr smd through_hole board_only exclude_from_pos_files exclude_from_bom allow_missing_courtyard
 /// allow_solder_mask_bridges dnp)`.
 fn attributes(root: &[Sexpr]) -> FootprintAttributes {

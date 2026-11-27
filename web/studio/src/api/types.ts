@@ -2091,7 +2091,7 @@ export type Cmd =
   | { op: "swap"; a: string; b: string }
   | { op: "rip"; part: string }
   | { op: "flip"; part: string }
-  /** Footprint Properties' "Text Placement" field (the refdes label's side) -- does not move anything, so (unlike Flip/Rotate/MoveTo) it does not clear routing. */
+  /** Footprint Properties' "Text Placement" field (the refdes label's side) -- does not move anything. (No part verb clears the routing: KiCad never deletes copper when a footprint moves.) */
   | ({ op: "set_label_side"; part: string } & { side: LabelSide })
   /** Footprint Properties' "Zone connection" and "Clearance" on a placed footprint (`FOOTPRINT::SetLocalZoneConnection` / `SetLocalClearance`): a whole-panel commit, `null` inherits. */
   | { op: "set_footprint_zone_connection"; part: string; zone_connection: PadConnection | null; clearance: Nm | null }
@@ -2686,6 +2686,9 @@ export interface CmdReply {
   /** The error KiCad shows as a DRC-violation info bar while the command still worked (`ShowInfoBarError( .., DRC_VIOLATION )`: Draw Via's "Via location
    * violates DRC." with Allow DRC violations on, `eda_ops::notice::note_drc_violation`). */
   drc_violation?: string;
+  /** The ids of the items the command made (`eda_ops::notice::note_created`: a label, a text, a no-connect flag, a bus entry), so the next command can edit or
+   * delete them (KiCad gives every item its `KIID` as it is made). */
+  created?: string[];
   /** The history tag of the step the command made (`pcb`, `schematic`, `both`, ...): which editor's content it modified. */
   domain?: string;
 }

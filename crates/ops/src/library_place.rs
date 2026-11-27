@@ -386,9 +386,10 @@ mod tests {
         let dr = b.design().drawings.as_ref().unwrap();
         let fields_edited = |dr: &eda_model::ir::DrawingsSection| dr.footprint_edits.iter().any(|e| e.reference.is_some() || e.value.is_some() || !e.fields.is_empty());
         assert!(!fields_edited(dr));
-        let attrs = dr.footprint_edits.iter().find(|e| e.id == "H1").and_then(|e| e.attrs).expect("the library's attributes");
-        assert!(attrs.exclude_from_pos_files && attrs.exclude_from_bom);
         let def = dr.board_parts[0].definition.as_ref().unwrap();
+        // the library's attributes are the footprint's (the engine footprint carries them, `Footprint::library`), whether its edit repeats them or not
+        let attrs = b.design().effective_attrs("H1", &def.to_engine_footprint());
+        assert!(attrs.exclude_from_pos_files && attrs.exclude_from_bom);
         let width_on = |def: &LibraryFootprint, layer: &str| def.graphics.iter().find(|g| g.layer() == layer).map(|g| g.stroke_width());
         assert_eq!((width_on(def, "F.SilkS"), width_on(def, "F.Fab"), def.texts[0].size_nm), (Some(mm(0.12)), Some(mm(0.1)), mm(1.0)));
 

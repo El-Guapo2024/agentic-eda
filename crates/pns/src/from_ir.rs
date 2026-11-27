@@ -695,7 +695,7 @@ mod tests {
         let model = ConstraintModel {
             parts: vec![part],
             nets: vec![Net { name: "N1".into(), pins: vec!["J1.1".into()] }],
-            footprints: vec![Footprint { name: "TH1".into(), pads: vec![pad], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art }],
+            footprints: vec![Footprint { name: "TH1".into(), pads: vec![pad], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art, library: None }],
             ..Default::default()
         };
         let (mut design, _) = two_pad_board();
@@ -862,7 +862,7 @@ mod tests {
         };
         let model = ConstraintModel {
             parts: vec![part],
-            footprints: vec![Footprint { name: "TH1".into(), pads: vec![pad], courtyard: Some((Nm::new(2000), Nm::new(2000))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }],
+            footprints: vec![Footprint { name: "TH1".into(), pads: vec![pad], courtyard: Some((Nm::new(2000), Nm::new(2000))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }],
             board: BoardRules { layers: vec!["F.Cu".into(), "In1.Cu".into(), "In2.Cu".into(), "B.Cu".into()], ..Default::default() },
             ..Default::default()
         };

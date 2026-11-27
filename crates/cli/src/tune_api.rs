@@ -602,7 +602,7 @@ mod tests {
     /// [`setup`] with the tracks the caller draws (each its own track).
     fn setup_with(dir: &Path, nets: [&str; 2], rules: Vec<eda_model::CustomRule>, tracks: Vec<(&str, Vec<Point>)>) {
         let pad = |n: &str, y: Nm| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (Nm::ZERO, y), size: (mm(0.4), mm(0.4)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-        let fp = Footprint { name: "PAIR2".into(), pads: vec![pad("1", mm(-0.5)), pad("2", mm(0.5))], courtyard: Some((mm(1.0), mm(2.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let fp = Footprint { name: "PAIR2".into(), pads: vec![pad("1", mm(-0.5)), pad("2", mm(0.5))], courtyard: Some((mm(1.0), mm(2.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         let part = |r: &str| Part {
             reference: r.into(),
             mpn: None,

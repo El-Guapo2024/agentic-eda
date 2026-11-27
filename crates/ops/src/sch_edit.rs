@@ -1341,6 +1341,31 @@ fn edit_sheet_pin(sch: &mut SchematicSection, id: &str, name: Option<&str>, shap
     Ok(())
 }
 
+/// The flags a symbol placed from the library symbol `lib_id` starts with: `SCH_SYMBOL::SCH_SYMBOL( const LIB_SYMBOL& .. )` copies the flattened library symbol's
+/// `GetExcludedFromSim`, `GetExcludedFromBOM`, `GetExcludedFromBoard` and `GetExcludedFromPosFiles` (DNP starts off). The design's library entry, else the library
+/// symbol the model holds whole (`ConstraintModel::library_symbols`), else the one it resolved (`symbol_of`: no simulation flag); all off when none is known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LibraryFlags {
+    pub exclude_from_sim: bool,
+    pub exclude_from_bom: bool,
+    pub exclude_from_board: bool,
+    pub exclude_from_pos_files: bool,
+}
+
+pub(crate) fn library_symbol_flags(design: &eda_model::ir::Design, model: &eda_model::ConstraintModel, lib_id: &str) -> LibraryFlags {
+    let of = |s: &eda_model::ir::LibrarySymbol| LibraryFlags { exclude_from_sim: s.exclude_from_sim, exclude_from_bom: !s.in_bom, exclude_from_board: !s.on_board, exclude_from_pos_files: s.exclude_from_pos_files };
+    if let Some(s) = design.symbol_library.as_ref().and_then(|l| l.flatten(lib_id).ok()) {
+        return of(&s);
+    }
+    if let Some(s) = model.library_symbols.get(lib_id) {
+        return of(s);
+    }
+    model
+        .placed_symbol_of(lib_id)
+        .map(|s| LibraryFlags { exclude_from_sim: false, exclude_from_bom: !s.in_bom, exclude_from_board: !s.on_board, exclude_from_pos_files: s.connectivity.exclude_from_pos_files })
+        .unwrap_or_default()
+}
+
 /// Every item id of this sheet that Lock can act on (everything but pins and fields; sheet pins are listed
 /// separately because they are accepted-and-ignored).
 pub(crate) fn lockable_ids(sch: &SchematicSection) -> BTreeSet<&str> {

@@ -11,7 +11,7 @@ use eda_model::units::mm;
 /// A four-pad footprint, the pads 2 mm apart in a row: `1 2 3 4` at x = -3, -1, 1, 3 mm.
 fn quad() -> Footprint {
     let pad = |n: &str, x: Nm| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (x, Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-    Footprint { name: "QUAD".into(), pads: vec![pad("1", mm(-3.0)), pad("2", mm(-1.0)), pad("3", mm(1.0)), pad("4", mm(3.0))], courtyard: Some((mm(8.0), mm(3.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: "QUAD".into(), pads: vec![pad("1", mm(-3.0)), pad("2", mm(-1.0)), pad("3", mm(1.0)), pad("4", mm(3.0))], courtyard: Some((mm(8.0), mm(3.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 fn quad_part(r: &str) -> eda_model::Part {

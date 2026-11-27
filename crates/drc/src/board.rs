@@ -681,11 +681,14 @@ pub fn build(design: &Design, model: &ConstraintModel) -> DrcBoard {
             let Some(footprint) = model.footprint_of(part) else { continue };
             let extra = extras.get(fp.id.as_str()).copied();
             let fp_mask_idx = mask.footprints.len();
+            // a part put on the board from the schematic is its library footprint's clone: the library's margin, bridges flag and net ties where its record says none
+            // (`eda_model::footprint::Footprint::library`)
+            let lib = footprint.library.as_deref();
             mask.footprints.push(DrcFpMask {
                 id: fp.id.clone(),
-                margin: extra.and_then(|e| e.solder_mask_margin),
-                allow_bridges: extra.is_some_and(|e| e.allow_soldermask_bridges),
-                net_tie_groups: extra.map(|e| e.net_tie_pad_groups.clone()).unwrap_or_default(),
+                margin: extra.and_then(|e| e.solder_mask_margin).or(lib.and_then(|l| l.settings.solder_mask_margin)),
+                allow_bridges: extra.is_some_and(|e| e.allow_soldermask_bridges) || lib.and_then(|l| l.attributes).is_some_and(|a| a.allow_soldermask_bridges),
+                net_tie_groups: eda_model::footprint::net_tie_pad_groups(extra, Some(&footprint)),
             });
             // The footprint's silkscreen, mask and copper graphics and its texts (its fields and its own): from its art, put where it is (`crate::fp_art`).
             crate::fp_art::add_footprint_art(design, part, fp, &footprint, extra, fp_mask_idx, &mut mask);
@@ -966,7 +969,7 @@ mod tests {
     /// The reference's silk box is the label's size (0.44 mm a character by 0.5 mm), not a thousandth of it.
     #[test]
     fn the_reference_box_is_the_size_of_the_label() {
-        let fp = Footprint { name: "2PAD".into(), pads: vec![Pad { opposite_side: false, ext: Default::default(), number: "1".into(), at: (Nm::ZERO, Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None }], courtyard: Some((mm(2.0), mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let fp = Footprint { name: "2PAD".into(), pads: vec![Pad { opposite_side: false, ext: Default::default(), number: "1".into(), at: (Nm::ZERO, Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None }], courtyard: Some((mm(2.0), mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         let part = Part { reference: "U1".into(), mpn: None, lcsc: None, value: None, package: Some("2PAD".into()), footprint: Some("2PAD".into()), pins: vec![], body_nm: None, symbol: None, datasheet: None, edge: None };
         let model = ConstraintModel { parts: vec![part.clone()], footprints: vec![fp], ..Default::default() };
         let inst = FootprintInstance { id: "U1".into(), at: Point { x: mm(10.0), y: mm(10.0) }, rot: 0, side: Side::Top, label: LabelSide::Above };
@@ -981,7 +984,7 @@ mod tests {
     #[test]
     fn each_pad_is_on_the_net_the_board_file_gives_it() {
         let pad = |n: &str, x: f64| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (mm(x), Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-        let fp = Footprint { name: "3PAD".into(), pads: vec![pad("1", -2.0), pad("1", 0.0), pad("2", 2.0)], courtyard: Some((mm(6.0), mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let fp = Footprint { name: "3PAD".into(), pads: vec![pad("1", -2.0), pad("1", 0.0), pad("2", 2.0)], courtyard: Some((mm(6.0), mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         let pin = |n: &str| eda_model::Pin { number: n.into(), name: None, kind: eda_model::PinKind::Passive };
         let part = Part { reference: "U1".into(), mpn: None, lcsc: None, value: None, package: Some("3PAD".into()), footprint: Some("3PAD".into()), pins: vec![pin("1"), pin("2")], body_nm: None, symbol: None, datasheet: None, edge: None };
         let model = ConstraintModel { parts: vec![part], footprints: vec![fp], nets: vec![eda_model::Net { name: "A".into(), pins: vec!["U1.1".into()] }], ..Default::default() };

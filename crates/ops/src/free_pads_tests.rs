@@ -11,7 +11,7 @@ use eda_model::{Footprint, Pad, PadKind, PadShape};
 /// Four pads, three of them numbered 2 (a connector's shield, say).
 fn shielded() -> Footprint {
     let pad = |n: &str, x: f64| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (mm(x), Nm::ZERO), size: (mm(0.6), mm(0.6)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-    Footprint { name: "LOPSIDED".into(), pads: vec![pad("1", -3.0), pad("2", -1.0), pad("2", 1.0), pad("2", 3.0)], courtyard: Some((mm(4.0), mm(2.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: "LOPSIDED".into(), pads: vec![pad("1", -3.0), pad("2", -1.0), pad("2", 1.0), pad("2", 3.0)], courtyard: Some((mm(4.0), mm(2.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 fn shielded_model() -> ConstraintModel {

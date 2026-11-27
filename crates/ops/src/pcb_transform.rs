@@ -21,8 +21,8 @@
 //!   (UI-LEFT-3 C3-1). Only the CLI's and the agents' own placer verbs (`move --to`, `nudge`, `place --near/--edge/--region`) keep the step.
 //! * **The routing stays where it is** (`EDIT_TOOL::Move` / `Rotate` / `Flip` and `DeleteItems` touch the items they name, never the copper
 //!   routed to a footprint's pads, which is left unconnected for the ratsnest to show). A footprint moved away from its tracks is judged by
-//!   the studio's Strict switch like any other edit that opens a connection (`routing_connectivity`); the older part verbs (`move_to`,
-//!   `rotate`, `flip`, ... of the CLI and the agents) still clear a routing they make stale (`Cmd::clears_routing`).
+//!   the studio's Strict switch like any other edit that opens a connection (`routing_connectivity`). The older part verbs of the CLI and the agents
+//!   (`move_to`, `rotate`, `flip`, `place_region`, ...) are the same moves and keep the routing too.
 //! * Locks are the caller's business, as they are in source: `FilterCollectorForLockedItems` keeps locked items out
 //!   of the selection the tool then works on; the item's own `Move`/`Rotate`/`Flip` never look at them.
 

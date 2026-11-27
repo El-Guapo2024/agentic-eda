@@ -206,6 +206,7 @@ impl<'a> Board<'a> {
         sch.labels.push(NetLabel { id: String::new(), net: net.trim().to_string(), at, kind: kind.clone() });
         sch.assign_missing_ids();
         let id = sch.labels.last().map(|l| l.id.clone()).unwrap_or_default();
+        crate::notice::note_created(id.clone());
 
         let mut look = LabelLook::default();
         if let Some(size) = props.size_nm {
@@ -260,6 +261,7 @@ impl<'a> Board<'a> {
         sch.texts.push(SchematicText { id: String::new(), content: content.to_string(), at, angle, size_nm });
         sch.assign_missing_ids();
         let id = sch.texts.last().map(|t| t.id.clone()).unwrap_or_default();
+        crate::notice::note_created(id.clone());
         let file_default = SchTextJustify::FILE_DEFAULT;
         sch.extras.set_text_justify(&id, SchTextJustify { h: h.unwrap_or(file_default.h), v: v.unwrap_or(file_default.v) });
         Ok(())

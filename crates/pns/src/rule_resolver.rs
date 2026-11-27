@@ -389,13 +389,17 @@ impl RuleResolver {
         }
         // the net ties: `FOOTPRINT::IsNetTie()` and its pads of a group
         let mut net_ties: HashMap<String, Vec<NetTiePad>> = HashMap::new();
-        if let Some(d) = &design.drawings {
-            for e in d.footprint_extras.iter().filter(|e| !e.net_tie_pad_groups.is_empty()) {
-                let grouped = net_tie_group_pads(&e.net_tie_pad_groups);
+        // (each placed footprint's: its record's groups, else its library footprint's, `eda_model::footprint::net_tie_pad_groups`)
+        let extras: HashMap<&str, &eda_model::ir::FootprintExtra> = design.drawings.as_ref().map(|d| d.footprint_extras.iter().map(|e| (e.id.as_str(), e)).collect()).unwrap_or_default();
+        for id in design.placement.iter().flat_map(|pl| pl.footprints.iter()).map(|f| f.id.as_str()) {
+            let footprint = model.part(id).and_then(|p| model.footprint_of(p));
+            let groups = eda_model::footprint::net_tie_pad_groups(extras.get(id).copied(), footprint.as_ref());
+            if !groups.is_empty() {
+                let grouped = net_tie_group_pads(&groups);
                 let pads = board
                     .pads
                     .iter()
-                    .filter(|p| p.footprint_ref == e.id && grouped.contains(&p.number))
+                    .filter(|p| p.footprint_ref == id && grouped.contains(&p.number))
                     .map(|p| {
                         let idx: Vec<i32> = p.layers.iter().filter_map(|l| layer_index(l)).collect();
                         let layers = match (idx.iter().min(), idx.iter().max()) {
@@ -405,7 +409,7 @@ impl RuleResolver {
                         NetTiePad { net: p.net.as_deref().map(crate::item::net_of).unwrap_or(None), shape: p.copper.clone(), layers }
                     })
                     .collect();
-                net_ties.insert(e.id.clone(), pads);
+                net_ties.insert(id.to_string(), pads);
             }
         }
         let engine = rb.engine;

@@ -636,6 +636,7 @@ mod tests {
                 courtyard_outlines: vec![],
                 models3d: vec![],
                 art: Default::default(),
+                library: None,
             }],
             ..model()
         };

@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn a_footprint_given_a_list_has_it_whole_and_its_first_path_as_the_single_model() {
-        let mut fp = Footprint { name: "X".into(), pads: vec![], courtyard: None, courtyard_outlines: vec![], model: Some("old.step".into()), models3d: vec![], art: Default::default() };
+        let mut fp = Footprint { name: "X".into(), pads: vec![], courtyard: None, courtyard_outlines: vec![], model: Some("old.step".into()), models3d: vec![], art: Default::default(), library: None };
         set_models(&mut fp, &[m("a.step"), m("b.step")]);
         assert_eq!((fp.model.as_deref(), paths(&fp.models3d)), (Some("a.step"), vec!["a.step", "b.step"]));
         set_models(&mut fp, &[]);

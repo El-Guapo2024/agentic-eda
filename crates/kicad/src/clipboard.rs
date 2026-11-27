@@ -280,7 +280,7 @@ fn lone_pad(design: &Design, model: &ConstraintModel, id: &str) -> Option<(eda_m
     let mut pad = footprint.pads.get(pad_index(&footprint, &number, nth)?)?.clone();
     let at = eda_model::footprint::to_board(fp, pad.at);
     pad.at = (eda_model::ir::Nm::ZERO, eda_model::ir::Nm::ZERO);
-    let one = Footprint { name: String::new(), pads: vec![pad], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+    let one = Footprint { name: String::new(), pads: vec![pad], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
     let mut edit = FootprintEdit::new(&reference);
     edit.pads = design.footprint_edit(&reference).into_iter().flat_map(|e| e.pads.iter()).filter(|p| p.number == number && p.nth.max(1) == nth.max(1)).map(|p| eda_model::fp_edit::PadEdit { nth: 1, ..p.clone() }).collect();
     let part = eda_model::Part { footprint: Some(String::new()), package: None, ..part.clone() };

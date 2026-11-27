@@ -227,25 +227,29 @@ pub fn board_footprint(design: &eda_model::ir::Design, model: &ConstraintModel, 
     // The footprint-level paste margins are kept as the file wrote them (`FootprintExtra::tokens`: the model has no field for them); a footprint whose record holds no
     // file form has them in its edit (`FootprintEdit::solder_paste_margin`, UI-LEFT P14), as the writer writes them.
     let file = extra.filter(|e| e.holds_file_form());
+    // a part put on the board from the schematic has its library footprint's settings, as the writer writes them (`eda_model::footprint::library_facts_in_effect`)
+    let lib = eda_model::footprint::library_facts_in_effect(extra, &footprint, &eda_model::fp_items_place::written_name(model, part)).cloned();
+    let lib_settings = lib.as_ref().map(|l| &l.settings);
     let overrides = FootprintOverrides {
-        clearance: first.and_then(|f| f.footprint_clearance),
-        solder_mask_margin: extra.and_then(|e| e.solder_mask_margin),
+        clearance: first.and_then(|f| f.footprint_clearance).or(lib_settings.and_then(|l| l.clearance)),
+        solder_mask_margin: extra.and_then(|e| e.solder_mask_margin).or(lib_settings.and_then(|l| l.solder_mask_margin)),
         solder_paste_margin: match file {
             Some(e) => eda_model::lib_keep::kept_mm(&e.tokens, "solder_paste_margin"),
-            None => edit.and_then(|e| e.solder_paste_margin),
+            None => edit.and_then(|e| e.solder_paste_margin).or(lib_settings.and_then(|l| l.solder_paste_margin)),
         },
         solder_paste_margin_ratio: match file {
             Some(e) => eda_model::lib_keep::kept_number(&e.tokens, "solder_paste_margin_ratio").or_else(|| eda_model::lib_keep::kept_number(&e.tokens, "solder_paste_ratio")),
-            None => edit.and_then(|e| e.solder_paste_ratio),
+            None => edit.and_then(|e| e.solder_paste_ratio).or(lib_settings.and_then(|l| l.solder_paste_margin_ratio)),
         },
-        zone_connection: first.and_then(|f| f.footprint_connection),
+        zone_connection: first.and_then(|f| f.footprint_connection).or(lib.as_ref().and_then(|l| l.zone_connection)),
     };
+    let net_tie_groups = eda_model::footprint::net_tie_pad_groups(extra, Some(&footprint)).len();
     let mut pad_overrides = Vec::new();
     for (i, pad) in footprint.pads.iter().enumerate() {
         let facts = design.pad_zone_facts(reference, &name, i, n, &pad.number);
         let pad_edit = edit.and_then(|e| e.pad(&pad.number, footprint.pads[..i].iter().filter(|p| p.number == pad.number).count() as u32 + 1));
         // The pad's own file facts (`PadMaskInfo`), when the board was read from one and the counts still agree.
-        let file_pad = extra.filter(|e| e.pads.len() == n).map(|e| &e.pads[i]);
+        let file_pad = extra.filter(|e| e.pads.len() == n).map(|e| &e.pads[i]).or_else(|| lib.as_ref().filter(|l| l.pads.len() == n).map(|l| &l.pads[i]));
         let o = PadOverrides {
             number: pad.number.clone(),
             clearance: facts.pad_clearance,
@@ -272,8 +276,8 @@ pub fn board_footprint(design: &eda_model::ir::Design, model: &ConstraintModel, 
         attrs,
         overrides,
         pad_overrides,
-        allow_soldermask_bridges: extra.is_some_and(|e| e.allow_soldermask_bridges),
-        net_tie_groups: extra.map_or(0, |e| e.net_tie_pad_groups.len()),
+        allow_soldermask_bridges: extra.is_some_and(|e| e.allow_soldermask_bridges) || lib.as_ref().and_then(|l| l.attributes).is_some_and(|a| a.allow_soldermask_bridges),
+        net_tie_groups,
     })
 }
 

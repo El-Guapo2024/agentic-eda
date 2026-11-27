@@ -80,7 +80,6 @@ fn paste_special_keep_is_the_default_of_a_command_that_leaves_the_mode_out() {
     assert_eq!(c, special("x".into(), p(Nm::ZERO, Nm::ZERO), PasteMode::Remove, true));
     assert_eq!(serde_json::to_value(PasteMode::Unique).unwrap(), "unique");
     assert_eq!(c.subjects(), vec!["paste"]);
-    assert!(!c.clears_routing());
 }
 
 #[test]
@@ -318,30 +317,36 @@ fn the_flip_direction_decides_which_axis_an_item_is_mirrored_across() {
 
 // ------------------------------------------------------------- the routing stays
 
+/// Every verb that puts down, moves, turns, flips, swaps or deletes a footprint leaves the board's tracks, vias and zones as they are: KiCad's edit tools
+/// (`EDIT_TOOL::Move`, `Rotate`, `Flip`, `Swap`, `MoveExact`, `DeleteItems`, `ARRAY_TOOL`) and Place Footprint (`BOARD_EDITOR_CONTROL::PlaceFootprint`,
+/// `BOARD_NETLIST_UPDATER::addNewFootprint`) never delete copper; a connection the move breaks is left for the ratsnest and DRC to report. The CLI's and
+/// the agents' placer verbs (`place`, `place_edge`, `place_region`, `place_at`, `move_to`, `nudge`, `rotate`, `flip`, `swap`) are the same moves.
 #[test]
 fn a_routed_footprint_moved_turned_flipped_or_deleted_leaves_the_routing_in_the_design() {
     let m = model(&["F.Cu", "B.Cu"]);
     let mut d = design();
     d.routing.as_mut().unwrap().tracks.push(track("trk_u1", "F.Cu", &[(mm(31.5), mm(20.0)), (mm(40.0), mm(20.0))]));
     d.routing.as_mut().unwrap().vias.push(via("via_u1", (mm(31.5), mm(20.0)), "F.Cu", "B.Cu"));
-    let b = Board::new(d, &m, mm(0.1), mm(0.3));
+    let routing = d.routing.clone();
     for cmd in [
         Cmd::MoveItems { ids: ids(&["U1"]), dx: mm(5.0), dy: Nm::ZERO },
         Cmd::RotateItems { ids: ids(&["U1"]), pivot: p(mm(30.0), mm(20.0)), angle_millideg: -15_000 },
         Cmd::FlipItems { ids: ids(&["U1"]), pivot: p(mm(30.0), mm(20.0)), direction: FlipDirection::LeftRight },
         Cmd::Rip { part: id("U1") },
-        // Round 6 E6-1: the studio's Swap and Move Exactly are KiCad's edit tools as well.
         Cmd::SwapChain { parts: vec![id("U1"), id("U2")] },
         Cmd::MoveExact { parts: vec![id("U1")], dx: mm(1.0), dy: Nm::ZERO, rotate_millideg: 90_000, pivot: None },
         Cmd::CreateArray { ids: ids(&["U1"]), geometry: ArrayGeometry::Grid { nx: 2, ny: 1, dx: mm(5.0), dy: Nm::ZERO, offset_x: Nm::ZERO, offset_y: Nm::ZERO, centred: false, stagger: 0, stagger_rows: true, horizontal_then_vertical: true, reverse_alternate: false }, arrange: false, reannotate: true, group_positions: Default::default() },
+        // the CLI's and the agents' verbs (bug C: they used to take the whole routing with them)
+        Cmd::MoveTo { part: id("U1"), x: mm(30.0), y: mm(30.0) },
+        Cmd::Nudge { part: id("U1"), dir: Dir::East, steps: 1 },
+        Cmd::Rotate { part: id("U1"), quarter_turns: 1 },
+        Cmd::Flip { part: id("U1") },
+        // a part taken off and put back from the unplaced list
+        Cmd::Batch { cmds: vec![Cmd::Rip { part: id("U1") }, Cmd::PlaceAt { part: id("U1"), x: mm(30.0), y: mm(30.0) }] },
+        Cmd::Batch { cmds: vec![Cmd::Rip { part: id("U1") }, Cmd::PlaceRegion { part: id("U1"), region: Region::Centre }] },
     ] {
-        assert!(!cmd.clears_routing_in(&b), "{cmd:?}");
+        let mut b = Board::new(d.clone(), &m, mm(0.1), mm(0.3));
+        b.apply(&cmd).unwrap_or_else(|e| panic!("{cmd:?}: {e:?}"));
+        assert_eq!(b.design().routing.as_ref().map(|r| (&r.tracks, &r.vias, &r.zones)), routing.as_ref().map(|r| (&r.tracks, &r.vias, &r.zones)), "{cmd:?}");
     }
-    // The verbs of the CLI and the agents answer as they did.
-    assert!(Cmd::Nudge { part: id("U1"), dir: Dir::East, steps: 1 }.clears_routing_in(&b));
-    assert!(Cmd::PlaceAt { part: id("U1"), x: Nm::ZERO, y: Nm::ZERO }.clears_routing_in(&b), "a re-placement of a placed part");
-    // A part put down from the unplaced list moves nothing copper was routed to (E6-1).
-    let mut off = b.design().clone();
-    off.placement.as_mut().unwrap().footprints.retain(|f| f.id != "U1");
-    assert!(!Cmd::PlaceAt { part: id("U1"), x: Nm::ZERO, y: Nm::ZERO }.clears_routing_in(&Board::new(off, &m, mm(0.1), mm(0.3))));
 }

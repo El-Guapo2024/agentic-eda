@@ -397,6 +397,60 @@ pub struct Footprint {
     /// `fp_text user`), in the footprint's frame: [`crate::fp_art`]. Empty for a built-in footprint, and for a design from before this existed.
     #[serde(default, skip_serializing_if = "crate::fp_art::FpArt::is_empty")]
     pub art: crate::fp_art::FpArt,
+    /// What the library footprint says of itself beyond its pads and drawings ([`LibraryFootprintFacts`]): its `(attr ..)`, its net-tie pad groups, its
+    /// clearance and margin overrides, its private layers and jumper settings. `None` for a footprint no library file stands behind (a built-in, an intent's own).
+    /// KiCad's board footprint is a clone of the library's, so a part put on the board from the schematic has all of these (`BOARD_NETLIST_UPDATER::addNewFootprint`
+    /// loads the library footprint whole; `PCB_IO_KICAD_SEXPR::format( const FOOTPRINT* )` writes them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<Box<LibraryFootprintFacts>>,
+}
+
+/// The footprint-level settings of a library footprint ([`Footprint::library`]), as its `.kicad_mod` has them (`PCB_IO_KICAD_SEXPR_PARSER::parseFOOTPRINT_unchecked`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryFootprintFacts {
+    /// `(attr ..)` (`FOOTPRINT::GetAttributes`): the type and the fabrication flags, `allow_soldermask_bridges` among them. `None` when nothing says them (a footprint
+    /// drawn here whose attributes were never set): the board derives them from the pads ([`crate::fp_edit::FootprintAttrs::derived`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<crate::ir::FootprintAttributes>,
+    /// The clearance and margin overrides, private layers, net-tie pad groups and jumper settings (`crate::fp_settings::FootprintSettings`).
+    #[serde(default, skip_serializing_if = "crate::fp_settings::FootprintSettings::is_empty")]
+    pub settings: crate::fp_settings::FootprintSettings,
+    /// `(zone_connect ..)` (`FOOTPRINT::GetLocalZoneConnection`). `None` inherits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_connection: Option<crate::ir::PadConnection>,
+    /// The file draws nothing on `F.CrtYd`/`B.CrtYd`: the board's copy has no courtyard either (KiCad never makes one up; `allow_missing_courtyard` only silences
+    /// DRC's `missing_courtyard`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_courtyard: bool,
+    /// Each pad's file facts beyond its geometry (its layer set's paste and mask, its other layers, its kept tokens: `PadMaskInfo`), in the order of
+    /// [`Footprint::pads`]; empty when unknown. A net tie's pads are on `F.Cu` alone (no mask opening, no paste), and the board's copy keeps that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<crate::ir::PadMaskInfo>,
+}
+
+impl LibraryFootprintFacts {
+    /// `FOOTPRINT::IsNetTie`.
+    pub fn is_net_tie(&self) -> bool {
+        self.settings.is_net_tie()
+    }
+}
+
+/// The library footprint's own settings ([`Footprint::library`]) where the board's footprint takes them: a footprint whose record does not hold its file's forms (a
+/// part put on the board from the schematic has no record; a record read for another footprint, `FootprintExtra::source_name`, is not this one's). `written_name` is
+/// the name the board writes the footprint under ([`crate::fp_items_place::written_name`]). A record of the footprint's own file holds what the file said instead.
+pub fn library_facts_in_effect<'a>(extra: Option<&crate::ir::FootprintExtra>, footprint: &'a Footprint, written_name: &str) -> Option<&'a LibraryFootprintFacts> {
+    footprint.library.as_deref().filter(|_| extra.is_none_or(|e| e.source_name != written_name))
+}
+
+/// The pad groups a board footprint's net tie joins (`FOOTPRINT::GetNetTiePadGroups`): the ones its record holds (a board file's footprint, a library footprint put
+/// on the board whole, an edit), else its library footprint's ([`Footprint::library`]: a part put on the board from the schematic is the library's clone). Empty
+/// for a footprint that is no net tie.
+pub fn net_tie_pad_groups(extra: Option<&crate::ir::FootprintExtra>, footprint: Option<&Footprint>) -> Vec<String> {
+    if let Some(groups) = extra.map(|e| &e.net_tie_pad_groups).filter(|g| !g.is_empty()) {
+        return groups.clone();
+    }
+    footprint.and_then(|f| f.library.as_deref()).filter(|l| l.is_net_tie()).map(|l| l.settings.net_tie_pad_groups.clone()).unwrap_or_default()
 }
 
 /// One `(model "path" (offset (xyz ..)) (scale (xyz ..)) (rotate (xyz ..)))` of a footprint: KiCad's `FP_3DMODEL` (`pcbnew/footprint.h`).
@@ -871,6 +925,7 @@ fn two_pad(name: &str, pitch: Nm, pw: Nm, ph: Nm) -> Footprint {
         courtyard_outlines: vec![],
         models3d: vec![],
         art: Default::default(),
+        library: None,
     }
 }
 
@@ -889,7 +944,7 @@ fn dual_row(name: &str, n: usize, pitch: Nm, col_x: Nm, pw: Nm, ph: Nm) -> Footp
     for i in 0..per_col {
         pads.push(Pad::simple((per_col + i + 1).to_string(), (col_x, y0 + (per_col - 1 - i) as i64 * pitch), (pw, ph), PadShape::RoundRect, PadKind::Smd, None));
     }
-    Footprint { name: name.into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: name.into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 /// Single-row 2.54 mm through-hole header, `n` pins along +x, centred.
@@ -898,7 +953,7 @@ fn pin_header(name: &str, n: usize) -> Footprint {
     let pads = (0..n)
         .map(|i| Pad::simple((i + 1).to_string(), (x0 + i as i64 * Nm::new(2_540_000), Nm::ZERO), (Nm::new(1_700_000), Nm::new(1_700_000)), if i == 0 { PadShape::Rect } else { PadShape::Circle }, PadKind::ThroughHole, Some(Nm::new(1_000_000))))
         .collect();
-    Footprint { name: name.into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: name.into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 /// All fixed-key built-ins (excludes the generic `PINHEADER-N` family, which
@@ -943,6 +998,7 @@ pub fn builtin(name: &str) -> Option<Footprint> {
             courtyard_outlines: vec![],
             models3d: vec![],
             art: Default::default(),
+            library: None,
         },
         // Package_TO_SOT_SMD.pretty/SOT-23-5.kicad_mod / SOT-23-6.kicad_mod:
         // both columns at x = ∓1.1375mm, pitch 0.95mm. SOT-23-5 omits the
@@ -979,6 +1035,7 @@ pub fn builtin(name: &str) -> Option<Footprint> {
             courtyard_outlines: vec![],
             models3d: vec![],
             art: Default::default(),
+            library: None,
         },
         // Package_SO.pretty SOIC-8/14/16_3.9x*mm_P1.27mm.
         "SOIC-8" => dual_row(&key, 8, Nm::new(1_270_000), Nm::new(2_475_000), Nm::new(1_950_000), Nm::new(600_000)),
@@ -1385,7 +1442,7 @@ mod tests {
     #[test]
     fn an_off_centre_courtyard_gives_kicads_box_not_a_symmetric_one() {
         let ring = vec![(Nm::new(-1_770_000), Nm::new(-1_770_000)), (Nm::new(1_770_000), Nm::new(-1_770_000)), (Nm::new(1_770_000), Nm::new(9_390_000)), (Nm::new(-1_770_000), Nm::new(9_390_000))];
-        let header = Footprint { name: "HDR".into(), pads: vec![Pad::simple("1", (Nm::ZERO, Nm::ZERO), (Nm::new(1_700_000), Nm::new(1_700_000)), PadShape::Rect, PadKind::ThroughHole, None)], courtyard: Some((Nm::new(1_770_000), Nm::new(9_390_000))), model: None, courtyard_outlines: vec![ring], models3d: vec![], art: Default::default() };
+        let header = Footprint { name: "HDR".into(), pads: vec![Pad::simple("1", (Nm::ZERO, Nm::ZERO), (Nm::new(1_700_000), Nm::new(1_700_000)), PadShape::Rect, PadKind::ThroughHole, None)], courtyard: Some((Nm::new(1_770_000), Nm::new(9_390_000))), model: None, courtyard_outlines: vec![ring], models3d: vec![], art: Default::default(), library: None };
         let (model, part) = part_with("HDR", header);
         let (x, y) = (Nm::new(10_000_000), Nm::new(10_000_000));
         // grown by half the 0.05 mm courtyard line (r2-pcb-edit R8: `PCB_SHAPE::GetBoundingBox` counts the stroke)
@@ -1404,7 +1461,7 @@ mod tests {
         // footprint, must present the same board-space extent as an
         // unrotated pad inside a footprint rotated 90 degrees: rotation
         // composes additively regardless of which side contributes it.
-        let mut fp = Footprint { name: "T".into(), pads: vec![Pad::simple("1", (Nm::ZERO, Nm::ZERO), (Nm::new(2_000_000), Nm::new(800_000)), PadShape::Rect, PadKind::Smd, None)], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let mut fp = Footprint { name: "T".into(), pads: vec![Pad::simple("1", (Nm::ZERO, Nm::ZERO), (Nm::new(2_000_000), Nm::new(800_000)), PadShape::Rect, PadKind::Smd, None)], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         fp.pads[0].rot = 90_000;
         let (model, part) = part_with("T", fp.clone());
         let via_pad_rot = placed_pads(&model, &part, &fp_instance(0, Side::Top)).unwrap();
@@ -1435,6 +1492,7 @@ mod tests {
             courtyard_outlines: vec![],
             models3d: vec![],
             art: Default::default(),
+            library: None,
         };
         let (model, part) = part_with("CONN", shield);
         let pads = placed_pads(&model, &part, &fp_instance(0, Side::Top)).unwrap();
@@ -1458,6 +1516,7 @@ mod tests {
             courtyard_outlines: vec![],
             models3d: vec![],
             art: Default::default(),
+            library: None,
         };
         let (model, part) = part_with("T", fp);
         let pads = placed_pads(&model, &part, &fp_instance(0, Side::Top)).unwrap();

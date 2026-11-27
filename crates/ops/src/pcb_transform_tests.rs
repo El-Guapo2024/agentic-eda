@@ -18,7 +18,7 @@ pub(super) fn id(s: &str) -> String {
 /// Three pads, none on an axis of symmetry, so a mirror image cannot be mistaken for the original.
 pub(super) fn lopsided() -> Footprint {
     let pad = |n: &str, at: (Nm, Nm)| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at, size: (mm(0.6), mm(0.6)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-    Footprint { name: "LOPSIDED".into(), pads: vec![pad("1", (mm(-1.5), mm(-0.6))), pad("2", (mm(1.5), Nm::ZERO)), pad("3", (mm(-1.5), mm(0.7)))], courtyard: Some((mm(4.0), mm(2.4))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: "LOPSIDED".into(), pads: vec![pad("1", (mm(-1.5), mm(-0.6))), pad("2", (mm(1.5), Nm::ZERO)), pad("3", (mm(-1.5), mm(0.7)))], courtyard: Some((mm(4.0), mm(2.4))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 pub(super) fn part(r: &str) -> Part {
@@ -611,35 +611,6 @@ fn flipping_a_footprint_twice_gives_it_back_and_swaps_its_label_side_both_ways()
 }
 
 // ------------------------------------------------------------ the routing
-
-/// `EDIT_TOOL::Move` / `Rotate` / `Flip` / `DeleteItems` act on the items they were given: the copper routed to a footprint's pads stays where
-/// it is (GAPS.md item 8, "a footprint with copper routed to its pads still clears the routing when edited" -- no longer). The older verbs of the
-/// CLI and the agents keep their answer.
-#[test]
-fn the_edit_tools_never_clear_the_routing_even_of_a_footprint_with_copper_on_its_pads() {
-    let m = model(&["F.Cu", "B.Cu"]);
-    // U1's pad 2 sits at (31 500, 20 000): a track runs into it, and a via sits on it.
-    let mut routed = design();
-    routed.routing.as_mut().unwrap().tracks.push(track("trk_u1", "F.Cu", &[(mm(31.5), mm(20.0)), (mm(40.0), mm(20.0))]));
-    routed.routing.as_mut().unwrap().vias.push(via("via_u1", (mm(31.5), mm(20.0)), "F.Cu", "B.Cu"));
-    let b = Board::new(routed.clone(), &m, mm(0.1), mm(0.3));
-
-    let move_u1 = Cmd::MoveItems { ids: ids(&["trk_a", "U1"]), dx: Nm::new(1), dy: Nm::new(1) };
-    assert!(!move_u1.clears_routing_in(&b), "a footprint with a track on its pad moves without the routing");
-    assert!(!Cmd::RotateItems { ids: ids(&["U1"]), pivot: p(Nm::ZERO, Nm::ZERO), angle_millideg: 15_000 }.clears_routing_in(&b));
-    assert!(!Cmd::FlipItems { ids: ids(&["U1"]), pivot: p(Nm::ZERO, Nm::ZERO), direction: FlipDirection::TopBottom }.clears_routing_in(&b));
-    assert!(!Cmd::Rip { part: id("U1") }.clears_routing_in(&b), "deleting a routed footprint leaves its copper");
-    assert!(!Cmd::Batch { cmds: vec![move_u1.clone()] }.clears_routing_in(&b));
-    assert!(!Cmd::InGroup { group: id("grp_a"), cmd: Box::new(move_u1) }.clears_routing_in(&b));
-    // A group moves its footprint members the same way.
-    let mut with_group = routed;
-    with_group.drawings.as_mut().unwrap().groups.push(Group { id: "grp_a".into(), name: String::new(), member_ids: ids(&["trk_a", "U1"]), design_block: String::new() });
-    assert!(!Cmd::MoveItems { ids: ids(&["grp_a"]), dx: Nm::new(1), dy: Nm::new(1) }.clears_routing_in(&Board::new(with_group, &m, mm(0.1), mm(0.3))));
-    // The old verbs keep their old answer: a placement made there is followed by a new routing.
-    assert!(Cmd::MoveTo { part: id("U2"), x: Nm::ZERO, y: Nm::ZERO }.clears_routing_in(&b));
-    assert!(Cmd::Rotate { part: id("U2"), quarter_turns: 1 }.clears_routing_in(&b));
-    assert!(Cmd::Flip { part: id("U2") }.clears_routing_in(&b));
-}
 
 #[test]
 fn moving_turning_flipping_and_deleting_a_routed_footprint_leave_every_track_and_via_as_they_were() {

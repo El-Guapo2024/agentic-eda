@@ -397,8 +397,11 @@ impl<'a> RuleBoard<'a> {
 
     /// The nets (by name) a pad of a net-tie footprint may touch: every pad of its group, its own included (`FOOTPRINT::BuildNetTieCache`).
     fn net_tie_nets(&self, p: &DrcPad) -> Vec<String> {
-        let Some(extra) = self.design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == p.footprint_ref)) else { return Vec::new() };
-        for group in &extra.net_tie_pad_groups {
+        // its record's groups, else its library footprint's (`eda_model::footprint::net_tie_pad_groups`)
+        let extra = self.design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == p.footprint_ref));
+        let footprint = self.model.part(&p.footprint_ref).and_then(|part| self.model.footprint_of(part));
+        let groups = eda_model::footprint::net_tie_pad_groups(extra, footprint.as_ref());
+        for group in &groups {
             let numbers: Vec<&str> = group.split(',').map(str::trim).collect();
             if !numbers.contains(&p.number.as_str()) {
                 continue;

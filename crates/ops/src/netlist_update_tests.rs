@@ -10,7 +10,7 @@ use eda_model::{ConstraintModel, Footprint, Net, Pad, Pin, PinKind};
 
 fn pads(name: &str, numbers: &[&str]) -> Footprint {
     let pad = |n: &str, i: usize| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (mm(i as f64 * 2.0 - 3.0), Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-    Footprint { name: name.into(), pads: numbers.iter().enumerate().map(|(i, n)| pad(n, i)).collect(), courtyard: Some((mm(8.0), mm(3.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: name.into(), pads: numbers.iter().enumerate().map(|(i, n)| pad(n, i)).collect(), courtyard: Some((mm(8.0), mm(3.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 fn part(r: &str, value: &str) -> Part {
