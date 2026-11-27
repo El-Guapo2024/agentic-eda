@@ -17,16 +17,18 @@
 //! the outline keeps copper the gates' edge clearance away, so does each
 //! cutout of the board (a hole of the Edge.Cuts outline, a keep-out on every
 //! signal layer as KiCad's own export writes it: `board_cutouts`), the strips
-//! between adjacent SMD pads of a part and the refdes labels are
-//! keep-outs, as the gates want them, and traces keep their class's
-//! width into narrow pins. Every clearance carries a small margin for the
+//! between adjacent SMD pads of a part are keep-outs, as the gates want
+//! them, and traces keep their class's width into narrow pins. Silkscreen
+//! (a reference designator's label) is no obstacle: KiCad's Specctra
+//! export (`specctra_export.cpp`) writes keep-outs only for copper-less
+//! holes, rule areas and the board's cutouts, never for text. Every clearance carries a small margin for the
 //! rounding to whole µm on the way back.
 
 use eda_model::units::Nm;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use eda_model::footprint::{placed_pads, placed_refdes_box, PlacedPad};
+use eda_model::footprint::{placed_pads, PlacedPad};
 use eda_model::outline::MAX_ERROR_NM;
 use eda_model::ir::{Design, Point as IrPoint, RoutingSection, Side, Track, Via as IrVia};
 use eda_model::{BoardRules, ConstraintModel};
@@ -445,8 +447,8 @@ fn closed(ring: &[IrPoint]) -> Vec<IrPoint> {
     r
 }
 
-/// A keep-out for traces and vias on one layer: a refdes label, or the
-/// strip between two SMD pads of one footprint. µm, `(x0, y0, x1, y1)`.
+/// A keep-out for traces and vias on one layer: the strip between two SMD
+/// pads of one footprint. µm, `(x0, y0, x1, y1)`.
 struct PlanKeepout {
     layer: usize,
     rect: (Nm, Nm, Nm, Nm),
@@ -537,8 +539,7 @@ struct Plan {
     nets: Vec<PlanNet>,
     /// The classes with a net: the default class, then the rules' own.
     classes: Vec<PlanClass>,
-    /// In the order the DSN lists them: by footprint, its pad strips then
-    /// its label.
+    /// In the order the DSN lists them: by footprint, its pad strips.
     keepouts: Vec<PlanKeepout>,
     /// The rule areas, per copper layer each is on, in the design's order:
     /// after the keep-outs, as KiCad writes them after the footprints'.
@@ -627,9 +628,6 @@ impl Plan {
             let side_layer = if fp.side == Side::Top { 0 } else { layer_count - 1 };
             for strip in pad_gap_strips(&pads, rules.tuning.between_pads_max_gap_nm) {
                 keep_out(side_layer, strip);
-            }
-            if let Some(label) = placed_refdes_box(model, &placement.outline, part, fp) {
-                keep_out(side_layer, label);
             }
             let mut seen: BTreeMap<String, usize> = BTreeMap::new();
             let mut pins = Vec::new();
@@ -2472,6 +2470,24 @@ mod tests {
         assert!(routed.unrouted.is_empty(), "the route goes round: {:?}", routed.unrouted);
         let (least, inside) = copper_to_ring(&routed.routing, &cut);
         assert!(!inside && least >= 500_000.0 - 1_000.0, "copper {least} nm from the cutout's rim: {:?}", routed.routing.tracks);
+    }
+
+    /// A reference designator's label is silkscreen, no copper obstacle: KiCad's Specctra export writes no keep-out for text
+    /// (`specctra_export.cpp` keeps out copper-less holes, rule areas and the board's cutouts only), so neither the DSN nor the board has
+    /// one for a part's label.
+    #[test]
+    fn a_refdes_label_is_no_keepout() {
+        let (design, model) = two_pads_with_cutouts(Vec::new());
+        let placement = design.placement.as_ref().unwrap();
+        for fp in &placement.footprints {
+            let part = model.part(&fp.id).unwrap();
+            assert!(eda_model::footprint::placed_refdes_box(&model, &placement.outline, part, fp).is_some(), "{} has a label", fp.id);
+        }
+        let plan = Plan::of(&design, &model, &model.board).unwrap();
+        assert!(plan.keepouts.is_empty(), "no keep-out for a label: {:?}", plan.keepouts.iter().map(|k| k.rect).collect::<Vec<_>>());
+        assert!(!to_dsn(&design, &model, &model.board).unwrap().contains("(keepout \"\" (rect"));
+        let board = board_from_design(&design, &model, &model.board).unwrap();
+        assert!(!board.items.iter().any(|i| matches!(i.kind, ItemKind::Area { kind: AreaKind::Keepout, .. })), "no keep-out area on the board");
     }
 
     /// A round cutout (an Edge.Cuts circle, flattened as `ConvertOutlineToPolygon` flattens it) holds the route off as a rectangle does.

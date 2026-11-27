@@ -787,7 +787,11 @@ pub fn refdes_box(model: &ConstraintModel, pl: &eda_model::ir::PlacementSection,
 ///   its pads. Through-hole pin rows are exempt: routing between header
 ///   pins is standard practice.
 /// - `routing_over_refdes`: a track on a part's own side crossing the
-///   refdes label box the judge renders above the courtyard.
+///   refdes label box the judge renders above the courtyard. A warning,
+///   not a failure: silkscreen over a track is no fault in KiCad (its
+///   `silk_over_copper` is silk over exposed copper, kicad-cli's), and the
+///   router no longer keeps tracks out of labels, as KiCad's Specctra
+///   export writes no keep-out for text.
 fn check_workmanship(
     design: &Design,
     model: &ConstraintModel,
@@ -927,13 +931,13 @@ fn check_workmanship(
             let half = (t.width / 2).as_f64();
             if t.pts.windows(2).any(|w| seg_rect_dist(w[0], w[1], &bx) - half < 0.0) {
                 n_refdes += 1;
-                out.push(CheckResult::fail("routing_over_refdes", format!("{}#{ti}/{}", t.net, fp.id), "track runs under the refdes label (max 0)"));
+                out.push(CheckResult { status: eda_model::CheckStatus::Warn, ..CheckResult::fail("routing_over_refdes", format!("{}#{ti}/{}", t.net, fp.id), "track runs under the refdes label") });
             }
         }
         for (vi, v) in rt.vias.iter().enumerate() {
             if bx.gap(&Rect::centered(v.at, (Nm::ZERO, Nm::ZERO))) - (v.diameter / 2).as_f64() < 0.0 {
                 n_refdes += 1;
-                out.push(CheckResult::fail("routing_over_refdes", format!("via:{}#{vi}/{}", v.net, fp.id), "via sits under the refdes label (max 0)"));
+                out.push(CheckResult { status: eda_model::CheckStatus::Warn, ..CheckResult::fail("routing_over_refdes", format!("via:{}#{vi}/{}", v.net, fp.id), "via sits under the refdes label") });
             }
         }
     }
@@ -1597,7 +1601,7 @@ mod tests {
     }
 
     #[test]
-    fn over_refdes_fails_when_track_runs_under_the_label() {
+    fn over_refdes_warns_when_track_runs_under_the_label() {
         let (d0, m) = wfixture(clean_routing());
         let pl = d0.placement.as_ref().unwrap();
         let (bx, _) = refdes_box(&m, pl, &pl.footprints[1]).unwrap();
@@ -1605,7 +1609,9 @@ mod tests {
         let mut rt = clean_routing();
         rt.tracks.push(track("B", &[(mm(7.0), y), (mm(13.0), y)]));
         let (d, m) = wfixture(rt);
-        assert_eq!(fails(&d, &m, "routing_over_refdes").len(), 1);
+        assert!(fails(&d, &m, "routing_over_refdes").is_empty(), "silkscreen over a track is no failure");
+        let warns: Vec<_> = check_routing(&d, &m).into_iter().filter(|c| c.check == "routing_over_refdes" && c.status == CheckStatus::Warn).collect();
+        assert_eq!(warns.len(), 1);
     }
 
     // ---------------------------------------------- clearance is measured to the pad's exact outline
