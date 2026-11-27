@@ -6,6 +6,7 @@
 //!   cargo run --release -p eda-freeroute --example pass1 -- design.json intent.yaml [passes] [board.dsn]
 //!
 //! `PASS1_ITEMS=1` lists each item's result and the traces it found;
+//! `PASS1_V19=1` prices vias as FreeRouting v1.9 does (no SMD-net discount).
 //!
 //! Prints one line per item (id, net, result, ripped, ms), then the pass's
 //! counts and the connections still missing (`RatsNest.incomplete_count`,
@@ -28,6 +29,8 @@ fn main() {
     }
     let board = board_from_design(&design, &model, &model.board).expect("a board");
     let mut rb = RoutingBoard::new(board);
+    // As `route_design` routes; PASS1_V19=1 for FreeRouting v1.9's via price.
+    rb.smd_via_discount = std::env::var_os("PASS1_V19").is_none();
     println!("start: incomplete {}", incomplete_count(&rb));
     let verbose = std::env::var_os("PASS1_ITEMS").is_some();
     for pass_no in 1..=passes {

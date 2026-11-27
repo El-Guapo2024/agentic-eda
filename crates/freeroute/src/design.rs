@@ -1606,6 +1606,12 @@ fn route_board(plan: &Plan, board: &Board, max_passes: i32, progress: Option<std
         }
     }
     let mut rb = RoutingBoard::new(board);
+    // FreeRouting 2.x's via price for SMD-only nets, as KiCad users' FreeRouting
+    // routes: on the DSN `to_dsn` writes, the first connection FreeRouting
+    // 2.5.0 routes differently from v1.9 (and the port) is the first one
+    // this changes, and with it the port's first pass on the boards of
+    // tests/design comes to within a connection or two of 2.5.0's.
+    rb.smd_via_discount = true;
     crate::autoroute::batch::progress(|| format!("board: {} item(s)", rb.board.items.len()));
     rb.progress = progress;
     let mut passes = route_pour_nets(&mut rb, plan, &first, max_passes);
