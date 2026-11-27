@@ -748,6 +748,31 @@ pub struct RoutingTuning {
     /// trace for fewer vias and less copper; it stops sooner once a pass
     /// improves the board too little. 0 skips it.
     pub optimizer_passes: u32,
+    /// The autoroute treats each copper zone of the design as an obstacle
+    /// to the other nets, which then keep their clearance from it instead
+    /// of crossing it; the zone's own net still connects to it. This is
+    /// FreeRouting's Route Parameter "ignore conduction areas" switched off
+    /// (`RoutingBoard.change_conduction_is_obstacle`), for the design's
+    /// zones only: the intent's whole-board pours (`BoardRules::pours`) stay
+    /// crossable, as their backbone pass expects, and so does a plane (a
+    /// zone on a layer typed `power`), whose layer is out of routing and
+    /// which the other nets' vias pass through.
+    ///
+    /// On by default, unlike FreeRouting (whose CLI always lets other nets
+    /// cross a zone, `BoardRules.ignoreConduction`): on a real board
+    /// (`docs/parity/findings/dog-board-todo.md` item 12) signals routed
+    /// across power pours cut them into islands -- an I2C line across the
+    /// only copper between a servo shunt and its buck output. KiCad has no
+    /// such switch: its Specctra export leaves the choice to FreeRouting.
+    /// Off: other nets cross a zone and the refill flows round them.
+    /// Written only when off, so an intent written before it reads and
+    /// writes back the same.
+    #[serde(skip_serializing_if = "routing_tuning_is_true")]
+    pub zones_are_obstacles: bool,
+}
+
+fn routing_tuning_is_true(b: &bool) -> bool {
+    *b
 }
 
 /// KiCad's default board-setup copper-to-edge clearance, which
@@ -772,7 +797,7 @@ impl RoutingTuning {
 }
 impl Default for RoutingTuning {
     fn default() -> Self {
-        RoutingTuning { edge_clearance_nm: Nm::new(500_000), between_pads_max_gap_nm: Nm::new(2_000_000), preflight_reach_cells: 2000, optimizer_passes: 10 }
+        RoutingTuning { edge_clearance_nm: Nm::new(500_000), between_pads_max_gap_nm: Nm::new(2_000_000), preflight_reach_cells: 2000, optimizer_passes: 10, zones_are_obstacles: true }
     }
 }
 

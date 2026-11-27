@@ -52,6 +52,57 @@ const PAGE: &str = include_str!("studio.html");
 /// run ended.
 type Job = Arc<Mutex<String>>;
 
+/// The autoroute run of each open board, by its folder: how far the run under way (or the last one) has got, and where `POST
+/// /api/route/stop` asks it to stop (FreeRouting's status line and stop button). Apart from [`Job`], whose text is part of the version
+/// the page polls: progress moving on is not a new board.
+static ROUTE_RUNS: Mutex<Vec<(PathBuf, Arc<eda::RouteProgress>)>> = Mutex::new(Vec::new());
+
+/// A new run's progress for the board in `dir`, in place of the last one's.
+fn start_route_run(dir: &Path) -> Arc<eda::RouteProgress> {
+    let p = Arc::new(eda::RouteProgress::default());
+    let mut runs = ROUTE_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    runs.retain(|(d, _)| d != dir);
+    runs.push((dir.to_path_buf(), p.clone()));
+    p
+}
+
+fn route_run(dir: &Path) -> Option<Arc<eda::RouteProgress>> {
+    ROUTE_RUNS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(d, _)| d == dir).map(|(_, p)| p.clone())
+}
+
+/// `/api/state`'s `route_progress`: the board's autoroute run as it stands -- its stage, the pass, the pass's items done of how many,
+/// the connections routed and not routed, the optimizer's improvements, the seconds since it started, and whether a stop was asked
+/// for -- or null when the board has not been routed since the studio opened it.
+fn route_progress_json(dir: &Path) -> Value {
+    let Some(p) = route_run(dir) else { return Value::Null };
+    let s = p.snapshot();
+    json!({
+        "stage": s.stage,
+        "pass": s.pass_no,
+        "items": s.items,
+        "done": s.done,
+        "routed": s.routed,
+        "not_routed": s.not_routed,
+        "improved": s.improved,
+        "elapsed_s": (s.elapsed.as_secs_f64() * 10.0).round() / 10.0,
+        "stopping": s.stopping,
+    })
+}
+
+/// The last autoroute run's result on each open board, by its folder (`/api/state`'s `route_result`): a staged run's added and removed
+/// ids and its before/after counts (`route_stage::route_staged`), or a plain run's summary.
+static ROUTE_RESULTS: Mutex<Vec<(PathBuf, Value)>> = Mutex::new(Vec::new());
+
+fn set_route_result(dir: &Path, v: Value) {
+    let mut r = ROUTE_RESULTS.lock().unwrap_or_else(|e| e.into_inner());
+    r.retain(|(d, _)| d != dir);
+    r.push((dir.to_path_buf(), v));
+}
+
+fn route_result(dir: &Path) -> Value {
+    ROUTE_RESULTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(d, _)| d == dir).map_or(Value::Null, |(_, v)| v.clone())
+}
+
 /// Where the built React UI lives, in precedence order: `--ui <dir>`,
 /// then `EDA_STUDIO_UI`, then the workspace-relative `web/studio/dist`
 /// this binary was compiled from. `None` from [`built_ui`] means none of
@@ -1338,23 +1389,59 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
             respond(stream, "200 OK", "application/json", reply.to_string().as_bytes())
         }
         ("POST", "/api/route") => {
+            // `{}` routes the board afresh; `nets` / `keep_existing` / `window_mm` / `width_override` make a staged run (`route_stage`).
+            let req = match crate::route_stage::RouteRequest::from_json(&body) {
+                Ok(r) => r,
+                Err(e) => return respond(stream, "400 Bad Request", "application/json", json!({ "ok": false, "message": e }).to_string().as_bytes()),
+            };
             let mut j = job.lock().map_err(|e| e.to_string())?;
             if *j == "running" {
                 return respond(stream, "409 Conflict", "application/json", json!({ "ok": false, "message": "already routing" }).to_string().as_bytes());
             }
             *j = "running".into();
             drop(j);
-            let (dir, job) = (dir.to_path_buf(), job.clone());
+            let progress = start_route_run(dir);
+            set_route_result(dir, Value::Null);
+            let (dir, job, lane) = (dir.to_path_buf(), job.clone(), lane.clone());
             std::thread::spawn(move || {
-                let end = match board::route_board(&dir, "ui") {
-                    Ok(s) => s,
-                    Err(e) => format!("route failed: {}", board::reasons(&e)),
+                let r = if req.is_staged() {
+                    // the DRC before and after, when asked, through the kicad-cli lane like any other kicad-cli run
+                    let drc = |d: &Path| {
+                        let opts = eda_kicad_engine::DrcOptions { refill_zones: true, schematic_parity: false, all_track_errors: false };
+                        lane.run(&format!("{} route drc", d.display()), || String::new(), || crate::kicad_engine::drc_with_options(d, opts).unwrap_or_else(|e| json!({ "error": board::reasons(&e) })))
+                    };
+                    crate::route_stage::route_staged(&dir, "ui", &req, Some(progress), &drc).map(|v| (v["summary"].as_str().unwrap_or("").to_string(), v))
+                } else {
+                    board::route_board_with(&dir, "ui", req.max_passes, req.zones_are_obstacles, Some(progress)).map(|s| (s.clone(), json!({ "ok": true, "staged": false, "summary": s })))
+                };
+                let end = match r {
+                    Ok((s, v)) => {
+                        set_route_result(&dir, v);
+                        s
+                    }
+                    Err(e) => {
+                        set_route_result(&dir, json!({ "ok": false, "message": board::reasons(&e) }));
+                        format!("route failed: {}", board::reasons(&e))
+                    }
                 };
                 if let Ok(mut j) = job.lock() {
                     *j = end;
                 }
             });
             respond(stream, "200 OK", "application/json", json!({ "ok": true, "message": "routing" }).to_string().as_bytes())
+        }
+        // The autoroute's stop button: the item being routed finishes, the rescue passes and the optimizer are skipped, and the board is
+        // kept as routed so far (FreeRouting's stop leaves the board as it is).
+        ("POST", "/api/route/stop") => {
+            let running = job.lock().map(|j| *j == "running").unwrap_or(false);
+            let reply = match route_run(dir).filter(|_| running) {
+                Some(p) => {
+                    p.request_stop();
+                    json!({ "ok": true, "message": "stopping" })
+                }
+                None => json!({ "ok": false, "message": "not routing" }),
+            };
+            respond(stream, "200 OK", "application/json", reply.to_string().as_bytes())
         }
         // Interactive router (gap #7): one session lives in `route_session`
         // across this whole sequence of calls -- see `route_api`'s doc
@@ -2090,6 +2177,10 @@ pub(crate) fn state_in(dir: &Path, job: &Job, clock: eda_model::text_vars::Clock
         "activity": activity,
         "job": job.lock().map(|j| j.clone()).unwrap_or_default(),
     });
+    // The autoroute run's progress beside `job` (`route_progress_json`), set apart for the same reason
+    state["route_progress"] = route_progress_json(dir);
+    // and the last run's result: a staged run's added and removed ids and its counts before and after
+    state["route_result"] = route_result(dir);
     // Schematic Setup > Net Classes' columns of the board's classes (wire and bus widths, colour, line style), by class name -- set apart, the `json!` above being
     // at the macro's recursion limit
     state["board_rules"]["net_class_schematic"] = json!(model.board.net_class_schematic);
@@ -3764,6 +3855,35 @@ mod tests {
         eda_kicad::zone_fills::forget(&dir);
         assert_ne!(version_string(&dir, &job), kept, "and forgotten");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `POST /api/route`'s body: `{}` or nothing keeps the router's own passes, `max_passes` caps them, anything else is refused.
+    #[test]
+    fn a_route_request_takes_max_passes() {
+        let passes = |b: &[u8]| crate::route_stage::RouteRequest::from_json(b).map(|r| r.max_passes);
+        assert_eq!(passes(b""), Ok(None));
+        assert_eq!(passes(b"{}"), Ok(None));
+        assert_eq!(passes(br#"{"max_passes": null}"#), Ok(None));
+        assert_eq!(passes(br#"{"max_passes": 3}"#), Ok(Some(3)));
+        for bad in [&br#"{"max_passes": 0}"#[..], br#"{"max_passes": 2.5}"#, br#"{"max_passes": "3"}"#, b"max_passes=3"] {
+            assert!(passes(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// `route_progress` is null until the board is routed, then the run's progress; a new run replaces the last one's, and a stop asked of
+    /// it shows.
+    #[test]
+    fn the_route_progress_is_the_boards_last_run() {
+        let dir = std::env::temp_dir().join(format!("eda_studio_route_progress_{}", std::process::id()));
+        assert_eq!(route_progress_json(&dir), Value::Null);
+        let first = start_route_run(&dir);
+        let j = route_progress_json(&dir);
+        assert_eq!((j["stage"].as_str(), j["pass"].as_i64(), j["stopping"].as_bool()), (Some("starting"), Some(0), Some(false)), "{j}");
+        let second = start_route_run(&dir);
+        assert!(!Arc::ptr_eq(&first, &second));
+        route_run(&dir).unwrap().request_stop();
+        assert!(second.stop_requested() && !first.stop_requested(), "the stop reaches the run under way");
+        assert_eq!(route_progress_json(&dir)["stopping"], true);
     }
 
     /// The 3D export draws copper on a net the netlist no longer names (a net renamed after the board was routed) instead of refusing the board.

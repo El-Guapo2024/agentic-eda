@@ -1,0 +1,453 @@
+//! Staged autoroute runs: `POST /api/route` and `eda board route` with a set of nets, the existing copper kept, a rip-up window round the
+//! missing connections and width overrides (`docs/parity/findings/dog-board-todo.md` item 11; CLAUDE.md "Routing a board", step 5).
+//!
+//! KiCad has no staged autoroute: its interactive router works net by net ("Route Selected"), and its FreeRouting round trip (Specctra
+//! export, FreeRouting, session import) replaces the whole routing. What is here follows FreeRouting's own means, as the router port has
+//! them (`eda_freeroute::design::Stage`): existing wires fixed (`fix`) or free (`route`), only the selected nets autorouted
+//! (`SelectedItemState.autoroute`), unfinished other nets ignored by the autorouter. The run's result is one undo step -- a
+//! `Cmd::CommitRoute` of the copper it laid and the ids of what it ripped up -- and the response names both, with the unconnected count
+//! before and after (and, when asked, kicad-cli's DRC counts) so a client can undo a run that made the board worse.
+
+use crate::board;
+use eda_model::units::Nm;
+use eda_model::CheckResult;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// What a `POST /api/route` body (or `eda board route`'s flags) asks for. `{}` routes the board afresh, as before.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct RouteRequest {
+    /// The batch passes at most (`max_passes`).
+    pub max_passes: Option<i32>,
+    /// Route only these nets (`nets`); every other net's pads and copper are obstacles.
+    pub nets: Option<Vec<String>>,
+    /// Every existing track and via is fixed, except those in the rip-up window (`keep_existing`).
+    pub keep_existing: bool,
+    /// The rip-up window: the box round each missing connection of the stage's nets, grown by this many mm (`window_mm`). Copper inside
+    /// it, of the stage's nets or of a finished net, may be ripped up and routed again.
+    pub window_mm: Option<f64>,
+    /// Nets routed at a width of their own, nm (`width_override: {net: nm}`).
+    pub width_override: BTreeMap<String, Nm>,
+    /// Overrides `RoutingTuning::zones_are_obstacles` for this run (`zones_are_obstacles`).
+    pub zones_are_obstacles: Option<bool>,
+    /// Run kicad-cli's DRC (zones refilled) before and after, and report its counts (`drc`).
+    pub drc: bool,
+    /// The optimizer's passes for this run in place of the tuning's (`optimizer_passes`, 0 skips it). On a dense board one optimizer
+    /// pass over a staged run's free copper can take minutes.
+    pub optimizer_passes: Option<i32>,
+    /// Leave the board as it was when the run would leave more connections missing than it found (`discard_if_worse`): the routed board's
+    /// unconnected count is taken before anything is applied. CLAUDE.md's "keep a run only if DRC improves", on the unconnected count;
+    /// the DRC counts (`drc`) are only reported, as they need the board applied.
+    pub discard_if_worse: bool,
+}
+
+impl RouteRequest {
+    /// Whether the run keeps the board's copper and routes on top of it.
+    pub fn is_staged(&self) -> bool {
+        self.nets.is_some() || self.keep_existing
+    }
+
+    /// The request in a `POST /api/route` body: `{}` (or no body) for a plain run.
+    pub fn from_json(body: &[u8]) -> Result<RouteRequest, String> {
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(RouteRequest::default());
+        }
+        let req: Value = serde_json::from_slice(body).map_err(|e| format!("the request is not JSON: {e}"))?;
+        let Some(obj) = req.as_object() else { return Err("the request must be a JSON object".into()) };
+        let mut out = RouteRequest::default();
+        for (k, v) in obj {
+            if v.is_null() {
+                continue;
+            }
+            match k.as_str() {
+                "max_passes" => match v.as_i64() {
+                    Some(n) if (1..=i64::from(i32::MAX)).contains(&n) => out.max_passes = Some(n as i32),
+                    _ => return Err(format!("max_passes must be a whole number from 1, not {v}")),
+                },
+                "nets" => {
+                    let names: Option<Vec<String>> = v.as_array().map(|a| a.iter().map(|n| n.as_str().map(String::from)).collect()).flatten();
+                    match names {
+                        Some(n) if !n.is_empty() => out.nets = Some(n),
+                        _ => return Err(format!("nets must be a list of net names, not {v}")),
+                    }
+                }
+                "keep_existing" => out.keep_existing = v.as_bool().ok_or_else(|| format!("keep_existing must be true or false, not {v}"))?,
+                "window_mm" => match v.as_f64() {
+                    Some(w) if w >= 0.0 && w.is_finite() => out.window_mm = Some(w),
+                    _ => return Err(format!("window_mm must be a length in mm from 0, not {v}")),
+                },
+                "width_override" => {
+                    let Some(m) = v.as_object() else { return Err(format!("width_override must map net names to widths in nm, not {v}")) };
+                    for (net, w) in m {
+                        match w.as_f64() {
+                            Some(w) if w >= 1.0 && w.fract() == 0.0 && w <= i64::MAX as f64 => out.width_override.insert(net.clone(), Nm::new(w as i64)),
+                            _ => return Err(format!("width_override for {net} must be a whole number of nm from 1, not {w}")),
+                        };
+                    }
+                }
+                "zones_are_obstacles" => out.zones_are_obstacles = Some(v.as_bool().ok_or_else(|| format!("zones_are_obstacles must be true or false, not {v}"))?),
+                "drc" => out.drc = v.as_bool().ok_or_else(|| format!("drc must be true or false, not {v}"))?,
+                "discard_if_worse" => out.discard_if_worse = v.as_bool().ok_or_else(|| format!("discard_if_worse must be true or false, not {v}"))?,
+                "optimizer_passes" => match v.as_i64() {
+                    Some(n) if (0..=i64::from(i32::MAX)).contains(&n) => out.optimizer_passes = Some(n as i32),
+                    _ => return Err(format!("optimizer_passes must be a whole number from 0, not {v}")),
+                },
+                other => return Err(format!("unknown route option {other:?}")),
+            }
+        }
+        if out.optimizer_passes.is_some() && !out.is_staged() {
+            return Err("optimizer_passes needs nets or keep_existing (a plain run takes the tuning's)".into());
+        }
+        if out.window_mm.is_some() && !out.is_staged() {
+            return Err("window_mm needs nets or keep_existing: a run that routes the board afresh has no copper to keep".into());
+        }
+        if !out.width_override.is_empty() && !out.is_staged() {
+            return Err("width_override needs nets or keep_existing".into());
+        }
+        Ok(out)
+    }
+
+    /// The request in `eda board route`'s flags: `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM[,NET=MM]`,
+    /// `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--discard-if-worse`, `--drc`.
+    pub fn from_args(rest: &[String]) -> Result<RouteRequest, String> {
+        let flag = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned();
+        let has = |name: &str| rest.iter().any(|a| a == name);
+        let mut body = serde_json::Map::new();
+        if let Some(n) = flag("--max-passes") {
+            body.insert("max_passes".into(), json!(n.parse::<i64>().map_err(|_| format!("--max-passes {n}: not a whole number"))?));
+        }
+        if let Some(n) = flag("--nets") {
+            body.insert("nets".into(), json!(n.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>()));
+        }
+        if let Some(n) = flag("--optimizer-passes") {
+            body.insert("optimizer_passes".into(), json!(n.parse::<i64>().map_err(|_| format!("--optimizer-passes {n}: not a whole number"))?));
+        }
+        if has("--keep-existing") {
+            body.insert("keep_existing".into(), json!(true));
+        }
+        if let Some(w) = flag("--window-mm") {
+            body.insert("window_mm".into(), json!(w.parse::<f64>().map_err(|_| format!("--window-mm {w}: not a number"))?));
+        }
+        if let Some(w) = flag("--width") {
+            let mut m = serde_json::Map::new();
+            for pair in w.split(',') {
+                let (net, mm) = pair.rsplit_once('=').ok_or_else(|| format!("--width {pair}: expected NET=MM"))?;
+                let mm: f64 = mm.parse().map_err(|_| format!("--width {pair}: {mm} is not a number"))?;
+                m.insert(net.to_string(), json!((mm * 1e6).round() as i64));
+            }
+            body.insert("width_override".into(), Value::Object(m));
+        }
+        if has("--zones-cross") {
+            body.insert("zones_are_obstacles".into(), json!(false));
+        }
+        if has("--discard-if-worse") {
+            body.insert("discard_if_worse".into(), json!(true));
+        }
+        if has("--drc") {
+            body.insert("drc".into(), json!(true));
+        }
+        RouteRequest::from_json(Value::Object(body).to_string().as_bytes())
+    }
+}
+
+/// An axis-aligned box, nm: `(x0, y0, x1, y1)`.
+type Rect = (i64, i64, i64, i64);
+
+/// Whether the segment `a`-`b` meets the box `r` (Liang-Barsky clipping).
+fn segment_meets(a: (i64, i64), b: (i64, i64), r: Rect) -> bool {
+    let (x0, y0) = (a.0 as f64, a.1 as f64);
+    let (dx, dy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-dx, x0 - r.0 as f64), (dx, r.2 as f64 - x0), (-dy, y0 - r.1 as f64), (dy, r.3 as f64 - y0)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Which existing tracks and vias a staged run may rip up: without `keep_existing`, the copper of the stage's nets; and the copper in
+/// a rip-up window -- of a stage net or of a net that is finished (an unfinished net outside the stage keeps its copper, as it is set
+/// aside for the run). A locked track or via (`BOARD_ITEM::IsLocked`, exported `(type fix)` by `specctra_export.cpp`) is never free.
+pub(crate) fn free_copper(design: &eda_model::ir::Design, stage_nets: Option<&BTreeSet<String>>, keep_existing: bool, windows: &[Rect], unfinished: &BTreeSet<String>) -> (BTreeSet<String>, BTreeSet<String>) {
+    let locked: BTreeSet<&str> = design.drawings.as_ref().map(|d| d.locked_ids.iter().map(String::as_str).collect()).unwrap_or_default();
+    let in_stage = |net: &str| stage_nets.is_none_or(|s| s.contains(net));
+    let windowed = |net: &str| (in_stage(net) || !unfinished.contains(net)) && !windows.is_empty();
+    let (mut tracks, mut vias) = (BTreeSet::new(), BTreeSet::new());
+    let Some(rt) = design.routing.as_ref() else { return (tracks, vias) };
+    for t in &rt.tracks {
+        if locked.contains(t.id.as_str()) {
+            continue;
+        }
+        let own = !keep_existing && stage_nets.is_some_and(|s| s.contains(&t.net));
+        let in_window = windowed(&t.net) && t.pts.windows(2).any(|w| windows.iter().any(|&r| segment_meets((w[0].x.get(), w[0].y.get()), (w[1].x.get(), w[1].y.get()), r)));
+        if own || in_window {
+            tracks.insert(t.id.clone());
+        }
+    }
+    for v in &rt.vias {
+        if locked.contains(v.id.as_str()) {
+            continue;
+        }
+        let own = !keep_existing && stage_nets.is_some_and(|s| s.contains(&v.net));
+        let (x, y) = (v.at.x.get(), v.at.y.get());
+        let in_window = windowed(&v.net) && windows.iter().any(|r| r.0 <= x && x <= r.2 && r.1 <= y && y <= r.3);
+        if own || in_window {
+            vias.insert(v.id.clone());
+        }
+    }
+    (tracks, vias)
+}
+
+/// The board's connectivity as KiCad's ratsnest has it (`eda_connectivity`, through the zones' last fills): the missing connections.
+fn ratsnest(dir: &Path, design: &eda_model::ir::Design, model: &eda_model::ConstraintModel) -> Vec<eda_connectivity::RatsnestEdge> {
+    let copper = crate::fill_api::cached(dir).map(|k| k.copper(design)).unwrap_or_default();
+    eda_connectivity::analyze(design, model, &copper).ratsnest
+}
+
+/// kicad-cli's DRC counts in a report: its `counts` by severity and the unconnected items.
+fn drc_counts(report: &Value) -> Value {
+    if let Some(e) = report.get("error") {
+        return json!({ "error": e });
+    }
+    json!({ "counts": report["counts"], "unconnected_items": report["unconnected_items"].as_array().map_or(0, Vec::len) })
+}
+
+fn fail(check: &str, msg: impl Into<String>) -> Vec<CheckResult> {
+    vec![CheckResult::fail(check, "route", msg.into())]
+}
+
+/// A staged run on the board in `dir`, logged as `by` did it: route, apply the changes as one `CommitRoute` step, and report
+/// `{ summary, added: {tracks, vias}, removed: {tracks, vias}, unconnected: {before, after}, router_unrouted, passes, worse, drc? }`. `drc`
+/// runs kicad-cli's DRC (the studio sends it through its kicad-cli lane); it is asked only when `req.drc` is.
+pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: Option<std::sync::Arc<eda::RouteProgress>>, drc: &dyn Fn(&Path) -> Value) -> Result<Value, Vec<CheckResult>> {
+    let r = (|| {
+        let t = std::time::Instant::now();
+        let drc_before = req.drc.then(|| drc_counts(&drc(dir)));
+        let (_, design, model) = board::load(dir)?;
+        let known: BTreeSet<&str> = model.nets.iter().map(|n| n.name.as_str()).collect();
+        for net in req.nets.iter().flatten().chain(req.width_override.keys()) {
+            if !known.contains(net.as_str()) {
+                return Err(fail("route_unknown_net", format!("no net {net:?} on the board")));
+            }
+        }
+        let edges = ratsnest(dir, &design, &model);
+        let unconnected_before = edges.len();
+        let stage_nets: Option<BTreeSet<String>> = req.nets.as_ref().map(|n| n.iter().cloned().collect());
+        let unfinished: BTreeSet<String> = edges.iter().map(|e| e.net.clone()).collect();
+        let grow = (req.window_mm.unwrap_or(0.0) * 1e6).round() as i64;
+        let windows: Vec<Rect> = if req.window_mm.is_some() {
+            edges
+                .iter()
+                .filter(|e| stage_nets.as_ref().is_none_or(|s| s.contains(&e.net)))
+                .map(|e| {
+                    let (ax, ay, bx, by) = (e.from.x.get(), e.from.y.get(), e.to.x.get(), e.to.y.get());
+                    (ax.min(bx) - grow, ay.min(by) - grow, ax.max(bx) + grow, ay.max(by) + grow)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (free_tracks, free_vias) = free_copper(&design, stage_nets.as_ref(), req.keep_existing, &windows, &unfinished);
+        let stage = eda::Stage { nets: stage_nets.clone(), free_tracks, free_vias, width_override: req.width_override.clone() };
+        let mut rules = model.board.clone();
+        if let Some(z) = req.zones_are_obstacles {
+            rules.tuning.zones_are_obstacles = z;
+        }
+        let zone_windows = board::zone_windows(dir, &design);
+        let mut opts = eda::default_route_options(&rules);
+        if let Some(n) = req.max_passes {
+            opts.max_passes = n;
+        }
+        if let Some(n) = req.optimizer_passes {
+            opts.optimizer_passes = n;
+        }
+        opts.zone_windows = (!zone_windows.is_empty()).then_some(&zone_windows);
+        opts.progress = progress.clone();
+        opts.stage = Some(&stage);
+        let routed = eda::route_design_with(&design, &model, &rules, &opts).map_err(|e| fail("route_precondition", e))?;
+        let changes = routed.stage.clone().unwrap_or_default();
+        let stopped = progress.as_ref().is_some_and(|p| p.stop_requested());
+        let mut changed = !(changes.added_tracks.is_empty() && changes.added_vias.is_empty() && changes.removed_tracks.is_empty() && changes.removed_vias.is_empty());
+        // the routed board's unconnected count, before anything is applied (through the zones' last fills, as `before`)
+        let projected = if changed {
+            let mut trial = design.clone();
+            trial.routing = Some(routed.routing.clone());
+            ratsnest(dir, &trial, &model).len()
+        } else {
+            unconnected_before
+        };
+        let discarded = changed && req.discard_if_worse && projected > unconnected_before;
+        changed &= !discarded;
+        let before_ids = |d: &eda_model::ir::Design| -> (BTreeSet<String>, BTreeSet<String>) {
+            d.routing.as_ref().map_or_else(Default::default, |r| (r.tracks.iter().map(|t| t.id.clone()).collect(), r.vias.iter().map(|v| v.id.clone()).collect()))
+        };
+        let (old_tracks, old_vias) = before_ids(&design);
+        let (mut added_tracks, mut added_vias) = (Vec::new(), Vec::new());
+        let mut unconnected_after = unconnected_before;
+        if changed {
+            // Routing takes a while; keep the result only if the board is still the one that was routed. The check and the commit are
+            // two steps (`step_with` takes the design lock itself), as `route_board_with`'s check and save are under one lock.
+            {
+                let _lock = board::lock(dir);
+                let (_, now, _) = board::load(dir)?;
+                if serde_json::to_value(&now).ok() != serde_json::to_value(&design).ok() {
+                    return Err(fail("board_changed", "the board changed while routing; route again"));
+                }
+            }
+            let cmd = eda_ops::Cmd::CommitRoute {
+                remove_track_ids: changes.removed_tracks.clone(),
+                remove_via_ids: changes.removed_vias.clone(),
+                tracks: changes.added_tracks.clone(),
+                vias: changes.added_vias.clone(),
+                lock_tracks: Vec::new(),
+                via_kinds: Vec::new(),
+                track_sources: Vec::new(),
+                group: None,
+                keep_track_ids: Vec::new(),
+            };
+            board::step_with(dir, cmd, board::Strictness::Off, by)?;
+            let (_, after, _) = board::load(dir)?;
+            let (new_tracks, new_vias) = before_ids(&after);
+            added_tracks = new_tracks.difference(&old_tracks).cloned().collect();
+            added_vias = new_vias.difference(&old_vias).cloned().collect();
+            unconnected_after = ratsnest(dir, &after, &model).len();
+        }
+        let drc_after = (req.drc && changed).then(|| drc_counts(&drc(dir))).or_else(|| drc_before.clone());
+        let summary = format!(
+            "route{} (staged{}): +{} track(s) +{} via(s), -{} track(s) -{} via(s); unconnected {} -> {}{} in {:.1?}",
+            if stopped { " (stopped)" } else { "" },
+            stage_nets.as_ref().map_or(String::new(), |s| format!(", {} net(s)", s.len())),
+            added_tracks.len(),
+            added_vias.len(),
+            if discarded { 0 } else { changes.removed_tracks.len() },
+            if discarded { 0 } else { changes.removed_vias.len() },
+            unconnected_before,
+            unconnected_after,
+            if discarded { format!(" (discarded: the routed board had {projected})") } else { String::new() },
+            t.elapsed()
+        );
+        let mut out = json!({
+            "ok": true,
+            "summary": summary,
+            "staged": true,
+            "changed": changed,
+            "stopped": stopped,
+            "added": { "tracks": added_tracks, "vias": added_vias },
+            "removed": if discarded { json!({ "tracks": [], "vias": [] }) } else { json!({ "tracks": changes.removed_tracks, "vias": changes.removed_vias }) },
+            "unconnected": { "before": unconnected_before, "after": unconnected_after, "routed": projected },
+            "discarded": discarded,
+            // the nets the router itself left apart, by its own contacts (a trace end at a pad centre, `Trace.get_normal_contacts`): it can
+            // name a net KiCad's connectivity (`unconnected`) finds joined
+            "router_unrouted": routed.unrouted,
+            "passes": routed.passes.len(),
+            "windows": windows.len(),
+            "free": { "tracks": stage.free_tracks.len(), "vias": stage.free_vias.len() },
+            "worse": projected > unconnected_before,
+        });
+        if let (Some(b), Some(a)) = (drc_before, drc_after) {
+            let errors = |v: &Value| v["counts"]["error"].as_u64().unwrap_or(0);
+            if errors(&a) > errors(&b) {
+                out["worse"] = json!(true);
+            }
+            out["drc"] = json!({ "before": b, "after": a });
+        }
+        Ok(out)
+    })();
+    // A run that changed something is logged by its `CommitRoute` step; one that failed or changed nothing, here.
+    match &r {
+        Ok(v) if !v["changed"].as_bool().unwrap_or(false) => board::log_activity(dir, by, "route", true, v["summary"].as_str().unwrap_or("")),
+        Ok(_) => {}
+        Err(e) => board::log_activity(dir, by, "route", false, &board::reasons(e)),
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `POST /api/route`'s body: the staged options, each checked; `{}` is a plain run.
+    #[test]
+    fn a_route_request_reads_the_staged_options() {
+        assert_eq!(RouteRequest::from_json(b""), Ok(RouteRequest::default()));
+        assert_eq!(RouteRequest::from_json(b"{}"), Ok(RouteRequest::default()));
+        let r = RouteRequest::from_json(br#"{"nets": ["VLEG1", "A"], "keep_existing": true, "window_mm": 3, "width_override": {"VLEG1": 300000}, "max_passes": 4, "zones_are_obstacles": false, "drc": true, "optimizer_passes": 0, "discard_if_worse": true}"#).unwrap();
+        assert!(r.discard_if_worse);
+        assert_eq!(r.optimizer_passes, Some(0));
+        assert_eq!(r.nets, Some(vec!["VLEG1".to_string(), "A".to_string()]));
+        assert!(r.keep_existing && r.drc && r.is_staged());
+        assert_eq!((r.window_mm, r.max_passes, r.zones_are_obstacles), (Some(3.0), Some(4), Some(false)));
+        assert_eq!(r.width_override.get("VLEG1"), Some(&Nm::new(300_000)));
+        for bad in [
+            &br#"{"max_passes": 0}"#[..],
+            br#"{"nets": []}"#,
+            br#"{"nets": "A"}"#,
+            br#"{"window_mm": 2}"#,
+            br#"{"nets": ["A"], "window_mm": -1}"#,
+            br#"{"nets": ["A"], "width_override": {"A": 0.3}}"#,
+            br#"{"width_override": {"A": 300000}}"#,
+            br#"{"keep": true}"#,
+            br#"{"optimizer_passes": 1}"#,
+            br#"{"nets": ["A"], "optimizer_passes": -1}"#,
+            b"[1]",
+        ] {
+            assert!(RouteRequest::from_json(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
+        let args: Vec<String> = ["--nets", "VLEG1,B", "--keep-existing", "--window-mm", "3", "--width", "VLEG1=0.3", "--max-passes", "2"].map(String::from).to_vec();
+        let a = RouteRequest::from_args(&args).unwrap();
+        assert_eq!((a.nets.clone(), a.keep_existing, a.window_mm, a.max_passes), (Some(vec!["VLEG1".to_string(), "B".to_string()]), true, Some(3.0), Some(2)));
+        assert_eq!(a.width_override.get("VLEG1"), Some(&Nm::new(300_000)));
+    }
+
+    /// The free copper: the stage's own without `keep_existing`, the window's of a stage net or a finished net, never a locked item or an
+    /// unfinished net's outside the stage.
+    #[test]
+    fn the_free_copper_is_the_windows_and_the_stages() {
+        use eda_model::ir::{Point, RoutingSection, Track, Via};
+        use eda_model::units::mm;
+        let track = |id: &str, net: &str, x0: f64, x1: f64| Track { id: id.into(), net: net.into(), pins: vec![], layer: "F.Cu".into(), width: mm(0.2), pts: vec![Point { x: mm(x0), y: mm(5.0) }, Point { x: mm(x1), y: mm(5.0) }], arc_mid_offset: None };
+        let via = |id: &str, net: &str, x: f64| Via { id: id.into(), net: net.into(), at: Point { x: mm(x), y: mm(5.0) }, drill: mm(0.3), diameter: mm(0.6), from_layer: "F.Cu".into(), to_layer: "B.Cu".into() };
+        let mut design: eda_model::ir::Design = serde_json::from_value(json!({
+            "schema": eda_model::ir::SCHEMA_VERSION,
+            "provenance": { "engine_version": "t", "intent_hash": "x", "seed": 0, "stage_hashes": [] }
+        }))
+        .unwrap();
+        design.routing = Some(RoutingSection {
+            tracks: vec![track("t_s", "S", 0.0, 1.0), track("t_win", "F", 9.0, 11.0), track("t_far", "F", 30.0, 31.0), track("t_un", "U", 9.0, 11.0), track("t_lock", "F", 10.0, 10.5)],
+            vias: vec![via("v_win", "F", 10.0), via("v_far", "F", 40.0)],
+            zones: vec![],
+            track_width_presets: Default::default(),
+            via_presets: Default::default(),
+            diff_pair_presets: Default::default(),
+            teardrop_settings: Default::default(),
+        });
+        let mut drawings = eda_model::ir::DrawingsSection::default();
+        drawings.locked_ids = vec!["t_lock".into()];
+        design.drawings = Some(drawings);
+        let stage: BTreeSet<String> = ["S".to_string()].into();
+        let unfinished: BTreeSet<String> = ["S".to_string(), "U".to_string()].into();
+        let window = [(mm(8.0).get(), mm(4.0).get(), mm(12.0).get(), mm(6.0).get())];
+        let (t, v) = free_copper(&design, Some(&stage), false, &window, &unfinished);
+        assert_eq!(t, ["t_s", "t_win"].map(String::from).into());
+        assert_eq!(v, ["v_win"].map(String::from).into());
+        let (t, _) = free_copper(&design, Some(&stage), true, &window, &unfinished);
+        assert_eq!(t, ["t_win"].map(String::from).into(), "kept: the stage's own copper is fixed too");
+        let (t, v) = free_copper(&design, Some(&stage), true, &[], &unfinished);
+        assert!(t.is_empty() && v.is_empty(), "no window, nothing free");
+        assert!(segment_meets((0, 0), (10, 10), (4, 4, 6, 6)) && !segment_meets((0, 0), (10, 0), (4, 1, 6, 6)) && segment_meets((5, -5), (5, 5), (0, 0, 10, 1)));
+    }
+}
