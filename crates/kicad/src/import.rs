@@ -2622,7 +2622,7 @@ fn import_footprints(
         let art = crate::fp_art_io::read_art(fp, side, rot);
         let courtyard = footprint_courtyard_half(fp, side);
         let courtyard_outlines = footprint_courtyard_outlines(fp, side);
-        let mut definition = Footprint { name: String::new(), pads, courtyard, courtyard_outlines, model: crate::footprint_lib::model_from(fp), models3d, art };
+        let mut definition = Footprint { name: String::new(), pads, courtyard, courtyard_outlines, model: crate::footprint_lib::model_from(fp), models3d, art, library: None };
         // A footprint on the back is in KiCad's frame in the file (`FOOTPRINT::Flip`: y mirrored, the half turn in its orientation); the pieces above are
         // read mirrored in x (`to_board`'s frame), half a turn from the library's. Turned half a turn, and the orientation half a turn back, they are the
         // library's footprint and its 3D models as the library places them -- as a footprint flipped here -- and the writer turns them back
@@ -2807,7 +2807,7 @@ fn expand_layer_names(names: &[&str], copper: &[String]) -> Vec<String> {
 
 /// `PADSTACK` facts beyond geometry: layer set, `(solder_mask_margin ..)`
 /// (pre-9.0: 0 = inherit), `(tenting ..)`, `(pintype ..)`.
-fn pad_mask_info(pad: &[Sexpr], copper: &[String], file_version: i64, side: Side) -> PadMaskInfo {
+pub(crate) fn pad_mask_info(pad: &[Sexpr], copper: &[String], file_version: i64, side: Side) -> PadMaskInfo {
     let mut info = PadMaskInfo::default();
     if let Some(l) = sexpr::find(pad, "layers") {
         let names: Vec<&str> = l.iter().skip(1).filter_map(Sexpr::text).collect();
@@ -3937,11 +3937,11 @@ mod tests {
         let lib_id = "fixed_standard:R_0402_1005Metric_Pad0.72x0.64mm_HandSolder";
         let key_top = dedup_footprint_key(&mut explicit, lib_id, &top_pads, &[], &Default::default());
         assert_eq!(key_top, lib_id, "first instance (R35, top) gets the plain lib id");
-        explicit.insert(key_top, Footprint { name: lib_id.into(), pads: top_pads.clone(), courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() });
+        explicit.insert(key_top, Footprint { name: lib_id.into(), pads: top_pads.clone(), courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None });
 
         let key_bottom = dedup_footprint_key(&mut explicit, lib_id, &bottom_pads, &[], &Default::default());
         assert_ne!(key_bottom, lib_id, "R34 (bottom)'s own un-mirrored geometry disagrees with R35's cached one -- it must get its own slot, not silently reuse R35's");
-        explicit.insert(key_bottom.clone(), Footprint { name: key_bottom.clone(), pads: bottom_pads.clone(), courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() });
+        explicit.insert(key_bottom.clone(), Footprint { name: key_bottom.clone(), pads: bottom_pads.clone(), courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None });
 
         // A third instance matching either existing slot exactly must reuse
         // it rather than growing a new one every time.

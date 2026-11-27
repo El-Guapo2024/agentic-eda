@@ -27,7 +27,7 @@ fn tht(number: &str, drill: Option<Nm>) -> Pad {
 }
 
 fn fp(pads: Vec<Pad>) -> Footprint {
-    Footprint { name: "TEST_FP".into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: "TEST_FP".into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 #[test]

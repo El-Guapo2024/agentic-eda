@@ -1382,6 +1382,11 @@ pub(crate) fn write_footprint(
     let own_extra = design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == fp.id));
     let lib_name_written = lib_name.clone();
     let lib_id = lib_name;
+    // What the library footprint says of itself (`Footprint::library`: its attributes' allow-bridges flag, margins, clearance, zone connection, private layers, net ties,
+    // jumpers), for a footprint whose record does not hold its file's forms -- a part put on the board from the schematic. KiCad's board footprint is the library's
+    // clone (`BOARD_NETLIST_UPDATER::addNewFootprint`), and `format( const FOOTPRINT* )` writes all of them.
+    let lib_facts = eda_model::footprint::library_facts_in_effect(own_extra, footprint, &lib_name_written);
+    let lib_settings = lib_facts.map(|l| &l.settings);
 
     writeln!(out, "\t(footprint {}", sexpr_str(&lib_id)).unwrap();
     if locked {
@@ -1487,7 +1492,8 @@ pub(crate) fn write_footprint(
         }
         writeln!(out, ")").unwrap();
     }
-    write_attr(out, &extra.attrs, own_extra.is_some_and(|e| e.allow_soldermask_bridges));
+    let allow_bridges = own_extra.is_some_and(|e| e.allow_soldermask_bridges) || lib_facts.and_then(|l| l.attributes).is_some_and(|a| a.allow_soldermask_bridges);
+    write_attr(out, &extra.attrs, allow_bridges);
     // The footprint's records of the design variants (`format( FOOTPRINT )`'s `(variant ..)`), from the symbol's as Update PCB from Schematic puts them there.
     crate::variant_io::write_footprint_variants(out, design, part.value.as_deref(), &fp.id, extra.attrs.dnp, extra.attrs.exclude_from_bom, extra.attrs.exclude_from_pos_files);
 
@@ -1498,25 +1504,25 @@ pub(crate) fn write_footprint(
     // The footprint's own clearance and zone connection (`FOOTPRINT::SetLocalClearance`, `SetLocalZoneConnection`): the
     // facts a pad inherits. Resolved as `DRC_ENGINE::EvalZoneConnection` does, so kicad-cli's fill and DRC see what the studio shows.
     // The footprint's own solder mask margin (`FOOTPRINT::SetLocalSolderMaskMargin`), which the pads that have none of their own take (`PAD::GetSolderMaskExpansion`).
-    if let Some(m) = own_extra.and_then(|e| e.solder_mask_margin) {
+    if let Some(m) = own_extra.and_then(|e| e.solder_mask_margin).or(lib_settings.and_then(|l| l.solder_mask_margin)) {
         writeln!(out, "\t\t(solder_mask_margin {})", mm(m)).unwrap();
     }
     // A footprint placed from the intent: the paste margins Footprint Properties set (`FootprintEdit::solder_paste_margin`, `..ratio`; one from a board file has them
     // among its tokens), after the mask margin as `format( FOOTPRINT )` writes them.
     if own_extra.is_none_or(|e| !e.holds_file_form()) {
-        if let Some(m) = extra.edit.and_then(|e| e.solder_paste_margin) {
+        if let Some(m) = extra.edit.and_then(|e| e.solder_paste_margin).or(lib_settings.and_then(|l| l.solder_paste_margin)) {
             writeln!(out, "\t\t(solder_paste_margin {})", mm(m)).unwrap();
         }
-        if let Some(r) = extra.edit.and_then(|e| e.solder_paste_ratio) {
+        if let Some(r) = extra.edit.and_then(|e| e.solder_paste_ratio).or(lib_settings.and_then(|l| l.solder_paste_margin_ratio)) {
             writeln!(out, "\t\t(solder_paste_margin_ratio {})", crate::fmt_double_2_str(r)).unwrap();
         }
     }
     if let Some(&(first, first_pad)) = pads.first() {
         let facts = design.pad_zone_facts(&fp.id, &footprint.name, first, footprint.pads.len(), &first_pad.number);
-        if let Some(c) = facts.footprint_clearance {
+        if let Some(c) = facts.footprint_clearance.or(lib_settings.and_then(|l| l.clearance)) {
             writeln!(out, "\t\t(clearance {})", mm(c)).unwrap();
         }
-        if let Some(c) = facts.footprint_connection {
+        if let Some(c) = facts.footprint_connection.or(lib_facts.and_then(|l| l.zone_connection)) {
             writeln!(out, "\t\t(zone_connect {})", crate::zone_connection_to_file(c)).unwrap();
         }
     } else if let Some(e) = own_extra {
@@ -1532,12 +1538,35 @@ pub(crate) fn write_footprint(
 
     // `(net_tie_pad_groups "1, 2" "3")` (`FOOTPRINT::SetNetTiePadGroups`): the pads a net tie joins. Without it KiCad's DRC reports the tie's short, and its zone fill keeps
     // clear of the tie's copper (`buildCopperItemClearances` exempts the tie from the zones of the nets it joins).
-    if let Some(groups) = design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == fp.id)).map(|e| e.net_tie_pad_groups.as_slice()).filter(|g| !g.is_empty()) {
+    // The library's Private Layers first, where `format( const FOOTPRINT* )` writes them (a record that holds the file's has them among its tokens).
+    if let Some(layers) = lib_settings.map(|l| l.private_layers.as_slice()).filter(|l| !l.is_empty()) {
+        let names: Vec<String> = layers.iter().map(|l| sexpr_str(l)).collect();
+        writeln!(out, "\t\t(private_layers {})", names.join(" ")).unwrap();
+    }
+    let own_groups = own_extra.map(|e| e.net_tie_pad_groups.as_slice()).filter(|g| !g.is_empty());
+    // the library's net ties on a footprint whose record says none (`FOOTPRINT::IsNetTie`: a group with a pad number in it)
+    let lib_groups = lib_settings.filter(|l| l.is_net_tie()).map(|l| l.net_tie_pad_groups.as_slice());
+    if let Some(groups) = own_groups.or(lib_groups) {
         write!(out, "\t\t(net_tie_pad_groups").unwrap();
         for group in groups {
             write!(out, " {}", sexpr_str(group)).unwrap();
         }
         writeln!(out, ")").unwrap();
+    }
+    // The library's jumper settings (`FormatBool( .., "duplicate_pad_numbers_are_jumpers", .. )`, `(jumper_pad_groups ("1" "2") ..)`): the flag only when it is on, as the
+    // library writer writes it (absent reads as off).
+    if let Some(l) = lib_settings {
+        if l.duplicate_pad_numbers_are_jumpers {
+            writeln!(out, "\t\t(duplicate_pad_numbers_are_jumpers yes)").unwrap();
+        }
+        if !l.jumper_pad_groups.is_empty() {
+            write!(out, "\t\t(jumper_pad_groups").unwrap();
+            for g in &l.jumper_pad_groups {
+                let names: Vec<String> = g.iter().map(|n| sexpr_str(n)).collect();
+                write!(out, " ({})", names.join(" ")).unwrap();
+            }
+            writeln!(out, ")").unwrap();
+        }
     }
 
     // The footprint's silkscreen, fab drawings and texts (`fp_line`, `fp_arc`, ..., `fp_text user`), in its own frame -- a bottom-side footprint's mirrored
@@ -1557,7 +1586,11 @@ pub(crate) fn write_footprint(
 
     // The layers a pad of an imported board is on besides copper, paste and mask (an older library's through-hole pads are on the silkscreen too, and kicad-cli's silkscreen checks
     // measure them there): the importer kept them per pad, in the footprint's pad order.
-    let pad_infos = design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == fp.id)).map(|e| e.pads.as_slice()).filter(|p| p.len() == footprint.pads.len());
+    let record_pads = design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == fp.id)).map(|e| e.pads.as_slice()).filter(|p| p.len() == footprint.pads.len());
+    // else the library footprint's (`LibraryFootprintFacts::pads`): the board's footprint is its clone, so a pad keeps the layer set the library gave it (a net tie's
+    // pads on `F.Cu` alone, with no mask opening and no paste: `format( const PAD* )` writes `formatLayers( aPad->GetLayerSet() )`)
+    let lib_pads = lib_facts.map(|l| l.pads.as_slice()).filter(|p| !p.is_empty() && p.len() == footprint.pads.len());
+    let pad_infos = record_pads.or(lib_pads);
 
     // The k-th pad that carries a number is the one the studio and a `PadEdit` name `NUM#k`.
     let mut seen: BTreeMap<&str, u32> = BTreeMap::new();
@@ -1724,7 +1757,7 @@ pub(crate) fn write_footprint(
         // connectivity checks leave it be (`PAD::IsFreePad`). Written after the net, as `format( const PAD* )` does.
         // A pad of a footprint made here has its pin's (`updateComponentPadConnections`: `SetPinFunction( net.GetPinFunction() )`, `SetPinType( net.GetPinType() )`).
         // (a library footprint's record, `FootprintExtra::from_library`, has the library pads' facts and no pin of the board's: a footprint made here's)
-        let made_here = pad_infos.is_none() || own_extra.is_some_and(|e| e.from_library);
+        let made_here = record_pads.is_none() || own_extra.is_some_and(|e| e.from_library);
         let from_pin = link.filter(|_| made_here && pad.kind != PadKind::NonPlatedHole).and_then(|l| l.pins.get(&pad.number));
         // A pad edit's Pin Name and Pin Type (the Properties panel's, `PAD::SetPinFunction` / `SetPinType`) over what the file or the schematic pin gave.
         let pad_edit = extra.edit.and_then(|e| e.pad(&pad.number, nth));
@@ -1866,8 +1899,9 @@ pub(crate) fn write_footprint(
         for (i, s) in footprint.art.courtyard.iter().enumerate() {
             crate::fp_art_io::write_shape(out, s, fp, &crate::child_uuid(own_extra, &fp.id, &format!("crtyd:{i}"), &format!("footprint:{}:crtyd:{i}", fp.id)));
         }
-    } else if footprint.courtyard_outlines.is_empty() && own_extra.is_some_and(|e| e.no_courtyard) {
-        // The footprint the file had has no courtyard: none is made up for it.
+    } else if footprint.courtyard_outlines.is_empty() && (own_extra.is_some_and(|e| e.no_courtyard) || lib_facts.is_some_and(|l| l.no_courtyard)) {
+        // The footprint the file had has no courtyard, or the library footprint draws none (a net tie, `allow_missing_courtyard`): none is made up for it. KiCad's
+        // clone has no courtyard either, and its DRC judges `courtyards_overlap` only between footprints that have one (`drc_test_provider_courtyard_clearance.cpp`).
     } else if footprint.courtyard_outlines.is_empty() {
         let (hw, hh) = footprint.courtyard_half();
         let uuid = crate::duid_for(&format!("footprint:{}:crtyd", fp.id), &fp.id);

@@ -258,7 +258,29 @@ impl FootprintAttrs {
     /// The attributes of a footprint nothing was edited on: its type follows its pads, as the footprints of KiCad's libraries
     /// carry them (`GetLikelyAttribute`: any hole makes it through-hole, else any pad makes it SMD); the BOM and DNP flags follow
     /// the schematic symbol (`BOARD_NETLIST_UPDATER`), which is where the board gets them until they are edited here.
+    ///
+    /// A footprint a library file stands behind (`Footprint::library`) has that file's `(attr ..)`: KiCad's board footprint is the library's clone
+    /// (`BOARD_NETLIST_UPDATER::addNewFootprint`), so its type, "Not in schematic", "Exclude from position files" and "Exempt from courtyard requirement" are the
+    /// library's. `BOARD_NETLIST_UPDATER::updateFootprintParameters` then sets DNP and "Exclude from BOM" from the symbol; here the symbol's flag is added to the
+    /// library's (a library footprint excluded from the BOM -- a net tie, a fiducial -- stays excluded under a symbol that is not), where KiCad would clear it.
     pub fn derived(footprint: &Footprint, dnp: bool, exclude_from_bom: bool) -> Self {
+        if let Some(a) = footprint.library.as_deref().and_then(|l| l.attributes) {
+            let kind = if a.smd {
+                FootprintKind::Smd
+            } else if a.through_hole {
+                FootprintKind::ThroughHole
+            } else {
+                FootprintKind::Unspecified
+            };
+            return FootprintAttrs {
+                kind,
+                board_only: a.board_only,
+                exclude_from_pos_files: a.exclude_from_position_files,
+                exclude_from_bom: exclude_from_bom || a.exclude_from_bom,
+                dnp: dnp || a.dnp,
+                allow_missing_courtyard: a.allow_missing_courtyard,
+            };
+        }
         let kind = if footprint.pads.iter().any(|p| p.kind == PadKind::ThroughHole) {
             FootprintKind::ThroughHole
         } else if footprint.pads.iter().any(|p| p.kind == PadKind::Smd) {
@@ -1100,7 +1122,7 @@ mod tests {
 
     #[test]
     fn the_default_reference_is_where_the_writer_has_always_put_it_and_stays_horizontal() {
-        let footprint = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::new(-1_000_000), Nm::ZERO)), pad("2", (Nm::new(1_000_000), Nm::ZERO))], courtyard: Some((Nm::new(2_000_000), Nm::new(1_000_000))), courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let footprint = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::new(-1_000_000), Nm::ZERO)), pad("2", (Nm::new(1_000_000), Nm::ZERO))], courtyard: Some((Nm::new(2_000_000), Nm::new(1_000_000))), courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         for (side, rot) in [(Side::Top, 0), (Side::Top, 90_000), (Side::Bottom, 0), (Side::Bottom, 270_000)] {
             let f = fp(side, rot);
             let l = default_reference_layout(&f, &footprint);
@@ -1137,7 +1159,7 @@ mod tests {
 
     #[test]
     fn the_pads_a_footprint_lost_are_found_by_number_and_place() {
-        let base = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::ZERO, Nm::ZERO)), pad("MP", (Nm::new(-3_000_000), Nm::ZERO)), pad("MP", (Nm::new(3_000_000), Nm::ZERO))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let base = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::ZERO, Nm::ZERO)), pad("MP", (Nm::new(-3_000_000), Nm::ZERO)), pad("MP", (Nm::new(3_000_000), Nm::ZERO))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         let mut edited = base.clone();
         edited.pads.remove(1);
         assert_eq!(removed_between(&base, &edited), [RemovedPad { index: 1, number: "MP".into() }], "the first MP, by its place");
@@ -1150,7 +1172,7 @@ mod tests {
 
     #[test]
     fn an_edit_finds_the_kth_pad_with_a_number_and_changes_what_it_names() {
-        let footprint = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::ZERO, Nm::ZERO)), pad("2", (Nm::new(1_000_000), Nm::ZERO)), pad("2", (Nm::new(2_000_000), Nm::ZERO))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let footprint = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::ZERO, Nm::ZERO)), pad("2", (Nm::new(1_000_000), Nm::ZERO)), pad("2", (Nm::new(2_000_000), Nm::ZERO))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         assert_eq!(pad_index(&footprint, "2", 2), Some(2));
         assert_eq!(pad_index(&footprint, "2", 3), None);
         let mut e = PadEdit::none("2", 2);
@@ -1165,7 +1187,7 @@ mod tests {
 
     #[test]
     fn the_edits_between_two_footprints_are_the_pads_that_differ_and_lay_back_on_the_first() {
-        let base = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::ZERO, Nm::ZERO)), pad("2", (Nm::new(1_000_000), Nm::ZERO)), pad("2", (Nm::new(2_000_000), Nm::ZERO))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let base = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::ZERO, Nm::ZERO)), pad("2", (Nm::new(1_000_000), Nm::ZERO)), pad("2", (Nm::new(2_000_000), Nm::ZERO))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         let mut edited = base.clone();
         edited.pads[1].shape = PadShape::Oval;
         edited.pads[1].size = (Nm::new(900_000), Nm::new(500_000));
@@ -1230,12 +1252,12 @@ mod tests {
 
     #[test]
     fn the_derived_attributes_follow_the_pads_and_the_symbol() {
-        let smd = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::ZERO, Nm::ZERO))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let smd = Footprint { name: "X".into(), pads: vec![pad("1", (Nm::ZERO, Nm::ZERO))], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         let mut th_pad = pad("1", (Nm::ZERO, Nm::ZERO));
         th_pad.kind = PadKind::ThroughHole;
         th_pad.drill = Some(Nm::new(800_000));
-        let th = Footprint { name: "Y".into(), pads: vec![pad("2", (Nm::ZERO, Nm::ZERO)), th_pad], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
-        let hole = Footprint { name: "Z".into(), pads: vec![Pad { kind: PadKind::NonPlatedHole, drill: Some(Nm::new(2_000_000)), ..pad("", (Nm::ZERO, Nm::ZERO)) }], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+        let th = Footprint { name: "Y".into(), pads: vec![pad("2", (Nm::ZERO, Nm::ZERO)), th_pad], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
+        let hole = Footprint { name: "Z".into(), pads: vec![Pad { kind: PadKind::NonPlatedHole, drill: Some(Nm::new(2_000_000)), ..pad("", (Nm::ZERO, Nm::ZERO)) }], courtyard: None, courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
         assert_eq!(FootprintAttrs::derived(&smd, false, false).kind, FootprintKind::Smd);
         assert_eq!(FootprintAttrs::derived(&th, false, false).kind, FootprintKind::ThroughHole, "any hole makes it through-hole");
         assert_eq!(FootprintAttrs::derived(&hole, false, false).kind, FootprintKind::Unspecified);

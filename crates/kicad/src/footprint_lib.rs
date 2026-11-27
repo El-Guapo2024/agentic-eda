@@ -85,9 +85,14 @@ pub fn parse_footprint_file(text: &str, name: &str) -> Result<Footprint, String>
     // table.
     let mut notes = ImportNotes::default();
     let mut pads = Vec::new();
+    // each pad's file facts beyond its geometry, read as the board's reader reads a board footprint's pads (`LibraryFootprintFacts::pads`)
+    let mut pad_facts = Vec::new();
+    let version = sexpr::find(root, "version").and_then(|v| sexpr::num(v, 1)).map_or(0, |v| v as i64);
+    let copper = ["F.Cu".to_string(), "B.Cu".to_string()];
     for pad in sexpr::find_all(root, "pad") {
         if let Some(p) = parse_pad_geometry(pad, Side::Top, 0, &mut notes) {
             pads.push(p);
+            pad_facts.push(crate::import::pad_mask_info(pad, &copper, version, Side::Top));
         }
     }
     if pads.is_empty() {
@@ -98,7 +103,13 @@ pub fn parse_footprint_file(text: &str, name: &str) -> Result<Footprint, String>
     let mut art = crate::fp_art_io::read_art(root, Side::Top, 0);
     art.courtyard = crate::fp_art_io::read_courtyard(root, Side::Top);
     let courtyard_outlines = crate::import::footprint_courtyard_outlines(root, Side::Top);
-    Ok(Footprint { name: name.to_string(), pads, courtyard: courtyard_from(root), model: model_from(root), courtyard_outlines, models3d: models_from(root), art })
+    let courtyard = courtyard_from(root);
+    // What the footprint says of itself (its attributes, net ties, overrides, private layers, jumpers): the board's footprint is the library's clone and has them
+    // (`BOARD_NETLIST_UPDATER::addNewFootprint` adds the footprint `PCB_BASE_FRAME::LoadFootprint` read). A footprint that draws no courtyard has none on the board.
+    let mut facts = crate::footprint_import::library_facts(root);
+    facts.no_courtyard = art.courtyard.is_empty() && courtyard_outlines.is_empty() && courtyard.is_none();
+    facts.pads = pad_facts;
+    Ok(Footprint { name: name.to_string(), pads, courtyard, model: model_from(root), courtyard_outlines, models3d: models_from(root), art, library: Some(Box::new(facts)) })
 }
 
 /// The `(model "...")` path, verbatim (KiCad writes it with its own

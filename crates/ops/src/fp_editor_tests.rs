@@ -153,7 +153,9 @@ fn update_footprint_on_board_changes_only_the_linked_instance() {
     let r = edit.reference.as_ref().unwrap();
     assert_eq!((r.at, r.text.as_deref()), (Point { x: Nm::ZERO, y: mm(-3.0) }, None));
     assert_eq!(edit.fields.len(), 1);
-    assert_eq!(edit.attrs.map(|a| a.exclude_from_pos_files), Some(true));
+    // the attributes in effect (the edit's, else the edited footprint's own, which the board's copy carries: `Footprint::library`)
+    let assigned = a.definition.clone().unwrap();
+    assert!(d.effective_attrs("R1", &assigned).exclude_from_pos_files);
     assert_eq!(edit.pad("1", 1).and_then(|p| p.solder_mask_margin), Some(mm(0.02)));
     let dr = d.drawings.as_ref().unwrap();
     let z = dr.zone_overrides.iter().find(|z| z.id == "R1").unwrap();

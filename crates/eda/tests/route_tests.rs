@@ -36,6 +36,7 @@ fn lin(n: usize) -> Footprint {
         courtyard_outlines: vec![],
         models3d: vec![],
         art: Default::default(),
+        library: None,
     }
 }
 
@@ -67,6 +68,7 @@ fn lin_th(n: usize) -> Footprint {
         courtyard_outlines: vec![],
         models3d: vec![],
         art: Default::default(),
+        library: None,
     }
 }
 

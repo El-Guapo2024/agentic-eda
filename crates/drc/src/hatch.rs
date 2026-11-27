@@ -672,7 +672,7 @@ mod tests {
     fn a_footprint_field_on_the_layer_knocks_the_lines_out() {
         use eda_model::footprint::{Footprint as Fp, Pad, PadKind, PadShape};
         use eda_model::{ConstraintModel, Part};
-        let fp = Fp { name: "2PAD".into(), pads: vec![Pad { opposite_side: false, ext: Default::default(), number: "1".into(), at: (mm(-1.0), Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None }], courtyard: Some((mm(2.0), mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let fp = Fp { name: "2PAD".into(), pads: vec![Pad { opposite_side: false, ext: Default::default(), number: "1".into(), at: (mm(-1.0), Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None }], courtyard: Some((mm(2.0), mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         let part = Part { reference: "U1".into(), mpn: None, lcsc: None, value: Some("VALUE".into()), package: Some("2PAD".into()), footprint: Some("2PAD".into()), pins: vec![], body_nm: None, symbol: None, datasheet: None, edge: None };
         let model = ConstraintModel { parts: vec![part], footprints: vec![fp], ..Default::default() };
         let r = rect("F.Fab", mm(0.2), Nm::ZERO, Nm::ZERO, mm(20.0), mm(20.0), "shp_a");

@@ -218,7 +218,7 @@ mod tests {
         let model = eda_model::ConstraintModel {
             parts: vec![part],
             nets: vec![Net { name: "N".into(), pins: vec!["J1.1".into()] }],
-            footprints: vec![Footprint { name: "TH1".into(), pads: vec![pad], courtyard: Some((mm(2.0), mm(2.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }],
+            footprints: vec![Footprint { name: "TH1".into(), pads: vec![pad], courtyard: Some((mm(2.0), mm(2.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }],
             board: BoardRules { layers: vec!["F.Cu".into(), "In1.Cu".into(), "In2.Cu".into(), "B.Cu".into()], ..Default::default() },
             ..Default::default()
         };
@@ -272,7 +272,7 @@ mod tests {
         use eda_model::{Footprint, Pad, PadKind, PadShape};
         let (mut design, mut model) = two_pad_model();
         let pad = Pad { number: "1".into(), at: (Nm::ZERO, Nm::ZERO), size: (mm(1.0), mm(0.4)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None, opposite_side: false, ext: Default::default() };
-        model.footprints.push(Footprint { name: "SKEW".into(), pads: vec![pad], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() });
+        model.footprints.push(Footprint { name: "SKEW".into(), pads: vec![pad], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None });
         model.parts[0].footprint = Some("SKEW".into());
         model.parts[0].package = Some("SKEW".into());
         let fp = &mut design.placement.as_mut().unwrap().footprints[0];

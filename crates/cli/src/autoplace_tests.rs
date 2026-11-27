@@ -18,7 +18,7 @@ fn pose(dir: &Path, id: &str) -> Option<(Point, u32)> {
 /// Three 2-pad parts on a 20 x 20 mm board: U1 and U3 placed, U2 not on the board; `rules` are the intent's placement rules.
 fn setup_three(dir: &Path, rules: Vec<PlacementRule>) {
     let pad = |n: &str, x: f64| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at: (mm(x), Nm::ZERO), size: (mm(0.8), mm(0.8)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-    let fp = Footprint { name: "2PAD".into(), pads: vec![pad("1", -1.0), pad("2", 1.0)], courtyard: Some((mm(2.0), mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+    let fp = Footprint { name: "2PAD".into(), pads: vec![pad("1", -1.0), pad("2", 1.0)], courtyard: Some((mm(2.0), mm(1.0))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
     let part = |r: &str| Part {
         reference: r.into(),
         mpn: None,

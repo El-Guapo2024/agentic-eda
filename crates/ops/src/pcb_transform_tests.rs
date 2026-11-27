@@ -18,7 +18,7 @@ pub(super) fn id(s: &str) -> String {
 /// Three pads, none on an axis of symmetry, so a mirror image cannot be mistaken for the original.
 pub(super) fn lopsided() -> Footprint {
     let pad = |n: &str, at: (Nm, Nm)| Pad { opposite_side: false, ext: Default::default(), number: n.into(), at, size: (mm(0.6), mm(0.6)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None };
-    Footprint { name: "LOPSIDED".into(), pads: vec![pad("1", (mm(-1.5), mm(-0.6))), pad("2", (mm(1.5), Nm::ZERO)), pad("3", (mm(-1.5), mm(0.7)))], courtyard: Some((mm(4.0), mm(2.4))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: "LOPSIDED".into(), pads: vec![pad("1", (mm(-1.5), mm(-0.6))), pad("2", (mm(1.5), Nm::ZERO)), pad("3", (mm(-1.5), mm(0.7)))], courtyard: Some((mm(4.0), mm(2.4))), model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 pub(super) fn part(r: &str) -> Part {

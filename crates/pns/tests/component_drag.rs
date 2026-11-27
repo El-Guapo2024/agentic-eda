@@ -32,7 +32,7 @@ fn smd(number: &str, at: (Nm, Nm)) -> Pad {
 }
 
 fn footprint(name: &str, pads: Vec<Pad>) -> Footprint {
-    Footprint { name: name.into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() }
+    Footprint { name: name.into(), pads, courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None }
 }
 
 /// A 40 x 30 mm board: `PAD1` footprints (one 1 mm square SMD pad) and `TWO` footprints (two of them, 2 mm apart) at `fps`, on the nets `nets`.

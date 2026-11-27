@@ -932,6 +932,7 @@ mod tests {
             courtyard_outlines: vec![],
             models3d: vec![],
             art: Default::default(),
+            library: None,
         });
         model.parts[0].footprint = Some("THPAD".into());
         model.parts[0].package = Some("THPAD".into());
@@ -1143,6 +1144,7 @@ mod tests {
             courtyard_outlines: vec![],
             models3d: vec![],
             art: Default::default(),
+            library: None,
         });
         model.parts[0].footprint = Some(name.into());
         model.parts[0].package = Some(name.into());

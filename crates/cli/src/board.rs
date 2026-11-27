@@ -3527,6 +3527,7 @@ pub(crate) mod tests {
             courtyard_outlines: vec![],
             models3d: vec![],
             art: Default::default(),
+            library: None,
         };
         let part = |r: &str| Part {
             reference: r.into(),
