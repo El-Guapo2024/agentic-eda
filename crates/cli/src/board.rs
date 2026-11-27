@@ -3450,7 +3450,7 @@ pub fn run(
             }
             other => Err(fail("board_usage", other, "usage: eda board text <add|edit|delete|move> ...")),
         },
-        // `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM`, `--max-passes N`, `--zones-cross`, `--drc` (`route_stage`)
+        // `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM`, `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--drc` (`route_stage`)
         "route" => {
             let req = crate::route_stage::RouteRequest::from_args(rest).map_err(|e| fail("board_usage", "route", e))?;
             if req.is_staged() {

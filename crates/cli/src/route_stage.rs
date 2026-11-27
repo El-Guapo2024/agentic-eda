@@ -33,6 +33,9 @@ pub(crate) struct RouteRequest {
     pub zones_are_obstacles: Option<bool>,
     /// Run kicad-cli's DRC (zones refilled) before and after, and report its counts (`drc`).
     pub drc: bool,
+    /// The optimizer's passes for this run in place of the tuning's (`optimizer_passes`, 0 skips it). On a dense board one optimizer
+    /// pass over a staged run's free copper can take minutes.
+    pub optimizer_passes: Option<i32>,
 }
 
 impl RouteRequest {
@@ -81,8 +84,15 @@ impl RouteRequest {
                 }
                 "zones_are_obstacles" => out.zones_are_obstacles = Some(v.as_bool().ok_or_else(|| format!("zones_are_obstacles must be true or false, not {v}"))?),
                 "drc" => out.drc = v.as_bool().ok_or_else(|| format!("drc must be true or false, not {v}"))?,
+                "optimizer_passes" => match v.as_i64() {
+                    Some(n) if (0..=i64::from(i32::MAX)).contains(&n) => out.optimizer_passes = Some(n as i32),
+                    _ => return Err(format!("optimizer_passes must be a whole number from 0, not {v}")),
+                },
                 other => return Err(format!("unknown route option {other:?}")),
             }
+        }
+        if out.optimizer_passes.is_some() && !out.is_staged() {
+            return Err("optimizer_passes needs nets or keep_existing (a plain run takes the tuning's)".into());
         }
         if out.window_mm.is_some() && !out.is_staged() {
             return Err("window_mm needs nets or keep_existing: a run that routes the board afresh has no copper to keep".into());
@@ -94,7 +104,7 @@ impl RouteRequest {
     }
 
     /// The request in `eda board route`'s flags: `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM[,NET=MM]`,
-    /// `--max-passes N`, `--zones-cross`, `--drc`.
+    /// `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--drc`.
     pub fn from_args(rest: &[String]) -> Result<RouteRequest, String> {
         let flag = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned();
         let has = |name: &str| rest.iter().any(|a| a == name);
@@ -104,6 +114,9 @@ impl RouteRequest {
         }
         if let Some(n) = flag("--nets") {
             body.insert("nets".into(), json!(n.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>()));
+        }
+        if let Some(n) = flag("--optimizer-passes") {
+            body.insert("optimizer_passes".into(), json!(n.parse::<i64>().map_err(|_| format!("--optimizer-passes {n}: not a whole number"))?));
         }
         if has("--keep-existing") {
             body.insert("keep_existing".into(), json!(true));
@@ -251,6 +264,9 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
         if let Some(n) = req.max_passes {
             opts.max_passes = n;
         }
+        if let Some(n) = req.optimizer_passes {
+            opts.optimizer_passes = n;
+        }
         opts.zone_windows = (!zone_windows.is_empty()).then_some(&zone_windows);
         opts.progress = progress.clone();
         opts.stage = Some(&stage);
@@ -347,7 +363,8 @@ mod tests {
     fn a_route_request_reads_the_staged_options() {
         assert_eq!(RouteRequest::from_json(b""), Ok(RouteRequest::default()));
         assert_eq!(RouteRequest::from_json(b"{}"), Ok(RouteRequest::default()));
-        let r = RouteRequest::from_json(br#"{"nets": ["VLEG1", "A"], "keep_existing": true, "window_mm": 3, "width_override": {"VLEG1": 300000}, "max_passes": 4, "zones_are_obstacles": false, "drc": true}"#).unwrap();
+        let r = RouteRequest::from_json(br#"{"nets": ["VLEG1", "A"], "keep_existing": true, "window_mm": 3, "width_override": {"VLEG1": 300000}, "max_passes": 4, "zones_are_obstacles": false, "drc": true, "optimizer_passes": 0}"#).unwrap();
+        assert_eq!(r.optimizer_passes, Some(0));
         assert_eq!(r.nets, Some(vec!["VLEG1".to_string(), "A".to_string()]));
         assert!(r.keep_existing && r.drc && r.is_staged());
         assert_eq!((r.window_mm, r.max_passes, r.zones_are_obstacles), (Some(3.0), Some(4), Some(false)));
@@ -361,6 +378,8 @@ mod tests {
             br#"{"nets": ["A"], "width_override": {"A": 0.3}}"#,
             br#"{"width_override": {"A": 300000}}"#,
             br#"{"keep": true}"#,
+            br#"{"optimizer_passes": 1}"#,
+            br#"{"nets": ["A"], "optimizer_passes": -1}"#,
             b"[1]",
         ] {
             assert!(RouteRequest::from_json(bad).is_err(), "{}", String::from_utf8_lossy(bad));
