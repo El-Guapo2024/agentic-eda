@@ -6083,8 +6083,9 @@ impl<'a> Board<'a> {
         let shape = |s: &eda_model::ir::SchematicSection| (s.wires.iter().map(|w| (w.pts.clone(), w.bus)).collect::<Vec<_>>(), s.junctions.iter().map(|j| j.at).collect::<Vec<_>>());
         if shape(&after) != shape(sch) {
             *sch = after;
-            sch.assign_missing_ids();
         }
+        // the new wire has its id at once, whether the clean-up changed the sheet or not (KiCad gives every item its `KIID` as it is made)
+        sch.assign_missing_ids();
         Ok(())
     }
 
@@ -6099,7 +6100,10 @@ impl<'a> Board<'a> {
     }
 
     fn add_no_connect(&mut self, at: Point) -> Result<(), Vec<CheckResult>> {
-        self.schematic_mut_or_create().no_connects.push(NoConnect { id: String::new(), at, pin: String::new() });
+        let sch = self.schematic_mut_or_create();
+        sch.no_connects.push(NoConnect { id: String::new(), at, pin: String::new() });
+        sch.assign_missing_ids();
+        crate::notice::note_created(sch.no_connects.last().map(|n| n.id.clone()).unwrap_or_default());
         Ok(())
     }
 
@@ -6114,7 +6118,10 @@ impl<'a> Board<'a> {
     }
 
     fn add_bus_entry(&mut self, at: Point, size: Point) -> Result<(), Vec<CheckResult>> {
-        self.schematic_mut_or_create().bus_entries.push(eda_model::ir::BusEntry { id: String::new(), at, size });
+        let sch = self.schematic_mut_or_create();
+        sch.bus_entries.push(eda_model::ir::BusEntry { id: String::new(), at, size });
+        sch.assign_missing_ids();
+        crate::notice::note_created(sch.bus_entries.last().map(|b| b.id.clone()).unwrap_or_default());
         Ok(())
     }
 
@@ -6499,7 +6506,11 @@ impl<'a> Board<'a> {
         if net.is_empty() {
             return Err(vec![CheckResult::fail("ops_bad_label", "label", "a label needs a net name")]);
         }
-        self.schematic_mut_or_create().labels.push(NetLabel { id: String::new(), net: net.into(), at, kind });
+        // the new label has its id at once (KiCad gives every item its `KIID` as it is made), so the next command can edit or delete it
+        let sch = self.schematic_mut_or_create();
+        sch.labels.push(NetLabel { id: String::new(), net: net.into(), at, kind });
+        sch.assign_missing_ids();
+        crate::notice::note_created(sch.labels.last().map(|l| l.id.clone()).unwrap_or_default());
         Ok(())
     }
 
@@ -6530,7 +6541,10 @@ impl<'a> Board<'a> {
     /// so a backend-level refusal would never actually trigger in
     /// practice; this keeps the verb itself simple.
     fn add_sch_text(&mut self, content: &str, at: Point, angle: Millideg, size_nm: Nm) -> Result<(), Vec<CheckResult>> {
-        self.schematic_mut_or_create().texts.push(SchematicText { id: String::new(), content: content.into(), at, angle, size_nm });
+        let sch = self.schematic_mut_or_create();
+        sch.texts.push(SchematicText { id: String::new(), content: content.into(), at, angle, size_nm });
+        sch.assign_missing_ids();
+        crate::notice::note_created(sch.texts.last().map(|t| t.id.clone()).unwrap_or_default());
         Ok(())
     }
 
@@ -6654,7 +6668,15 @@ impl<'a> Board<'a> {
         if sch.symbols.iter().any(|s| s.id == id && s.unit == unit) {
             return Err(vec![CheckResult::fail("ops_duplicate_symbol", id, format!("reference '{id}' already has unit {unit} on the sheet"))]);
         }
-        sch.symbols.push(SymbolInstance { id: id.into(), at, rot, mirrored: false, mirror_y: false, lib_id: lib_id.into(), unit, value: value.into(), footprint: footprint.into(), datasheet: String::new(), dnp: false, exclude_from_bom: false, exclude_from_board: false, exclude_from_sim: false, no_footprint: false });
+        // "Inherit the include in bill of materials and board netlist settings from flattened library symbol" (`SCH_SYMBOL::SCH_SYMBOL( const LIB_SYMBOL& .. )`:
+        // `m_excludedFromSim`, `m_excludedFromBOM`, `m_excludedFromBoard`, `m_excludedFromPosFiles` from the library's): a net tie (`Device:NetTie_2`, `(in_bom no)`) is
+        // left out of the BOM as placed. The design's library entry, else the library symbol the model resolved; none known leaves them off, as before.
+        let flags = crate::sch_edit::library_symbol_flags(&self.design, self.model, lib_id);
+        let sch = self.schematic_mut_or_create();
+        sch.symbols.push(SymbolInstance { id: id.into(), at, rot, mirrored: false, mirror_y: false, lib_id: lib_id.into(), unit, value: value.into(), footprint: footprint.into(), datasheet: String::new(), dnp: false, exclude_from_bom: flags.exclude_from_bom, exclude_from_board: flags.exclude_from_board, exclude_from_sim: flags.exclude_from_sim, no_footprint: false });
+        if flags.exclude_from_pos_files {
+            sch.extras.excluded_from_pos_files.insert(eda_model::ir::field_key(id, unit));
+        }
         let last = sch.symbols.len() - 1;
         // The placed symbol's fields are copies of the library symbol's (`SCH_SYMBOL::SCH_SYMBOL( const LIB_SYMBOL& .. )`), with their face, colour and pen: kept as the
         // symbol's own (`SchExtras::field_looks`), from the design's library symbol, else the one the model resolves (PARITY-sch §87)
@@ -7380,7 +7402,7 @@ impl<'a> Board<'a> {
         if pad.size.0 <= Nm::ZERO || pad.size.1 <= Nm::ZERO {
             return Err(vec![CheckResult::fail("ops_bad_pad", &pad.number, "pad size must be positive")]);
         }
-        let probe = Footprint { name: "probe".into(), pads: vec![pad.to_engine_pad()], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default() };
+        let probe = Footprint { name: "probe".into(), pads: vec![pad.to_engine_pad()], courtyard: None, model: None, courtyard_outlines: vec![], models3d: vec![], art: Default::default(), library: None };
         // `padValuesOK`: what KiCad's dialog only warns about is not refused (r7 E7-F1).
         let errs = probe.validate_pad_values();
         if errs.is_empty() {

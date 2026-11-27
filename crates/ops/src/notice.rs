@@ -9,6 +9,28 @@ use std::cell::RefCell;
 thread_local! {
     static NOTICES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static DRC_VIOLATION: RefCell<Option<String>> = const { RefCell::new(None) };
+    static CREATED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Note the id of an item the command running on this thread made (KiCad gives every item its `KIID` as it is made: `EDA_ITEM::m_Uuid`), so whoever sent the
+/// command can name it in the next one -- edit or delete the label it just placed. The studio's `/api/cmd` reply carries them as `created`. An id noted twice
+/// (a command run again on the same design makes the same one) is listed once.
+pub fn note_created(id: impl Into<String>) {
+    let id = id.into();
+    if id.is_empty() {
+        return;
+    }
+    CREATED.with(|n| {
+        let mut n = n.borrow_mut();
+        if !n.contains(&id) {
+            n.push(id);
+        }
+    });
+}
+
+/// The ids noted by [`note_created`] since [`clear`], in order, and forget them.
+pub fn take_created() -> Vec<String> {
+    CREATED.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
 
 /// Note the error KiCad shows in the info bar as a DRC violation (`ShowInfoBarError( .., WX_INFOBAR::MESSAGE_TYPE::DRC_VIOLATION )`) while the command still
@@ -39,6 +61,7 @@ pub fn note(message: impl Into<String>) {
 pub fn clear() {
     NOTICES.with(|n| n.borrow_mut().clear());
     DRC_VIOLATION.with(|n| *n.borrow_mut() = None);
+    CREATED.with(|n| n.borrow_mut().clear());
 }
 
 /// The messages noted since [`clear`], in order, and forget them.
@@ -56,5 +79,17 @@ mod tests {
         super::note("a");
         assert_eq!(super::take(), vec!["a".to_string(), "b".to_string()]);
         assert!(super::take().is_empty());
+    }
+
+    #[test]
+    fn a_created_id_is_listed_once_and_cleared() {
+        super::clear();
+        super::note_created("lbl_a");
+        super::note_created("");
+        super::note_created("lbl_a");
+        assert_eq!(super::take_created(), vec!["lbl_a".to_string()]);
+        super::note_created("lbl_b");
+        super::clear();
+        assert!(super::take_created().is_empty());
     }
 }

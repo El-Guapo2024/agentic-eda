@@ -2686,6 +2686,9 @@ export interface CmdReply {
   /** The error KiCad shows as a DRC-violation info bar while the command still worked (`ShowInfoBarError( .., DRC_VIOLATION )`: Draw Via's "Via location
    * violates DRC." with Allow DRC violations on, `eda_ops::notice::note_drc_violation`). */
   drc_violation?: string;
+  /** The ids of the items the command made (`eda_ops::notice::note_created`: a label, a text, a no-connect flag, a bus entry), so the next command can edit or
+   * delete them (KiCad gives every item its `KIID` as it is made). */
+  created?: string[];
   /** The history tag of the step the command made (`pcb`, `schematic`, `both`, ...): which editor's content it modified. */
   domain?: string;
 }

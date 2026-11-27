@@ -3672,7 +3672,7 @@ fn the_edge_band_reads_a_pads_offset() {
     use eda_model::footprint::{Footprint, Pad, PadKind, PadShape, PadShapeExt};
     let mut pad = Pad { number: "1".into(), at: (Nm::ZERO, Nm::ZERO), size: (mm(1.0), mm(1.0)), shape: PadShape::Rect, kind: PadKind::Smd, drill: None, drill_slot: None, rot: 0, roundrect_ratio: None, opposite_side: false, ext: PadShapeExt::default() };
     pad.ext.offset = Some((mm(1.0), Nm::ZERO));
-    let fp = Footprint { name: "O".into(), pads: vec![pad], courtyard: Some((mm(0.2), mm(0.2))), courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default() };
+    let fp = Footprint { name: "O".into(), pads: vec![pad], courtyard: Some((mm(0.2), mm(0.2))), courtyard_outlines: vec![], model: None, models3d: vec![], art: Default::default(), library: None };
     let mut j1 = part("J1", "O");
     j1.footprint = Some("O".into());
     j1.pins.truncate(1);
@@ -3718,4 +3718,46 @@ fn custom_properties_are_added_edited_renamed_and_removed_and_go_with_their_item
     b.apply(&Cmd::DeleteShape { id: sid.clone() }).unwrap();
     assert!(!props(&b).contains_key(&sid), "the graphic took its properties with it");
     assert!(props(&b).contains_key("U1"), "the footprint's stay");
+}
+
+/// A label, a no-connect flag, a text, a bus entry and a wire have their id as soon as the command that adds them has run (KiCad gives every item its `KIID` as it is
+/// made), so the next command can name them: before, `AddLabel` left its label with an empty id until some later command on the sheet ran `assign_missing_ids`, and
+/// the label just added could not be deleted. The studio's `/api/cmd` reply lists the ids (`notice::take_created`).
+#[test]
+fn a_schematic_item_has_its_id_as_soon_as_it_is_added() {
+    let m = model(vec![], &[], vec![]);
+    let mut b = board(&m);
+    let p = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
+    crate::notice::clear();
+    b.apply(&Cmd::AddLabel { net: "A".into(), at: p(10.0, 10.0), kind: LabelKind::Local }).unwrap();
+    let label = b.design().schematic.as_ref().unwrap().labels[0].id.clone();
+    assert!(!label.is_empty(), "the label has an id at once");
+    assert_eq!(crate::notice::take_created(), vec![label.clone()], "and the command says which");
+    b.apply(&Cmd::AddNoConnect { at: p(20.0, 10.0) }).unwrap();
+    b.apply(&Cmd::AddSchText { content: "note".into(), at: p(30.0, 10.0), angle_millideg: 0, size_nm: mm(1.27) }).unwrap();
+    b.apply(&Cmd::AddBusEntry { at: p(40.0, 10.0), size: p(2.54, 2.54) }).unwrap();
+    b.apply(&Cmd::AddWire { pts: vec![p(50.0, 10.0), p(60.0, 10.0)], bus: false }).unwrap();
+    let sch = b.design().schematic.as_ref().unwrap();
+    assert!(!sch.no_connects[0].id.is_empty() && !sch.texts[0].id.is_empty() && !sch.bus_entries[0].id.is_empty() && sch.wires.iter().all(|w| !w.id.is_empty()), "{sch:?}");
+    // the label just added is the next command's to delete
+    b.apply(&Cmd::DeleteLabel { id: label }).unwrap();
+    assert!(b.design().schematic.as_ref().unwrap().labels.is_empty());
+}
+
+/// A symbol placed from the library takes the library symbol's Exclude from BOM / board / simulation / position files flags (`SCH_SYMBOL::SCH_SYMBOL( const
+/// LIB_SYMBOL& .. )`): `Device:NetTie_2` is `(in_bom no)`, so a net tie placed in the schematic is not in its BOM. Before, every placed symbol was in the BOM.
+#[test]
+fn a_placed_symbol_takes_the_library_symbols_bom_board_and_position_flags() {
+    let mut m = model(vec![], &[], vec![]);
+    let tie = eda_model::ir::LibrarySymbol { in_bom: false, on_board: true, exclude_from_pos_files: true, exclude_from_sim: true, ..eda_model::ir::LibrarySymbol::new_empty("test:TIE") };
+    m.library_symbols.insert("test:TIE".into(), tie);
+    let mut b = board(&m);
+    b.apply(&Cmd::AddSymbol { annotate: None, id: "NT1".into(), lib_id: "test:TIE".into(), at: Point { x: Nm::ZERO, y: Nm::ZERO }, rot_millideg: 0, value: "TIE".into(), footprint: String::new(), unit: 1 }).unwrap();
+    add_unit(&mut b, "U1", 1, mm(50.0));
+    let sch = b.design().schematic.as_ref().unwrap();
+    let nt = sch.symbols.iter().find(|s| s.id == "NT1").unwrap();
+    assert!(nt.exclude_from_bom && !nt.exclude_from_board && nt.exclude_from_sim && !nt.dnp, "{nt:?}");
+    assert!(sch.extras.excluded_from_pos_files.contains(&eda_model::ir::field_key("NT1", 1)));
+    let u1 = sch.symbols.iter().find(|s| s.id == "U1").unwrap();
+    assert!(!u1.exclude_from_bom && !u1.exclude_from_sim, "a symbol the model knows no flags of is placed with none: {u1:?}");
 }
