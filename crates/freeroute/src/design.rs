@@ -17,8 +17,8 @@
 //! the outline keeps copper the gates' edge clearance away, so does each
 //! cutout of the board (a hole of the Edge.Cuts outline, a keep-out on every
 //! signal layer as KiCad's own export writes it: `board_cutouts`), the strips
-//! between adjacent SMD pads of a part are keep-outs, as the gates want
-//! them, and traces keep their class's width into narrow pins. Silkscreen
+//! between adjacent fine-pitch SMD pads of a part are keep-outs, as the
+//! gates want them, and traces keep their class's width into narrow pins. Silkscreen
 //! (a reference designator's label) is no obstacle: KiCad's Specctra
 //! export (`specctra_export.cpp`) writes keep-outs only for copper-less
 //! holes, rule areas and the board's cutouts, never for text. Every clearance carries a small margin for the
@@ -479,18 +479,25 @@ fn board_cutouts(design: &Design, model: &ConstraintModel) -> Vec<Vec<IrPoint>> 
     holes
 }
 
-/// The strips between the facing edges of adjacent SMD pads of one
-/// footprint, µm: under the part's body, a
-/// track threading between its pads is what the gates send back. Pairs
-/// with a third pad between them, or further apart than `max_gap`, have
-/// none; through-hole rows are left open. Each stops [`STRIP_INSET_NM`]
-/// short of the pads.
+/// The strips between the facing edges of adjacent fine-pitch SMD pads of
+/// one footprint, µm: a track threading between two fine-pitch pins is
+/// what the `routing_between_smd_pads` gate sends back. Only pairs closer
+/// than [`eda_model::footprint::FINE_PITCH_NM`] centre to centre have one
+/// (IC pins at 0.5 mm pitch, not a passive's two pads): elsewhere the
+/// clearance rules alone decide whether a track fits between pads, as in
+/// KiCad, whose Specctra export writes no such keep-out. Pairs with a
+/// third pad between them, or further apart than `max_gap`, have none;
+/// through-hole rows are left open. Each stops [`STRIP_INSET_NM`] short of
+/// the pads.
 fn pad_gap_strips(pads: &[PlacedPad], max_gap: Nm) -> Vec<(Nm, Nm, Nm, Nm)> {
-    let rects: Vec<(Nm, Nm, Nm, Nm)> =
-        pads.iter().filter(|p| !p.through_hole).map(|p| (p.center.x - p.size.0 / 2, p.center.y - p.size.1 / 2, p.center.x + p.size.0 / 2, p.center.y + p.size.1 / 2)).collect();
+    let smd: Vec<&PlacedPad> = pads.iter().filter(|p| !p.through_hole).collect();
+    let rects: Vec<(Nm, Nm, Nm, Nm)> = smd.iter().map(|p| (p.center.x - p.size.0 / 2, p.center.y - p.size.1 / 2, p.center.x + p.size.0 / 2, p.center.y + p.size.1 / 2)).collect();
     let mut strips = Vec::new();
     for i in 0..rects.len() {
         for j in i + 1..rects.len() {
+            if !eda_model::footprint::fine_pitch(smd[i].center, smd[j].center) {
+                continue;
+            }
             let (ra, rb) = (rects[i], rects[j]);
             let (ox0, ox1) = (ra.0.max(rb.0), ra.2.min(rb.2));
             let (oy0, oy1) = (ra.1.max(rb.1), ra.3.min(rb.3));
@@ -2470,6 +2477,28 @@ mod tests {
         assert!(routed.unrouted.is_empty(), "the route goes round: {:?}", routed.unrouted);
         let (least, inside) = copper_to_ring(&routed.routing, &cut);
         assert!(!inside && least >= 500_000.0 - 1_000.0, "copper {least} nm from the cutout's rim: {:?}", routed.routing.tracks);
+    }
+
+    /// Pad-gap keep-outs only between fine-pitch pins (closer than `FINE_PITCH_NM` centre to centre): a 0.5 mm-pitch row has one in
+    /// each gap, a 0.65 mm-pitch row and a 1206's two pads none -- there the clearance rules decide whether a track fits, as in KiCad.
+    #[test]
+    fn pad_gap_strips_only_between_fine_pitch_pins() {
+        let pad = |x: f64, w: f64, h: f64| PlacedPad {
+            number: String::new(),
+            center: IrPoint { x: mm(x), y: Nm::ZERO },
+            size: (mm(w), mm(h)),
+            through_hole: false,
+            shape: ModelPadShape::Rect,
+            roundrect_ratio: None,
+            pieces: Vec::new(),
+        };
+        let row = |pitch: f64| (0..4).map(|i| pad(i as f64 * pitch, 0.3, 1.2)).collect::<Vec<_>>();
+        let max_gap = mm(2.0);
+        let fine = pad_gap_strips(&row(0.5), max_gap);
+        assert_eq!(fine.len(), 3, "one strip per gap of a 0.5 mm row: {fine:?}");
+        assert!(pad_gap_strips(&row(0.65), max_gap).is_empty(), "0.65 mm pitch is not fine pitch");
+        let r1206 = [pad(0.0, 1.0, 1.6), pad(2.8, 1.0, 1.6)];
+        assert!(pad_gap_strips(&r1206, max_gap).is_empty(), "nothing under a passive's body");
     }
 
     /// A reference designator's label is silkscreen, no copper obstacle: KiCad's Specctra export writes no keep-out for text

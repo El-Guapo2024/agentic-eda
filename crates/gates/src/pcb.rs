@@ -782,10 +782,13 @@ pub fn refdes_box(model: &ConstraintModel, pl: &eda_model::ir::PlacementSection,
 ///   the pad exists on. Via-in-pad needs filled/capped vias; a plain
 ///   two-layer board wicks solder down the barrel.
 /// - `routing_between_smd_pads`: a track that properly crosses the line
-///   joining two SMD pads of one footprint whose copper gap is under
-///   `BETWEEN_PADS_MAX_GAP` — i.e. runs under the component body between
-///   its pads. Through-hole pin rows are exempt: routing between header
-///   pins is standard practice.
+///   joining two fine-pitch SMD pads of one footprint (closer than
+///   `eda_model::footprint::FINE_PITCH_NM` centre to centre, the router's
+///   own pad-gap keep-outs) whose copper gap is under
+///   `BETWEEN_PADS_MAX_GAP` — i.e. threads between two IC pins. Coarser
+///   pads (a passive's, a SOIC's) are the clearance rules' business, as in
+///   KiCad. Through-hole pin rows are exempt: routing between header pins
+///   is standard practice.
 /// - `routing_over_refdes`: a track on a part's own side crossing the
 ///   refdes label box the judge renders above the courtyard. A warning,
 ///   not a failure: silkscreen over a track is no fault in KiCad (its
@@ -865,7 +868,7 @@ fn check_workmanship(
         for i in 0..fpads.len() {
             for j in i + 1..fpads.len() {
                 let (a, b) = (fpads[i], fpads[j]);
-                if Nm::new(a.rect.gap(&b.rect) as i64) > BETWEEN_PADS_MAX_GAP {
+                if Nm::new(a.rect.gap(&b.rect) as i64) > BETWEEN_PADS_MAX_GAP || !eda_model::footprint::fine_pitch(a.geom.center, b.geom.center) {
                     continue;
                 }
                 // Adjacent pairs only: pins 1 and 3 of a row have pin 2
@@ -1584,19 +1587,32 @@ mod tests {
     }
 
     #[test]
-    fn between_smd_pads_fails_when_foreign_track_threads_the_gap() {
+    fn between_smd_pads_passes_under_a_passive() {
         // Net Z (on neither pad) vertical at x=5000: through the gap
         // between R1.1 and R1.2 (pad edges at 4575 and 5425, so clearance
-        // is fine). The same track on net B, R1.1's own net, is that pad's
-        // connection and must not count.
+        // is fine). A 0603's pads are 1.65 mm apart centre to centre, not
+        // fine pitch: a track under its body is the clearance rules'
+        // business, as in KiCad.
         let mut rt = clean_routing();
         rt.tracks.push(track("Z", &[(mm(5.0), mm(2.0)), (mm(5.0), mm(8.0))]));
         let (d, m) = wfixture(rt);
         assert!(fails(&d, &m, "routing_clearance").is_empty());
+        assert!(fails(&d, &m, "routing_between_smd_pads").is_empty());
+    }
+
+    #[test]
+    fn between_smd_pads_fails_when_foreign_track_threads_fine_pitch_pins() {
+        // Two 0.3 x 1 mm pins of J1: at 0.5 mm pitch (fine) a foreign track
+        // across the line joining them fails; at 0.8 mm it does not. The
+        // same track on net B, J1.1's own net, is that pad's connection
+        // and never counts.
+        let pins = |pitch: f64| vec![test_pad("1", (mm(-pitch / 2.0), Nm::ZERO), (mm(0.3), mm(1.0)), PadShape::Rect), test_pad("2", (mm(pitch / 2.0), Nm::ZERO), (mm(0.3), mm(1.0)), PadShape::Rect)];
+        let across = |net: &str| routing_of(vec![Track { width: mm(0.1), ..track(net, &[(mm(10.0), mm(8.0)), (mm(10.0), mm(12.0))]) }], vec![]);
+        let (d, m) = pad_fixture(pins(0.5), 0, Side::Top, across("A"));
         assert_eq!(fails(&d, &m, "routing_between_smd_pads").len(), 1);
-        let mut rt = clean_routing();
-        rt.tracks.push(track("B", &[(mm(5.0), mm(2.0)), (mm(5.0), mm(8.0))]));
-        let (d, m) = wfixture(rt);
+        let (d, m) = pad_fixture(pins(0.5), 0, Side::Top, across("B"));
+        assert!(fails(&d, &m, "routing_between_smd_pads").is_empty());
+        let (d, m) = pad_fixture(pins(0.8), 0, Side::Top, across("A"));
         assert!(fails(&d, &m, "routing_between_smd_pads").is_empty());
     }
 
