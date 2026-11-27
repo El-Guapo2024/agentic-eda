@@ -2203,7 +2203,9 @@ mod tests {
         assert_eq!(moved["offset"], json!([1_000_000, 2_000_000]), "{moved}");
         assert_eq!(moved["colliding"], json!(false), "{moved}");
         assert_eq!(moved["fanout"].as_array().map(Vec::len), Some(2), "both tracks follow: {moved}");
-        let done = drag_finish(&dir, &cell, &body(json!({ "x": 6_000_000, "y": 12_000_000 })));
+        // Strict off: the move costs the board a `placement_net_compactness` failure, so Strict refuses it now that `routing_over_refdes`
+        // (silk over a track, no fault in KiCad) is a warning and no longer counts among the failures Strict weighs before and after.
+        let done = drag_finish(&dir, &cell, &body(json!({ "x": 6_000_000, "y": 12_000_000, "strict": false })));
         assert_eq!(done["ok"], json!(true), "{done}");
         assert!(cell.lock().unwrap().is_none(), "the session is over");
         assert_eq!(footprint_at(&dir, "R1"), p(mm(6.0), mm(12.0)));
