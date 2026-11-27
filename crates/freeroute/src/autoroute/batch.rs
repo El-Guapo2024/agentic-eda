@@ -550,8 +550,9 @@ pub fn autoroute_passes_with(rb: &mut RoutingBoard, start_pass_no: i32, max_pass
             }
         }
         remove_pass_tails(rb);
-        progress(|| format!("pass {pass_no} done: routed {} not routed {}", summary.routed, summary.not_routed));
+        progress(|| format!("pass {pass_no} done: routed {} not routed {}; {} connection(s) missing", summary.routed, summary.not_routed, super::optimize::incomplete_count(rb)));
         progress(|| format!("pass {pass_no} failed nets: {failed:?}"));
+        progress(|| format!("pass {pass_no} missing connections by net: {:?}", super::optimize::incomplete_by_net(rb)));
         summaries.push(summary);
     }
     summaries
