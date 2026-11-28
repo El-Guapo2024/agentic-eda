@@ -74,6 +74,17 @@ fn round(p: (f64, f64)) -> IntPoint {
 /// some take hundreds, one of FreeRouting's own boards nearly two thousand.
 const MAX_OPT_ROUNDS: usize = 10_000;
 
+/// The trace normalization steps (`RoutingBoard::normalize_steps`) one
+/// [`PullTight::opt_changed_area`] may spend: a deterministic stand-in for
+/// FreeRouting's time limit on it (`TIME_LIMIT_TO_PREVENT_ENDLESS_LOOP`,
+/// 1000 ms, in `AutorouteConnectionRouter` and `BatchAutorouter.removeTails`).
+/// The v1.9 parity replays spend at most about 1,100 in one call. On the dog
+/// board with `--fanout` (bug 17) the smoothing of a short +3V3 trace at a
+/// fixed one went on for ever without the copper ever coming back to an
+/// earlier state, each round normalizing the whole net (about 290 steps,
+/// half a second): 10,000 rounds were hours.
+const MAX_OPT_NORMALIZE_STEPS: u64 = 20_000;
+
 impl PullTight {
     /// `PullTightAlgo.get_instance`, in 45 degree mode.
     pub fn new(only_nets: &[i32], clip: Option<IntOctagon>, min_translate_dist: i32, keep_point: Option<Point>, keep_point_layer: i32) -> Self {
@@ -117,14 +128,15 @@ impl PullTight {
         // then does so for ever (a via moved there and back): the batch
         // autorouter stops that after a second
         // (`TIME_LIMIT_TO_PREVENT_ENDLESS_LOOP`), the port when the copper
-        // comes back to what an earlier round left, or after
-        // `MAX_OPT_ROUNDS`, should it wander.
+        // comes back to what an earlier round left, or, should it wander,
+        // after `MAX_OPT_ROUNDS` or `MAX_OPT_NORMALIZE_STEPS`.
         let mut something_changed = true;
         let mut rounds = 0;
         let mut seen: Vec<u64> = Vec::new();
+        let steps_at_start = rb.normalize_steps;
         while something_changed {
             rounds += 1;
-            if rounds > MAX_OPT_ROUNDS {
+            if rounds > MAX_OPT_ROUNDS || rb.normalize_steps - steps_at_start > MAX_OPT_NORMALIZE_STEPS {
                 return;
             }
             something_changed = false;

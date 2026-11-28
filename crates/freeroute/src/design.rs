@@ -1948,6 +1948,8 @@ fn route_board(plan: &Plan, board: &Board, max_passes: i32, fanout: bool, progre
     // this changes, and with it the port's first pass on the boards of
     // tests/design comes to within a connection or two of 2.5.0's.
     rb.smd_via_discount = true;
+    // FreeRouting 2.5's normalization guards (`fr25_normalization`) stay off: on the dog board (`--keep-existing`, no optimizer) they
+    // leave 102 connections where v1.9's rules leave 95 (with `--fanout`, 100 against 105). The user decides (dog-board bug 17).
     crate::autoroute::batch::progress(|| format!("board: {} item(s)", rb.board.items.len()));
     rb.progress = progress;
     if let Some(stage) = &plan.stage_nets {
@@ -2404,6 +2406,37 @@ mod tests {
             drawings: (!cutouts.is_empty()).then(|| DrawingsSection { shapes: cutouts, ..Default::default() }),
         };
         (design, model)
+    }
+
+    /// Bug 17's normalization loop, the smallest case: a free trace crossing a fixed trace of its net. FreeRouting 2.5 splits neither
+    /// the fixed trace nor joins anything to it (`fr25_normalization`), so the free trace is cut at the crossing, joined again (its two
+    /// halves meet nothing else there), cut again, down to the depth limit, and `normalize_traces` finds "something changed" round after
+    /// round: without `MAX_NORMALIZE_ITERATIONS` it never returned. It now gives up on the net after 2000 rounds, the fixed trace as it
+    /// was. v1.9 (`fr25_normalization` off) splits the fixed trace too, and settles in one round.
+    #[test]
+    fn normalizing_a_trace_across_a_fixed_one_ends() {
+        let (design, model) = two_pads_with_cutouts(Vec::new());
+        let board = board_from_design(&design, &model, &model.board).unwrap();
+        let b = board.bounds;
+        let (cx, cy) = ((b.ll.x + b.ur.x) / 2, b.ll.y + (b.ur.y - b.ll.y) / 5);
+        let d = (b.ur.x - b.ll.x) / 10;
+        let run = |fr25: bool| {
+            let mut rb = RoutingBoard::new(board.clone());
+            rb.fr25_normalization = fr25;
+            let hw = rb.board.rules.min_trace_half_width.max(1);
+            let fixed = rb.insert_trace_without_cleaning(Polyline::from_points(&[IntPoint::new(cx - d, cy), IntPoint::new(cx + d, cy)]), 0, hw, &[1], 1, FixedState::UserFixed).unwrap();
+            let free = rb.insert_trace_without_cleaning(Polyline::from_points(&[IntPoint::new(cx, cy - d), IntPoint::new(cx, cy + d)]), 0, hw, &[1], 1, FixedState::Unfixed).unwrap();
+            let t = std::time::Instant::now();
+            let changed = rb.normalize_traces(1);
+            let traces: Vec<usize> = rb.items_in_order().into_iter().filter(|&i| rb.is_trace(i) && rb.item(i).nets == [1]).collect();
+            (rb.is_on_board(fixed), rb.is_on_board(free), changed, traces.len(), rb.normalize_suppressed.contains(&1), t.elapsed())
+        };
+        let (fixed_on, free_on, changed, traces, suppressed, took) = run(true);
+        assert!(fixed_on && !free_on, "the fixed trace stays as it was; the free one was cut");
+        assert_eq!((changed, traces, suppressed), (Ok(true), 3, true), "2.5: the net is given up on, the free trace cut at the crossing");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+        let (fixed_on, _, changed, traces, suppressed, _) = run(false);
+        assert_eq!((fixed_on, changed, traces, suppressed), (false, Ok(true), 4, false), "v1.9: both traces split at the crossing");
     }
 
     fn edge_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> eda_model::ir::Shape {

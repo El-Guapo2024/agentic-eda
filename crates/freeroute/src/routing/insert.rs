@@ -268,8 +268,9 @@ pub fn insert_found_connection(rb: &mut RoutingBoard, located: &Located, ctrl: &
     if !algo.insert_via(rb, last, curr_layer, located.start_layer) {
         return false;
     }
-    if let Some(target) = located.target_item.filter(|&t| rb.is_trace(t)) {
-        let first = algo.first_corner.expect("a first corner (the Java fails without one)");
+    // FreeRouting 2.5 (`FoundConnectionInserter.insertSegments`) skips the
+    // join, with a warning, where there is no first corner; v1.9 failed.
+    if let (Some(target), Some(first)) = (located.target_item.filter(|&t| rb.is_trace(t)), algo.first_corner) {
         rb.connect_to_trace(first, target, ctrl.trace_half_width[located.start_layer as usize], ctrl.trace_clearance_class);
     }
     if rb.is_trace(located.start_item) {
@@ -352,6 +353,11 @@ impl InsertConnection<'_> {
     fn insert_trace(&mut self, rb: &mut RoutingBoard, trace: &LocatedTrace) -> bool {
         let corners = &trace.corners;
         if corners.len() == 1 {
+            // Already at the target. FreeRouting 2.5 sets the first corner
+            // too, so that `connect_to_trace` has one.
+            if self.first_corner.is_none() {
+                self.first_corner = Some(corners[0]);
+            }
             self.last_corner = Some(corners[0]);
             return true;
         }
