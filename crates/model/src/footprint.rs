@@ -188,6 +188,16 @@ pub fn placed_pads(model: &ConstraintModel, part: &Part, fp: &FootprintInstance)
     Some(pads)
 }
 
+/// [`placed_pads`], each pad with whether its copper is on the back of the board ([`Pad::on_back`]): a front footprint's SMD pad drawn
+/// `(layers "B.Cu" ...)` (an exposed pad's back-side copper, a card edge's back fingers) is, whatever its footprint's side, as KiCad builds
+/// each pad's copper from `PAD::GetLayerSet()`. Same order as [`placed_pads`], so pin names by index agree. Meaningless for a through-hole pad.
+pub fn placed_pads_with_back(model: &ConstraintModel, part: &Part, fp: &FootprintInstance) -> Option<Vec<(PlacedPad, bool)>> {
+    let footprint = model.footprint_of(part)?;
+    let mut pads: Vec<(PlacedPad, bool)> = footprint.pads.iter().map(|p| (placed_pad_of(fp, p), p.on_back(fp.side))).collect();
+    pads.sort_by(|a, b| a.0.number.cmp(&b.0.number));
+    Some(pads)
+}
+
 /// The pad `p` of `fp` in board space. The pad's own rotation is relative to the footprint, applied before the footprint's own rotation/mirror -- see
 /// `Pad::rot`. A pad whose copper differs from layer to layer ([`crate::padstack`]) is one box and one set of pieces that hold the copper of every layer, so a
 /// consumer that knows nothing of layers keeps clear of all of it; the ones that do use [`Pad::shape_groups`] and this function for each layer's shape.

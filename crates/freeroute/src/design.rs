@@ -28,7 +28,7 @@ use eda_model::units::Nm;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use eda_model::footprint::{placed_pad_of, PlacedPad};
+use eda_model::footprint::PlacedPad;
 use eda_model::outline::MAX_ERROR_NM;
 use eda_model::ir::{Design, FootprintInstance, Point as IrPoint, RoutingSection, Track, Via as IrVia};
 use eda_model::{BoardRules, ConstraintModel};
@@ -536,11 +536,8 @@ fn pad_gap_strips(pads: &[PlacedPad], max_gap: Nm) -> Vec<(Nm, Nm, Nm, Nm)> {
 /// builds each padstack from `PAD::GetLayerSet()`. The layer of a
 /// through-hole pad is unused.
 fn pads_with_layer(model: &ConstraintModel, part: &eda_model::Part, fp: &FootprintInstance, layer_count: usize) -> Option<Vec<(PlacedPad, usize)>> {
-    let footprint = model.footprint_of(part)?;
-    let mut pads: Vec<(PlacedPad, usize)> =
-        footprint.pads.iter().map(|p| (placed_pad_of(fp, p), if p.on_back(fp.side) { layer_count - 1 } else { 0 })).collect();
-    pads.sort_by(|a, b| a.0.number.cmp(&b.0.number));
-    Some(pads)
+    let pads = eda_model::footprint::placed_pads_with_back(model, part, fp)?;
+    Some(pads.into_iter().map(|(p, back)| (p, if back { layer_count - 1 } else { 0 })).collect())
 }
 
 /// The board of a design as the DSN writes it, in the order FreeRouting

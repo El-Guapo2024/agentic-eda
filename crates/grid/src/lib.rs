@@ -74,19 +74,29 @@ fn pad_cells(grid: &Grid, pad: &PadInfo) -> Vec<(i64, i64)> {
     out
 }
 
-/// Smallest facing-edge gap between two SMD pads of the same footprint
-/// (adjacent pins on the same package), nm; `i64::MAX` when the board has
-/// no multi-pad SMD footprint. Decides whether the grid needs refining to
-/// see a fine-pitch part's escapes at all.
-fn smallest_same_footprint_gap(pads: &HashMap<String, PadInfo>) -> Nm {
-    let mut by_fp: HashMap<&str, Vec<&PadInfo>> = HashMap::new();
+/// The SMD pads of each footprint, per copper layer: only pads on one layer
+/// face each other across a gap (a front part's `B.Cu` pad has no gap to its
+/// `F.Cu` pins). Through-hole pads are left out.
+fn smd_pads_by_footprint_and_layer(pads: &HashMap<String, PadInfo>) -> HashMap<(&str, u8), Vec<&PadInfo>> {
+    let mut by_fp: HashMap<(&str, u8), Vec<&PadInfo>> = HashMap::new();
     for (refpin, p) in pads {
         if p.geom.through_hole {
             continue;
         }
         let r = refpin.rsplit_once('.').map(|(r, _)| r).unwrap_or(refpin);
-        by_fp.entry(r).or_default().push(p);
+        for &l in &p.layers {
+            by_fp.entry((r, l)).or_default().push(p);
+        }
     }
+    by_fp
+}
+
+/// Smallest facing-edge gap between two SMD pads of the same footprint on
+/// one copper layer (adjacent pins on the same package), nm; `i64::MAX` when the board has
+/// no multi-pad SMD footprint. Decides whether the grid needs refining to
+/// see a fine-pitch part's escapes at all.
+fn smallest_same_footprint_gap(pads: &HashMap<String, PadInfo>) -> Nm {
+    let by_fp = smd_pads_by_footprint_and_layer(pads);
     let mut min_gap = Nm::MAX;
     for fpads in by_fp.values() {
         for i in 0..fpads.len() {
@@ -116,15 +126,8 @@ fn smallest_same_footprint_gap(pads: &HashMap<String, PadInfo>) -> Nm {
 /// included) is what a reviewer sends back. Through-hole pin rows are
 /// exempt — routing between header pins is standard practice.
 fn block_pad_gaps(grid: &mut Grid, pads: &HashMap<String, PadInfo>) {
-    let mut by_fp: HashMap<&str, Vec<&PadInfo>> = HashMap::new();
-    for (refpin, p) in pads {
-        if p.geom.through_hole {
-            continue;
-        }
-        let r = refpin.rsplit_once('.').map(|(r, _)| r).unwrap_or(refpin);
-        by_fp.entry(r).or_default().push(p);
-    }
-    for fpads in by_fp.values() {
+    let by_fp = smd_pads_by_footprint_and_layer(pads);
+    for (&(_, layer), fpads) in &by_fp {
         for i in 0..fpads.len() {
             for j in i + 1..fpads.len() {
                 let (a, b) = (fpads[i], fpads[j]);
@@ -162,9 +165,7 @@ fn block_pad_gaps(grid: &mut Grid, pads: &HashMap<String, PadInfo>) {
                     for cy in c0y..=c1y {
                         let p = grid.to_point(cx, cy);
                         if p.x > strip.0 && p.x < strip.2 && p.y > strip.1 && p.y < strip.3 {
-                            for &l in &a.layers {
-                                grid.set_blocked(cx, cy, l, true);
-                            }
+                            grid.set_blocked(cx, cy, layer, true);
                         }
                     }
                 }
@@ -236,13 +237,12 @@ pub(crate) fn obstacle_map(placement: &eda_model::ir::PlacementSection, model: &
             precondition.push(CheckResult::fail("route_precondition", &fp.id, "placed footprint has no part in the model"));
             continue;
         };
-        // SMD pads exist only on their side's outer copper layer; through
-        // hole pads exist on every layer.
-        let side_layer = match fp.side {
-            eda_model::ir::Side::Top => 0u8,
-            eda_model::ir::Side::Bottom => (num_layers - 1) as u8,
-        };
-        let Some(geoms) = pads::pad_positions(model, part, fp) else {
+        // An SMD pad exists only on its own outer copper layer -- taken from
+        // the pad's layer set, not its footprint's side, so a front part's
+        // `B.Cu` pad is back copper (`Pad::on_back`); through hole pads
+        // exist on every layer.
+        let back_layer = (num_layers - 1) as u8;
+        let Some(geoms) = eda_model::footprint::placed_pads_with_back(model, part, fp) else {
             precondition.push(CheckResult::fail(
                 "route_precondition",
                 &fp.id,
@@ -253,7 +253,8 @@ pub(crate) fn obstacle_map(placement: &eda_model::ir::PlacementSection, model: &
             ));
             continue;
         };
-        for g in geoms {
+        for (g, on_back) in geoms {
+            let side_layer = if on_back { back_layer } else { 0 };
             let refpin = format!("{}.{}", fp.id, g.number);
             let net = model
                 .nets
@@ -549,5 +550,81 @@ fn stamp_routed(grid: &mut Grid, tracks: &[Track], vias: &[Via], rules: &RouteRu
         for l in 0..grid.num_layers {
             grid.set(x, y, l as u8, &v.net, Occ::Via);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eda_model::ir::{FootprintInstance, PlacementSection, Side};
+    use eda_model::{Footprint, Net, Pad, PadKind, PadShape, Part, Pin, PinKind};
+
+    /// Dog-board item 23, bug 22's twin in the grid: a front footprint's SMD pad drawn on `B.Cu` alone (an exposed pad's back-side
+    /// copper) is copper on the back layer, as KiCad builds each pad's copper from `PAD::GetLayerSet()`. U1 has a 0.5 x 9.8 mm F.Cu
+    /// pad and, over it, a 2 x 6 mm B.Cu-only pad: the grid must keep a foreign net off the B.Cu pad on B.Cu and leave F.Cu open
+    /// beside the F.Cu pad, where with the layer taken from the footprint's side both pads were F.Cu and B.Cu was open across the pad.
+    #[test]
+    fn a_front_footprints_back_pad_blocks_the_back_layer() {
+        let smd = |number: &str, size: (f64, f64), opposite_side: bool| Pad {
+            opposite_side,
+            ext: Default::default(),
+            number: number.into(),
+            at: (Nm::ZERO, Nm::ZERO),
+            size: (mm(size.0), mm(size.1)),
+            shape: PadShape::Rect,
+            kind: PadKind::Smd,
+            drill: None,
+            drill_slot: None,
+            rot: 0,
+            roundrect_ratio: None,
+        };
+        let footprint = |name: &str, pads: Vec<Pad>| Footprint {
+            name: name.into(),
+            pads,
+            courtyard: None,
+            model: None,
+            courtyard_outlines: vec![],
+            models3d: vec![],
+            art: Default::default(),
+            library: None,
+        };
+        let part = |r: &str, fp: &str, pins: &[&str]| Part {
+            reference: r.into(),
+            mpn: None,
+            lcsc: None,
+            value: None,
+            package: Some(fp.into()),
+            footprint: Some(fp.into()),
+            symbol: None,
+            datasheet: None,
+            pins: pins.iter().map(|n| Pin { number: (*n).into(), name: None, kind: PinKind::Signal }).collect(),
+            body_nm: None,
+            edge: None,
+        };
+        let model = ConstraintModel {
+            parts: vec![part("P1", "PAD1", &["1"]), part("P2", "PAD1", &["1"]), part("U1", "WALL", &["1", "2"])],
+            nets: vec![Net { name: "A".into(), pins: vec!["P1.1".into(), "P2.1".into()] }],
+            footprints: vec![
+                footprint("PAD1", vec![smd("1", (1.0, 1.0), false)]),
+                footprint("WALL", vec![smd("1", (0.5, 9.8), false), smd("2", (2.0, 6.0), true)]),
+            ],
+            board: RouteRules { clearance: mm(0.2), ..RouteRules::default() },
+            ..Default::default()
+        };
+        assert_eq!(model.board.layers.len(), 2);
+        let at = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
+        let place = |id: &str, x: f64, y: f64| FootprintInstance { id: id.into(), at: at(x, y), rot: 0, side: Side::Top, label: Default::default() };
+        let placement = PlacementSection {
+            outline: vec![at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)],
+            footprints: vec![place("P1", 2.0, 5.0), place("P2", 8.0, 5.0), place("U1", 5.0, 5.0)],
+            modules: Vec::new(),
+        };
+        let Ok(map) = obstacle_map(&placement, &model, &model.board) else { panic!("obstacle map") };
+        assert_eq!(map.pads["U1.2"].layers, vec![1], "the B.Cu pad is on the back layer");
+        assert_eq!(map.pads["U1.1"].layers, vec![0], "the F.Cu pad stays on the front layer");
+        // (5.8, 3.0) mm: inside the B.Cu pad, 0.55 mm clear of the F.Cu one.
+        let (cx, cy) = map.grid.to_cell(at(5.8, 3.0));
+        assert!(!map.grid.passable(cx, cy, 1, "A"), "net A may not cross U1's B.Cu pad on B.Cu");
+        assert!(map.grid.passable(cx, cy, 0, "A"), "F.Cu is open beside U1's F.Cu pad: no B.Cu pad there");
     }
 }
