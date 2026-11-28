@@ -21,7 +21,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// used.
 pub use eda_model::BoardRules as RouteRules;
 
-/// A "REF.PIN"-addressed pad and its net (or a synthetic private net for
+/// A pad, keyed "REF.PIN" (a repeated number's later pads "REF.PIN@n", as
+/// freeroute names its pins), and its net (or a synthetic private net for
 /// unassigned pins, so they still act as physical obstacles).
 struct PadInfo {
     pt: Point,
@@ -29,6 +30,8 @@ struct PadInfo {
     /// Full board-space pad geometry (shape-aware containment).
     geom: eda_model::footprint::PlacedPad,
     net: String,
+    /// "REF.PIN" of the pin: the same for every pad of a repeated number.
+    pin: String,
     /// Copper layers this pad exists on.
     layers: Vec<u8>,
 }
@@ -253,9 +256,18 @@ pub(crate) fn obstacle_map(placement: &eda_model::ir::PlacementSection, model: &
             ));
             continue;
         };
+        // Pad numbers repeat (a split thermal pad, a connector's shield) or
+        // are empty (a mounting hole): every pad is copper, so each gets its
+        // own key, named as freeroute names its pins (KiCad's `@n`): the
+        // first pad of a number keeps "REF.N", the next ones "REF.N@1", ...
+        let mut seen: HashMap<String, usize> = HashMap::new();
         for (g, on_back) in geoms {
             let side_layer = if on_back { back_layer } else { 0 };
             let refpin = format!("{}.{}", fp.id, g.number);
+            let count = seen.entry(g.number.clone()).or_insert(0);
+            let key = if *count == 0 && !g.number.is_empty() { refpin.clone() } else { format!("{refpin}@{count}") };
+            *count += 1;
+            // Every pad of a number is on that pin's net.
             let net = model
                 .nets
                 .iter()
@@ -263,7 +275,7 @@ pub(crate) fn obstacle_map(placement: &eda_model::ir::PlacementSection, model: &
                 .map(|n| n.name.clone())
                 .unwrap_or_else(|| format!("__unassigned__{refpin}"));
             let layers = if g.through_hole { (0..num_layers as u8).collect() } else { vec![side_layer] };
-            pads.insert(refpin, PadInfo { pt: g.center, size: g.size, geom: g.clone(), net, layers });
+            pads.insert(key, PadInfo { pt: g.center, size: g.size, geom: g.clone(), net, pin: refpin, layers });
         }
     }
     if !precondition.is_empty() {
@@ -363,13 +375,15 @@ pub fn preflight(design: &Design, model: &ConstraintModel, rules: &RouteRules) -
         }
         let mut reached = false;
         let mut best_pocket = usize::MAX;
-        // Cells of the net's *other* pads (any layer): reaching one is an
-        // exit. The previous test (`is_pad_of && not interior`) matched
+        // Cells of the net's *other* pins' pads (any layer): reaching one is
+        // an exit. The previous test (`is_pad_of && not interior`) matched
         // this pad's own outer rasterised cells and passed every sealed pad
         // (l4: D5.1 boxed in by four neighbours' labels, preflight green).
+        // The other pads of this pad's own pin (a split thermal pad) are no
+        // exit either: a pin boxed in with its siblings is still sealed.
         let other_pad_cells: HashSet<(i64, i64, u8)> = pads
             .iter()
-            .filter(|(r, p)| *r != refpin && p.net == pad.net)
+            .filter(|(_, p)| p.pin != pad.pin && p.net == pad.net)
             .flat_map(|(_, p)| {
                 let cells = pad_cells(&grid, p);
                 p.layers.iter().flat_map(move |&l| cells.clone().into_iter().map(move |(x, y)| (x, y, l))).collect::<Vec<_>>()
@@ -626,5 +640,82 @@ mod tests {
         let (cx, cy) = map.grid.to_cell(at(5.8, 3.0));
         assert!(!map.grid.passable(cx, cy, 1, "A"), "net A may not cross U1's B.Cu pad on B.Cu");
         assert!(map.grid.passable(cx, cy, 0, "A"), "F.Cu is open beside U1's F.Cu pad: no B.Cu pad there");
+    }
+}
+
+#[cfg(test)]
+mod repeated_pad_numbers {
+    use super::*;
+    use eda_model::ir::{FootprintInstance, PlacementSection, Side};
+    use eda_model::{Footprint, Net, Pad, PadKind, PadShape, Part, Pin, PinKind};
+
+    /// Dog-board item 24: pad numbers repeat (a split thermal pad, a connector's shield), and the grid keyed its pads by "REF.PIN",
+    /// so of U1's three pads numbered 5 only the last was copper to the router. Each is its own pad now ("U1.5", "U1.5@1", "U1.5@2",
+    /// as freeroute names its pins): all three keep net A off, and all three stay open to their own net B.
+    #[test]
+    fn every_pad_of_a_repeated_number_blocks_other_nets() {
+        let smd = |x: f64| Pad {
+            opposite_side: false,
+            ext: Default::default(),
+            number: "5".into(),
+            at: (mm(x), Nm::ZERO),
+            size: (mm(1.0), mm(1.0)),
+            shape: PadShape::Rect,
+            kind: PadKind::Smd,
+            drill: None,
+            drill_slot: None,
+            rot: 0,
+            roundrect_ratio: None,
+        };
+        let footprint = |name: &str, pads: Vec<Pad>| Footprint {
+            name: name.into(),
+            pads,
+            courtyard: None,
+            model: None,
+            courtyard_outlines: vec![],
+            models3d: vec![],
+            art: Default::default(),
+            library: None,
+        };
+        let part = |r: &str, fp: &str, pin: &str| Part {
+            reference: r.into(),
+            mpn: None,
+            lcsc: None,
+            value: None,
+            package: Some(fp.into()),
+            footprint: Some(fp.into()),
+            symbol: None,
+            datasheet: None,
+            pins: vec![Pin { number: pin.into(), name: None, kind: PinKind::Signal }],
+            body_nm: None,
+            edge: None,
+        };
+        let model = ConstraintModel {
+            parts: vec![part("P1", "PAD1", "1"), part("P2", "PAD1", "1"), part("U1", "TRIPLE", "5")],
+            nets: vec![Net { name: "A".into(), pins: vec!["P1.1".into(), "P2.1".into()] }, Net { name: "B".into(), pins: vec!["U1.5".into()] }],
+            footprints: vec![
+                footprint("PAD1", vec![Pad { number: "1".into(), at: (Nm::ZERO, Nm::ZERO), ..smd(0.0) }]),
+                footprint("TRIPLE", vec![smd(-3.0), smd(0.0), smd(3.0)]),
+            ],
+            board: RouteRules { clearance: mm(0.2), ..RouteRules::default() },
+            ..Default::default()
+        };
+        let at = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
+        let place = |id: &str, x: f64, y: f64| FootprintInstance { id: id.into(), at: at(x, y), rot: 0, side: Side::Top, label: Default::default() };
+        let placement = PlacementSection {
+            outline: vec![at(0.0, 0.0), at(20.0, 0.0), at(20.0, 10.0), at(0.0, 10.0)],
+            footprints: vec![place("P1", 2.0, 8.0), place("P2", 18.0, 8.0), place("U1", 10.0, 3.0)],
+            modules: Vec::new(),
+        };
+        let Ok(map) = obstacle_map(&placement, &model, &model.board) else { panic!("obstacle map") };
+        let mut keys: Vec<&str> = map.pads.keys().map(String::as_str).filter(|k| k.starts_with("U1.")).collect();
+        keys.sort();
+        assert_eq!(keys, ["U1.5", "U1.5@1", "U1.5@2"], "one entry per pad");
+        assert!(map.pads.values().filter(|p| p.pin == "U1.5").all(|p| p.net == "B"), "every pad of U1.5 is on its net");
+        for x in [7.0, 10.0, 13.0] {
+            let (cx, cy) = map.grid.to_cell(at(x, 3.0));
+            assert!(!map.grid.passable(cx, cy, 0, "A"), "U1's pad 5 at x = {x} mm keeps net A off");
+            assert!(map.grid.passable(cx, cy, 0, "B"), "U1's pad 5 at x = {x} mm is open to its own net B");
+        }
     }
 }
