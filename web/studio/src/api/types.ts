@@ -320,7 +320,7 @@ export interface Part {
   /** Kept off the board: every placed symbol of the reference is excluded from the board, by its own attribute or by a sheet of its path (the board's netlist has
    *  no component for it, `NETLIST_EXPORTER_XML::makeSymbols`' `forBoard`): Update PCB adds no footprint for it (UI-LEFT-3 S3-33). Absent from an older backend. */
   excluded_from_board?: boolean;
-  /** Courtyard full (width, height), nm — present even when unplaced. */
+  /** The courtyard box's (width, height), nm, un-turned (`Footprint::courtyard_box`: an off-centre courtyard's real size) — present even when unplaced. */
   size: [Nm, Nm] | null;
 
   // Present only when `placed` is true:

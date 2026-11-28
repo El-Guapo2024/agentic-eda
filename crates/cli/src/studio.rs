@@ -1271,8 +1271,12 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
             let _sheet_colors = eda_ops::sch_prefs::scoped_new_sheet_colors(eda_ops::sch_prefs::NewSheetColors::from_json(req.get("sheet_colors")));
             // `"carry": "begin"` / `"commit"`: the command starts or ends a carried placement (Duplicate and Paste and the drop are one undo step; `carry.rs`).
             let carry = req.get("carry").and_then(Value::as_str).and_then(board::carry::Carry::parse);
-            let reply = match serde_json::from_value::<eda_ops::Cmd>(req.get("cmd").cloned().unwrap_or(Value::Null)) {
-                Err(e) => json!({ "ok": false, "message": format!("not a board command: {e}") }),
+            let parsed = match cmd_body_error(&req) {
+                Some(why) => Err(why),
+                None => serde_json::from_value::<eda_ops::Cmd>(req.get("cmd").cloned().unwrap_or(Value::Null)).map_err(|e| format!("not a board command: {e}")),
+            };
+            let reply = match parsed {
+                Err(message) => json!({ "ok": false, "message": message }),
                 Ok(cmd) => {
                     // A Specctra session KiCad imported with items skipped (`crate::specctra_api::take_session_warning`): its warning travels in the reply.
                     let session = cmd.imports_session();
@@ -1638,6 +1642,36 @@ fn version(dir: &Path, job: &Job) -> Value {
     json!(version_string(dir, job))
 }
 
+/// A part's `size` in `/api/state`: the width and height of its courtyard's box where it really is, un-turned
+/// ([`eda_model::Footprint::courtyard_box`], `FOOTPRINT::GetCourtyard`), not twice its largest reach from the origin -- a footprint whose origin is
+/// pin 1 (an IDC header, F.CrtYd y -5.6..53.86) is 59.46 mm tall, not 107.7 (dog-board-todo item 4).
+fn part_size(footprint: &eda_model::Footprint) -> [Nm; 2] {
+    let (x0, y0, x1, y1) = footprint.courtyard_box();
+    [x1 - x0, y1 - y0]
+}
+
+/// The keys an `/api/cmd` body may have at its top level: the command, the Strict switch, a carried placement's step and the schematic preferences
+/// the client sends with every command (`web/studio/src/api/client.ts` `postCmd`).
+const CMD_BODY_KEYS: &[&str] = &["cmd", "strict", "carry", "autoplace", "sheet_colors"];
+
+/// Why an `/api/cmd` body is refused before its command is read, or `None` when its shape is right. A body with any other top-level key -- most often a
+/// command sent without its `{"cmd": ..}` wrapper, such as `{"op": "on_sheet", "sheet": .., "cmd": {..}}`, whose `cmd` is the *inner* command and would
+/// run on the root sheet -- is refused rather than half-read (dog-board-todo item 3).
+pub(crate) fn cmd_body_error(req: &Value) -> Option<String> {
+    let Some(obj) = req.as_object() else {
+        return Some("the body must be a JSON object {\"cmd\": {..}, \"strict\": ..}".into());
+    };
+    let unknown: Vec<&str> = obj.keys().map(String::as_str).filter(|k| !CMD_BODY_KEYS.contains(k)).collect();
+    if !unknown.is_empty() {
+        let hint = if obj.contains_key("op") { "; a command goes inside \"cmd\": {\"cmd\": {\"op\": ..}, \"strict\": ..}" } else { "" };
+        return Some(format!("unknown top-level key(s) {} in the /api/cmd body (allowed: {}){hint}", unknown.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", "), CMD_BODY_KEYS.join(", ")));
+    }
+    if !obj.contains_key("cmd") {
+        return Some("the /api/cmd body has no \"cmd\": send {\"cmd\": {\"op\": ..}, \"strict\": ..}".into());
+    }
+    None
+}
+
 #[cfg(test)]
 pub(crate) fn state(dir: &Path, job: &Job, clock: eda_model::text_vars::Clock) -> Result<Value, Vec<CheckResult>> {
     state_in(dir, job, clock, "")
@@ -1683,7 +1717,7 @@ pub(crate) fn state_in(dir: &Path, job: &Job, clock: eda_model::text_vars::Clock
     for part in &model.parts {
         let fp = pl.and_then(|pl| pl.footprints.iter().find(|f| f.id == part.reference));
         let resolved = model.footprint_of(part);
-        let size = resolved.as_ref().map(|f| f.courtyard_half()).map(|(w, h)| [w * 2, h * 2]);
+        let size = resolved.as_ref().map(|f| part_size(f));
         let mut p = json!({
             "ref": part.reference,
             "value": part.value,
@@ -3822,6 +3856,33 @@ fn wire_label_driver(sch: &eda_model::ir::SchematicSection, w: &eda_model::ir::W
 mod tests {
     use eda_model::units::{mm, Nm};
     use super::*;
+
+    #[test]
+    fn a_parts_size_is_its_real_courtyard_box_not_twice_its_reach_from_the_origin() {
+        // `Connector_IDC:IDC-Header_2x20_P2.54mm_Vertical`: F.CrtYd x -4.68..6.22, y -5.6..53.86 (10.9 x 59.46 mm); the old readout was 12.44 x 107.72
+        let (x0, y0, x1, y1) = (Nm::new(-4_680_000), Nm::new(-5_600_000), Nm::new(6_220_000), Nm::new(53_860_000));
+        let idc = eda_model::Footprint { name: "Connector_IDC:IDC-Header_2x20_P2.54mm_Vertical".into(), courtyard: Some((x1, y1)), courtyard_outlines: vec![vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]], ..Default::default() };
+        assert_eq!(part_size(&idc), [Nm::new(10_900_000), Nm::new(59_460_000)]);
+        // a courtyard symmetric about the origin, and a footprint with no outlines (the symmetric box), keep the size they had
+        let chip = eda_model::Footprint { name: "C_0603".into(), courtyard: Some((mm(1.48), mm(0.73))), ..Default::default() };
+        assert_eq!(part_size(&chip), [mm(2.96), mm(1.46)]);
+    }
+
+    #[test]
+    fn an_api_cmd_body_with_keys_other_than_its_own_is_refused() {
+        // dog-board-todo item 3: `on_sheet` sent without the `cmd` wrapper -- its `cmd` is the inner command, which would run on the root sheet
+        let unwrapped = json!({ "op": "on_sheet", "sheet": "sheet_X", "cmd": { "op": "sch_edit", "verb": "edit_text", "id": "t1", "text": "x" } });
+        let why = cmd_body_error(&unwrapped).expect("refused");
+        assert!(why.contains("\"op\"") && why.contains("\"sheet\""), "{why}");
+        assert!(why.contains("inside \"cmd\""), "the hint says where the command goes: {why}");
+        // a stray key next to a proper command, a body with no command, and a body that is not an object
+        assert!(cmd_body_error(&json!({ "cmd": { "op": "add_net", "name": "N" }, "stric": false })).is_some_and(|w| w.contains("\"stric\"")));
+        assert!(cmd_body_error(&json!({ "strict": false })).is_some_and(|w| w.contains("no \"cmd\"")));
+        assert!(cmd_body_error(&json!([1, 2])).is_some());
+        // what the studio sends (`postCmd`: the command, Strict, a carry step and the schematic preferences) is fine
+        assert_eq!(cmd_body_error(&json!({ "cmd": { "op": "add_net", "name": "N" } })), None);
+        assert_eq!(cmd_body_error(&json!({ "cmd": { "op": "add_net", "name": "N" }, "strict": false, "carry": "begin", "autoplace": {}, "sheet_colors": {} })), None);
+    }
     use eda_model::ir::{Point, Provenance, SchematicSection, SheetInstance};
 
     fn sch(sheets: Vec<SheetInstance>) -> SchematicSection {
