@@ -1109,6 +1109,57 @@ fn the_outline_summary_follows_the_edge_cuts_shapes_when_they_are_the_outline() 
 }
 
 #[test]
+fn a_rectangle_on_edge_cuts_of_a_board_with_no_outline_polygon_becomes_its_outline() {
+    // dog-board-todo item 2: File > New Project gives an empty `placement.outline`. KiCad builds the outline from the Edge.Cuts items
+    // (`BOARD::GetBoardPolygonOutlines` -> `BuildBoardPolygonOutlines`), so the first rectangle drawn there is the board outline.
+    let m = net_model();
+    let mut d = empty_design();
+    d.placement.as_mut().unwrap().outline.clear();
+    let mut b = Board::new(d, &m, mm(0.1), mm(0.3));
+    let p = |x, y| Point { x, y };
+    // a shape on another layer changes nothing
+    b.apply(&Cmd::AddShape { shape: Shape::Segment { id: String::new(), layer: "F.SilkS".into(), stroke_width: mm(0.12), filled: false, start: p(Nm::ZERO, Nm::ZERO), end: p(mm(1.0), Nm::ZERO) } }).unwrap();
+    assert!(!eda_model::outline::outline_is_shapes(b.design()));
+    assert!(b.design().placement.as_ref().unwrap().outline.is_empty());
+
+    b.apply(&Cmd::AddShape { shape: Shape::Rect { id: String::new(), layer: "Edge.Cuts".into(), stroke_width: mm(0.05), filled: false, start: p(Nm::ZERO, Nm::ZERO), end: p(mm(50.0), mm(30.0)) } }).unwrap();
+    assert!(eda_model::outline::outline_is_shapes(b.design()), "the Edge.Cuts rectangle is the outline");
+    let bbox = |b: &Board| {
+        let o = &b.design().placement.as_ref().unwrap().outline;
+        assert!(o.len() >= 4, "the summary ring: {o:?}");
+        (o.iter().map(|q| q.x).min().unwrap(), o.iter().map(|q| q.y).min().unwrap(), o.iter().map(|q| q.x).max().unwrap(), o.iter().map(|q| q.y).max().unwrap())
+    };
+    assert_eq!(bbox(&b), (Nm::ZERO, Nm::ZERO, mm(50.0), mm(30.0)));
+    let outline = eda_drc::outline::board_outline(b.design(), false);
+    assert!(outline.valid);
+    assert_eq!(outline.polys.outline_count(), 1);
+
+    // rounding its corners keeps it the outline, and the summary follows the rounded rectangle
+    let id = b.design().drawings.as_ref().unwrap().shapes.iter().find(|s| eda_model::outline::is_edge_cuts(s)).unwrap().id().to_string();
+    b.apply(&Cmd::SetCornerRadius { ids: vec![id], radius: mm(3.0) }).unwrap();
+    assert!(eda_model::outline::outline_is_shapes(b.design()));
+    let ring = b.design().placement.as_ref().unwrap().outline.clone();
+    assert!(ring.len() > 4, "the rounded corners are in the summary");
+    assert!(!ring.contains(&p(Nm::ZERO, Nm::ZERO)), "the corner is cut off");
+
+    // the placement gate finds an outline now (it reported "outline needs at least 3 points")
+    let failed: Vec<_> = eda_gates::pcb::check_placement(b.design(), &m).into_iter().filter(|c| c.check == "placement_outline").collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+fn an_edge_cuts_shape_on_a_board_with_an_outline_polygon_stays_a_cutout() {
+    // the polygon is kept: a circle drawn inside it is a hole, not a new outline
+    let m = net_model();
+    let mut b = board(&m);
+    b.apply(&Cmd::AddShape { shape: Shape::Circle { id: String::new(), layer: "Edge.Cuts".into(), stroke_width: mm(0.05), filled: false, center: Point { x: mm(50.0), y: mm(50.0) }, end: Point { x: mm(52.0), y: mm(50.0) } } }).unwrap();
+    assert!(!eda_model::outline::outline_is_shapes(b.design()));
+    assert_eq!(b.design().placement.as_ref().unwrap().outline.len(), 4);
+    let outline = eda_drc::outline::board_outline(b.design(), false);
+    assert_eq!((outline.polys.outline_count(), outline.polys.hole_count(0)), (1, 1));
+}
+
+#[test]
 fn add_shape_accepts_a_bezier_and_moving_it_shifts_all_four_control_points() {
     // `pcbnew.InteractiveDrawing.bezier` commits one `PCB_SHAPE` of type BEZIER: start, C1, C2, end.
     let m = net_model();

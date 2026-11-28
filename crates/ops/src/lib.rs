@@ -3426,6 +3426,8 @@ impl<'a> Board<'a> {
         // a microvia stack loses a member that is gone, and goes when it has none (UI-LEFT-3 X3-1, `via_stack.rs`)
         self.tidy_via_stacks();
         outline::refresh_if_changed(&mut self.design, self.model, edge_before);
+        // a board with no outline polygon takes its Edge.Cuts shapes as its outline (dog-board-todo item 2)
+        outline::adopt_shapes_if_no_polygon(&mut self.design, self.model);
         Ok(())
     }
 
