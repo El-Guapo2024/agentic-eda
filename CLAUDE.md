@@ -20,6 +20,18 @@ Run this after each batch of schematic or board edits, whether made through the 
 4. **Check every chip against its datasheet:** each pin's connection against the pin table (including what an unused pin must do); every surrounding part against the recommended values; every capacitor's voltage rating above its net's maximum voltage with margin, and the resistors' tolerance where the datasheet asks for one; the operating ranges (input voltage, output range, duty limits, currents) against the design's. Report it as a table to the user: correct, needs fixing, worth improving.
 5. **Look at it:** take a screenshot of the sheet and check for overlaps and unreadable labels.
 
+## Routing a board: always in this order
+
+Never autoroute the whole board in one run. Route in this order, and lock each step before the next:
+
+1. **Rules first.** Board Setup: stackup and layer types (a plane layer is `power`), net classes (track width, clearance, via size) sized from each net's current, DRC constraints within the fab's limits. A current-sense line gets its own net through a KiCad net tie at the shunt, so it can only leave from the shunt pad (Kelvin connection). A power net's class width must never be forced onto its sense or bias taps.
+2. **Planes and power pours.** Ground plane, power planes / split planes, pours for the high-current paths sized for their current. Pours of other nets are obstacles: no signal may cut a pour into islands.
+3. **Critical layout by hand, from each datasheet's layout guidelines** (read the "Layout" section and the layout example before routing): every switching regulator's input-capacitor loop, switch node, bootstrap, feedback and compensation; shunts and their Kelvin sense lines; crystals; high-speed and differential pairs; battery and motor current paths. Lock them (`protect`/fixed).
+4. **Fanout:** short vias from IC power/ground pins and decoupling capacitors to their planes.
+5. **Constrained signals** (buses, clocks, analog), then **the rest** with the autorouter, a chosen set of nets per run, everything already routed fixed, only a small rip-up window around the missing connections. Keep a run only if DRC improves.
+6. **Ground stitching, refill, DRC** (copper clean, unconnected 0), then silkscreen.
+7. Verify as below (DRC, datasheet layout check per regulator, screenshot) and report.
+
 Placement pitfall: a symbol's `at` in `add_symbol` / `move_symbol` is the **top-left corner of its bounding box**, not KiCad's anchor (`crates/engine/src/placed.rs`). Power symbols, wires, labels and texts use absolute points. Placing by KiCad anchor coordinates leaves every pin unconnected, which ERC and the netlist reveal.
 
 ## Test after every code change
