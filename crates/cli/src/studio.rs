@@ -1395,7 +1395,7 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
             respond(stream, "200 OK", "application/json", reply.to_string().as_bytes())
         }
         ("POST", "/api/route") => {
-            // `{}` routes the board afresh; `nets` / `keep_existing` / `window_mm` / `width_override` make a staged run (`route_stage`).
+            // `{}` routes the board afresh; `nets` / `keep_existing` / `window_mm` / `max_window_mm` / `width_override` make a staged run (`route_stage`).
             let req = match crate::route_stage::RouteRequest::from_json(&body) {
                 Ok(r) => r,
                 Err(e) => return respond(stream, "400 Bad Request", "application/json", json!({ "ok": false, "message": e }).to_string().as_bytes()),

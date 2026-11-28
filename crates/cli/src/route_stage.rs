@@ -24,9 +24,13 @@ pub(crate) struct RouteRequest {
     pub nets: Option<Vec<String>>,
     /// Every existing track and via is fixed, except those in the rip-up window (`keep_existing`).
     pub keep_existing: bool,
-    /// The rip-up window: the box round each missing connection of the stage's nets, grown by this many mm (`window_mm`). Copper inside
-    /// it, of the stage's nets or of a finished net, may be ripped up and routed again.
+    /// The rip-up window: the box round each missing connection of the stage's nets, grown by this many mm (`window_mm`). Copper of
+    /// the stage's nets inside it may be ripped up and routed again; another net's copper never is, as the run does not route it.
     pub window_mm: Option<f64>,
+    /// The longest missing connection, mm, that gets one window over its whole box (`max_window_mm`, default
+    /// [`DEFAULT_MAX_WINDOW_MM`]). A longer one gets a window round each end only: the box of a connection across the board would free
+    /// most of the board's copper (scratchpad `stage.py --maxwin`, which leaves such a connection without a window).
+    pub max_window_mm: Option<f64>,
     /// Nets routed at a width of their own, nm (`width_override: {net: nm}`).
     pub width_override: BTreeMap<String, Nm>,
     /// Overrides `RoutingTuning::zones_are_obstacles` for this run (`zones_are_obstacles`).
@@ -80,6 +84,10 @@ impl RouteRequest {
                     Some(w) if w >= 0.0 && w.is_finite() => out.window_mm = Some(w),
                     _ => return Err(format!("window_mm must be a length in mm from 0, not {v}")),
                 },
+                "max_window_mm" => match v.as_f64() {
+                    Some(w) if w >= 0.0 && w.is_finite() => out.max_window_mm = Some(w),
+                    _ => return Err(format!("max_window_mm must be a length in mm from 0, not {v}")),
+                },
                 "width_override" => {
                     let Some(m) = v.as_object() else { return Err(format!("width_override must map net names to widths in nm, not {v}")) };
                     for (net, w) in m {
@@ -103,6 +111,9 @@ impl RouteRequest {
         if out.optimizer_passes.is_some() && !out.is_staged() {
             return Err("optimizer_passes needs nets or keep_existing (a plain run takes the tuning's)".into());
         }
+        if out.max_window_mm.is_some() && out.window_mm.is_none() {
+            return Err("max_window_mm needs window_mm".into());
+        }
         if out.window_mm.is_some() && !out.is_staged() {
             return Err("window_mm needs nets or keep_existing: a run that routes the board afresh has no copper to keep".into());
         }
@@ -112,7 +123,7 @@ impl RouteRequest {
         Ok(out)
     }
 
-    /// The request in `eda board route`'s flags: `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM[,NET=MM]`,
+    /// The request in `eda board route`'s flags: `--nets A,B`, `--keep-existing`, `--window-mm F`, `--max-window-mm F`, `--width NET=MM[,NET=MM]`,
     /// `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--discard-if-worse`, `--drc`, `--fanout` / `--no-fanout`.
     pub fn from_args(rest: &[String]) -> Result<RouteRequest, String> {
         let flag = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned();
@@ -132,6 +143,9 @@ impl RouteRequest {
         }
         if let Some(w) = flag("--window-mm") {
             body.insert("window_mm".into(), json!(w.parse::<f64>().map_err(|_| format!("--window-mm {w}: not a number"))?));
+        }
+        if let Some(w) = flag("--max-window-mm") {
+            body.insert("max_window_mm".into(), json!(w.parse::<f64>().map_err(|_| format!("--max-window-mm {w}: not a number"))?));
         }
         if let Some(w) = flag("--width") {
             let mut m = serde_json::Map::new();
@@ -164,6 +178,24 @@ impl RouteRequest {
 /// An axis-aligned box, nm: `(x0, y0, x1, y1)`.
 type Rect = (i64, i64, i64, i64);
 
+/// [`RouteRequest::max_window_mm`]'s default.
+pub(crate) const DEFAULT_MAX_WINDOW_MM: f64 = 10.0;
+
+/// The rip-up windows of missing connections `(from, to)` (nm), each box grown by `grow`: one over the connection's box, or, for one
+/// longer than `max_len`, one round each end.
+fn rip_up_windows(connections: impl Iterator<Item = ((i64, i64), (i64, i64))>, grow: i64, max_len: i64) -> Vec<Rect> {
+    let mut out = Vec::new();
+    for ((ax, ay), (bx, by)) in connections {
+        if ((bx - ax) as f64).hypot((by - ay) as f64) > max_len as f64 {
+            out.push((ax - grow, ay - grow, ax + grow, ay + grow));
+            out.push((bx - grow, by - grow, bx + grow, by + grow));
+        } else {
+            out.push((ax.min(bx) - grow, ay.min(by) - grow, ax.max(bx) + grow, ay.max(by) + grow));
+        }
+    }
+    out
+}
+
 /// Whether the segment `a`-`b` meets the box `r` (Liang-Barsky clipping).
 fn segment_meets(a: (i64, i64), b: (i64, i64), r: Rect) -> bool {
     let (x0, y0) = (a.0 as f64, a.1 as f64);
@@ -189,13 +221,14 @@ fn segment_meets(a: (i64, i64), b: (i64, i64), r: Rect) -> bool {
     true
 }
 
-/// Which existing tracks and vias a staged run may rip up: without `keep_existing`, the copper of the stage's nets; and the copper in
-/// a rip-up window -- of a stage net or of a net that is finished (an unfinished net outside the stage keeps its copper, as it is set
-/// aside for the run). A locked track or via (`BOARD_ITEM::IsLocked`, exported `(type fix)` by `specctra_export.cpp`) is never free.
-pub(crate) fn free_copper(design: &eda_model::ir::Design, stage_nets: Option<&BTreeSet<String>>, keep_existing: bool, windows: &[Rect], unfinished: &BTreeSet<String>) -> (BTreeSet<String>, BTreeSet<String>) {
+/// Which existing tracks and vias a staged run may rip up: without `keep_existing`, the copper of the stage's nets; and the stage
+/// nets' copper in a rip-up window. Another net's copper is never free: the run does not route that net, so what it ripped up would
+/// stay missing (dog-board bug 20, a hand-routed DGATE track lost to an OV stage). A locked track or via (`BOARD_ITEM::IsLocked`,
+/// exported `(type fix)` by `specctra_export.cpp`) is never free.
+pub(crate) fn free_copper(design: &eda_model::ir::Design, stage_nets: Option<&BTreeSet<String>>, keep_existing: bool, windows: &[Rect]) -> (BTreeSet<String>, BTreeSet<String>) {
     let locked: BTreeSet<&str> = design.drawings.as_ref().map(|d| d.locked_ids.iter().map(String::as_str).collect()).unwrap_or_default();
     let in_stage = |net: &str| stage_nets.is_none_or(|s| s.contains(net));
-    let windowed = |net: &str| (in_stage(net) || !unfinished.contains(net)) && !windows.is_empty();
+    let windowed = |net: &str| in_stage(net) && !windows.is_empty();
     let (mut tracks, mut vias) = (BTreeSet::new(), BTreeSet::new());
     let Some(rt) = design.routing.as_ref() else { return (tracks, vias) };
     for t in &rt.tracks {
@@ -228,6 +261,25 @@ fn ratsnest(dir: &Path, design: &eda_model::ir::Design, model: &eda_model::Const
     eda_connectivity::analyze(design, model, &copper).ratsnest
 }
 
+/// The nets with more missing connections in `after` than in `before`.
+fn lost_nets(before: &[eda_connectivity::RatsnestEdge], after: &[eda_connectivity::RatsnestEdge]) -> BTreeSet<String> {
+    lost_net_names(before.iter().map(|e| e.net.as_str()), after.iter().map(|e| e.net.as_str()))
+}
+
+/// [`lost_nets`] on the missing connections' net names.
+fn lost_net_names<'a>(before: impl Iterator<Item = &'a str>, after: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    let count = |nets: &mut dyn Iterator<Item = &'a str>| {
+        let mut m: BTreeMap<String, usize> = BTreeMap::new();
+        for n in nets {
+            *m.entry(n.to_string()).or_default() += 1;
+        }
+        m
+    };
+    let (mut before, mut after) = (before, after);
+    let b = count(&mut before);
+    count(&mut after).into_iter().filter(|(net, n)| *n > b.get(net).copied().unwrap_or(0)).map(|(net, _)| net).collect()
+}
+
 /// kicad-cli's DRC counts in a report: its `counts` by severity and the unconnected items.
 fn drc_counts(report: &Value) -> Value {
     if let Some(e) = report.get("error") {
@@ -257,21 +309,15 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
         let edges = ratsnest(dir, &design, &model);
         let unconnected_before = edges.len();
         let stage_nets: Option<BTreeSet<String>> = req.nets.as_ref().map(|n| n.iter().cloned().collect());
-        let unfinished: BTreeSet<String> = edges.iter().map(|e| e.net.clone()).collect();
         let grow = (req.window_mm.unwrap_or(0.0) * 1e6).round() as i64;
+        let max_len = (req.max_window_mm.unwrap_or(DEFAULT_MAX_WINDOW_MM) * 1e6).round() as i64;
         let windows: Vec<Rect> = if req.window_mm.is_some() {
-            edges
-                .iter()
-                .filter(|e| stage_nets.as_ref().is_none_or(|s| s.contains(&e.net)))
-                .map(|e| {
-                    let (ax, ay, bx, by) = (e.from.x.get(), e.from.y.get(), e.to.x.get(), e.to.y.get());
-                    (ax.min(bx) - grow, ay.min(by) - grow, ax.max(bx) + grow, ay.max(by) + grow)
-                })
-                .collect()
+            let stage_edges = edges.iter().filter(|e| stage_nets.as_ref().is_none_or(|s| s.contains(&e.net)));
+            rip_up_windows(stage_edges.map(|e| ((e.from.x.get(), e.from.y.get()), (e.to.x.get(), e.to.y.get()))), grow, max_len)
         } else {
             Vec::new()
         };
-        let (free_tracks, free_vias) = free_copper(&design, stage_nets.as_ref(), req.keep_existing, &windows, &unfinished);
+        let (free_tracks, free_vias) = free_copper(&design, stage_nets.as_ref(), req.keep_existing, &windows);
         let stage = eda::Stage { nets: stage_nets.clone(), free_tracks, free_vias, width_override: req.width_override.clone() };
         let mut rules = model.board.clone();
         if let Some(z) = req.zones_are_obstacles {
@@ -296,14 +342,18 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
         let stopped = progress.as_ref().is_some_and(|p| p.stop_requested());
         let mut changed = !(changes.added_tracks.is_empty() && changes.added_vias.is_empty() && changes.removed_tracks.is_empty() && changes.removed_vias.is_empty());
         // the routed board's unconnected count, before anything is applied (through the zones' last fills, as `before`)
-        let projected = if changed {
+        let projected_edges = if changed {
             let mut trial = design.clone();
             trial.routing = Some(routed.routing.clone());
-            ratsnest(dir, &trial, &model).len()
+            Some(ratsnest(dir, &trial, &model))
         } else {
-            unconnected_before
+            None
         };
-        let discarded = changed && req.discard_if_worse && projected > unconnected_before;
+        let projected = projected_edges.as_ref().map_or(unconnected_before, Vec::len);
+        // the nets the routed board has more connections missing on than before: a connection that was routed and no longer is
+        let lost = projected_edges.as_ref().map(|after| lost_nets(&edges, after)).unwrap_or_default();
+        let worse = projected > unconnected_before || !lost.is_empty();
+        let discarded = changed && req.discard_if_worse && worse;
         changed &= !discarded;
         let before_ids = |d: &eda_model::ir::Design| -> (BTreeSet<String>, BTreeSet<String>) {
             d.routing.as_ref().map_or_else(Default::default, |r| (r.tracks.iter().map(|t| t.id.clone()).collect(), r.vias.iter().map(|v| v.id.clone()).collect()))
@@ -350,7 +400,11 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
             if discarded { 0 } else { changes.removed_vias.len() },
             unconnected_before,
             unconnected_after,
-            if discarded { format!(" (discarded: the routed board had {projected})") } else { String::new() },
+            if discarded {
+                format!(" (discarded: the routed board had {projected}{})", if lost.is_empty() { String::new() } else { format!(", connections lost on {}", lost.iter().cloned().collect::<Vec<_>>().join(", ")) })
+            } else {
+                String::new()
+            },
             t.elapsed()
         );
         let mut out = json!({
@@ -369,7 +423,8 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
             "passes": routed.passes.len(),
             "windows": windows.len(),
             "free": { "tracks": stage.free_tracks.len(), "vias": stage.free_vias.len() },
-            "worse": projected > unconnected_before,
+            "lost_nets": lost,
+            "worse": worse,
         });
         if let (Some(b), Some(a)) = (drc_before, drc_after) {
             let errors = |v: &Value| v["counts"]["error"].as_u64().unwrap_or(0);
@@ -431,8 +486,8 @@ mod tests {
         assert_eq!(a.width_override.get("VLEG1"), Some(&Nm::new(300_000)));
     }
 
-    /// The free copper: the stage's own without `keep_existing`, the window's of a stage net or a finished net, never a locked item or an
-    /// unfinished net's outside the stage.
+    /// The free copper: the stage's own without `keep_existing`, and the stage nets' in a window; never a locked item, never another
+    /// net's (dog-board bug 20: two nets cross the window, only one is routed; the other's track and via survive).
     #[test]
     fn the_free_copper_is_the_windows_and_the_stages() {
         use eda_model::ir::{Point, RoutingSection, Track, Via};
@@ -445,8 +500,15 @@ mod tests {
         }))
         .unwrap();
         design.routing = Some(RoutingSection {
-            tracks: vec![track("t_s", "S", 0.0, 1.0), track("t_win", "F", 9.0, 11.0), track("t_far", "F", 30.0, 31.0), track("t_un", "U", 9.0, 11.0), track("t_lock", "F", 10.0, 10.5)],
-            vias: vec![via("v_win", "F", 10.0), via("v_far", "F", 40.0)],
+            tracks: vec![
+                track("t_s", "S", 0.0, 1.0),
+                track("t_swin", "S", 9.5, 10.5),
+                track("t_win", "F", 9.0, 11.0),
+                track("t_far", "F", 30.0, 31.0),
+                track("t_un", "U", 9.0, 11.0),
+                track("t_lock", "S", 10.0, 10.5),
+            ],
+            vias: vec![via("v_swin", "S", 9.8), via("v_win", "F", 10.0), via("v_far", "F", 40.0)],
             zones: vec![],
             track_width_presets: Default::default(),
             via_presets: Default::default(),
@@ -457,15 +519,47 @@ mod tests {
         drawings.locked_ids = vec!["t_lock".into()];
         design.drawings = Some(drawings);
         let stage: BTreeSet<String> = ["S".to_string()].into();
-        let unfinished: BTreeSet<String> = ["S".to_string(), "U".to_string()].into();
         let window = [(mm(8.0).get(), mm(4.0).get(), mm(12.0).get(), mm(6.0).get())];
-        let (t, v) = free_copper(&design, Some(&stage), false, &window, &unfinished);
-        assert_eq!(t, ["t_s", "t_win"].map(String::from).into());
-        assert_eq!(v, ["v_win"].map(String::from).into());
-        let (t, _) = free_copper(&design, Some(&stage), true, &window, &unfinished);
-        assert_eq!(t, ["t_win"].map(String::from).into(), "kept: the stage's own copper is fixed too");
-        let (t, v) = free_copper(&design, Some(&stage), true, &[], &unfinished);
+        let (t, v) = free_copper(&design, Some(&stage), false, &window);
+        assert_eq!(t, ["t_s", "t_swin"].map(String::from).into());
+        assert_eq!(v, ["v_swin"].map(String::from).into(), "the other nets' via in the window stays");
+        let (t, v) = free_copper(&design, Some(&stage), true, &window);
+        assert_eq!(t, ["t_swin"].map(String::from).into(), "kept: the stage's own copper is fixed outside the window; F and U are not routed");
+        assert_eq!(v, ["v_swin"].map(String::from).into());
+        let (t, v) = free_copper(&design, Some(&stage), true, &[]);
         assert!(t.is_empty() && v.is_empty(), "no window, nothing free");
+        // every net routed (no `nets`): every unlocked net's copper in the window is free
+        let (t, v) = free_copper(&design, None, true, &window);
+        assert_eq!(t, ["t_swin", "t_un", "t_win"].map(String::from).into());
+        assert_eq!(v, ["v_swin", "v_win"].map(String::from).into());
         assert!(segment_meets((0, 0), (10, 10), (4, 4, 6, 6)) && !segment_meets((0, 0), (10, 0), (4, 1, 6, 6)) && segment_meets((5, -5), (5, 5), (0, 0, 10, 1)));
+    }
+
+    /// A long connection gets a window round each end, not its whole box (bug 11's leftover; `stage.py --maxwin`).
+    #[test]
+    fn a_long_connection_gets_a_window_at_each_end() {
+        let mm = |v: f64| (v * 1e6) as i64;
+        let short = ((mm(1.0), mm(1.0)), (mm(4.0), mm(5.0)));
+        let long = ((mm(0.0), mm(0.0)), (mm(60.0), mm(40.0)));
+        let w = rip_up_windows([short, long].into_iter(), mm(2.0), mm(10.0));
+        assert_eq!(w, vec![(mm(-1.0), mm(-1.0), mm(6.0), mm(7.0)), (mm(-2.0), mm(-2.0), mm(2.0), mm(2.0)), (mm(58.0), mm(38.0), mm(62.0), mm(42.0))]);
+        assert_eq!(rip_up_windows([long].into_iter(), mm(2.0), mm(100.0)), vec![(mm(-2.0), mm(-2.0), mm(62.0), mm(42.0))], "under the cap: the box");
+        let r = RouteRequest::from_json(br#"{"nets": ["A"], "window_mm": 2, "max_window_mm": 5}"#).unwrap();
+        assert_eq!(r.max_window_mm, Some(5.0));
+        assert!(RouteRequest::from_json(br#"{"nets": ["A"], "max_window_mm": 5}"#).is_err(), "needs a window");
+        assert!(RouteRequest::from_json(br#"{"nets": ["A"], "window_mm": 2, "max_window_mm": -5}"#).is_err());
+        let args: Vec<String> = ["--nets", "A", "--window-mm", "2", "--max-window-mm", "8"].map(String::from).to_vec();
+        assert_eq!(RouteRequest::from_args(&args).unwrap().max_window_mm, Some(8.0));
+    }
+
+    /// `discard_if_worse` refuses a run that leaves a net with more connections missing, even when the total falls (bug 20: 314 -> 310
+    /// with a DGATE connection lost).
+    #[test]
+    fn a_net_with_more_missing_connections_is_lost() {
+        let before = ["OV", "OV", "EN", "X"];
+        let after = ["OV", "DGATE", "X"];
+        assert_eq!(lost_net_names(before.into_iter(), after.into_iter()), ["DGATE".to_string()].into());
+        assert!(lost_net_names(before.into_iter(), ["OV", "X"].into_iter()).is_empty());
+        assert_eq!(lost_net_names(["X"].into_iter(), ["X", "X"].into_iter()), ["X".to_string()].into());
     }
 }
