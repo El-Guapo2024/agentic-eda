@@ -28,9 +28,9 @@ use eda_model::units::Nm;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use eda_model::footprint::{placed_pads, PlacedPad};
+use eda_model::footprint::{placed_pad_of, PlacedPad};
 use eda_model::outline::MAX_ERROR_NM;
-use eda_model::ir::{Design, Point as IrPoint, RoutingSection, Side, Track, Via as IrVia};
+use eda_model::ir::{Design, FootprintInstance, Point as IrPoint, RoutingSection, Track, Via as IrVia};
 use eda_model::{BoardRules, ConstraintModel};
 
 use crate::autoroute::batch::{autoroute_item, autoroute_passes, autoroute_passes_with, pass_items, remove_pass_tails, PassSummary, RouteResult};
@@ -528,6 +528,21 @@ fn pad_gap_strips(pads: &[PlacedPad], max_gap: Nm) -> Vec<(Nm, Nm, Nm, Nm)> {
     strips
 }
 
+/// The pads of `fp` in board space, sorted by number as [`eda_model::footprint::placed_pads`]
+/// sorts them, each with the copper layer of an SMD pad: its own, from its
+/// layer set, not its footprint's side. A front footprint's pad drawn
+/// `(layers "B.Cu" ...)` (an exposed pad's back-side copper, a card edge's
+/// back fingers) is on the back layer, as KiCad's `specctra_export.cpp`
+/// builds each padstack from `PAD::GetLayerSet()`. The layer of a
+/// through-hole pad is unused.
+fn pads_with_layer(model: &ConstraintModel, part: &eda_model::Part, fp: &FootprintInstance, layer_count: usize) -> Option<Vec<(PlacedPad, usize)>> {
+    let footprint = model.footprint_of(part)?;
+    let mut pads: Vec<(PlacedPad, usize)> =
+        footprint.pads.iter().map(|p| (placed_pad_of(fp, p), if p.on_back(fp.side) { layer_count - 1 } else { 0 })).collect();
+    pads.sort_by(|a, b| a.0.number.cmp(&b.0.number));
+    Some(pads)
+}
+
 /// The board of a design as the DSN writes it, in the order FreeRouting
 /// reads it: shared by [`to_dsn`] and [`board_from_design`], so the two
 /// cannot drift apart.
@@ -631,20 +646,27 @@ impl Plan {
         };
         for fp in &placement.footprints {
             let part = model.part(&fp.id).ok_or_else(|| format!("placed footprint {} has no part in the model", fp.id))?;
-            let pads = placed_pads(model, part, fp).ok_or_else(|| format!("no footprint geometry for {}", fp.id))?;
-            let side_layer = if fp.side == Side::Top { 0 } else { layer_count - 1 };
-            for strip in pad_gap_strips(&pads, rules.tuning.between_pads_max_gap_nm) {
-                keep_out(side_layer, strip);
+            let pads = pads_with_layer(model, part, fp, layer_count).ok_or_else(|| format!("no footprint geometry for {}", fp.id))?;
+            // The strips between adjacent SMD pads of one copper layer: a
+            // front part's B.Cu pad has no gap to keep with its F.Cu pads.
+            for side_layer in [0, layer_count - 1] {
+                let on_layer: Vec<PlacedPad> = pads.iter().filter(|(p, l)| !p.through_hole && *l == side_layer).map(|(p, _)| p.clone()).collect();
+                for strip in pad_gap_strips(&on_layer, rules.tuning.between_pads_max_gap_nm) {
+                    keep_out(side_layer, strip);
+                }
+                if layer_count == 1 {
+                    break;
+                }
             }
             let mut seen: BTreeMap<String, usize> = BTreeMap::new();
             let mut pins = Vec::new();
-            for pad in pads {
+            for (pad, smd_layer) in pads {
                 // Pad numbers repeat (a split thermal pad) or are empty
                 // (a mounting hole): KiCad's `@n` makes them unique.
                 let count = seen.entry(pad.number.clone()).or_insert(0);
                 let name = if *count == 0 && !pad.number.is_empty() { pad.number.clone() } else { format!("{}@{count}", pad.number) };
                 *count += 1;
-                let (from, to) = if pad.through_hole { (0, layer_count - 1) } else { (side_layer, side_layer) };
+                let (from, to) = if pad.through_hole { (0, layer_count - 1) } else { (smd_layer, smd_layer) };
                 let form = PadForm::Box { half_w: units(pad.size.0) / 2, half_h: units(pad.size.1) / 2 };
                 let span = if from == to { rules.layers[from].clone() } else { format!("{}-{}", rules.layers[from], rules.layers[to]) };
                 let key = format!("{}[{span}]", form.name());
@@ -2213,6 +2235,7 @@ fn drop_pad_loops(mut tracks: Vec<Track>, vias: &[IrVia], pads: &[GatePad]) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eda_model::ir::Side;
     use eda_model::units::mm;
     use eda_model::footprint::PadShape as ModelPadShape;
 
@@ -2531,6 +2554,49 @@ mod tests {
         assert!(routed.unrouted.is_empty(), "the route goes round: {:?}", routed.unrouted);
         let (least, inside) = copper_to_ring(&routed.routing, &cut);
         assert!(!inside && least >= 500_000.0 - 1_000.0, "copper {least} nm from the cutout's rim: {:?}", routed.routing.tracks);
+    }
+
+    /// Bug 22: a front footprint's SMD pad drawn on `B.Cu` alone (an exposed pad's back-side copper) is copper on the back layer, as
+    /// KiCad's `specctra_export.cpp` builds each padstack from `PAD::GetLayerSet()`. U1 stands between P1 and P2 with an F.Cu wall the
+    /// full height of the board and a 2 x 6 mm B.Cu pad; the route must drop to B.Cu and go round the B.Cu pad, where with the pad's
+    /// layer taken from the footprint's side (both pads on F.Cu) it ran straight across it.
+    #[test]
+    fn a_front_footprints_back_pad_blocks_the_back_layer() {
+        use eda_model::{Footprint, Pad, PadKind, Part, Pin, PinKind};
+        let (mut design, mut model) = two_pads_with_cutouts(Vec::new());
+        let smd = |number: &str, size: (f64, f64), opposite_side: bool| Pad {
+            opposite_side,
+            ext: Default::default(),
+            number: number.into(),
+            at: (Nm::ZERO, Nm::ZERO),
+            size: (mm(size.0), mm(size.1)),
+            shape: ModelPadShape::Rect,
+            kind: PadKind::Smd,
+            drill: None,
+            drill_slot: None,
+            rot: 0,
+            roundrect_ratio: None,
+        };
+        let wall = Footprint { name: "WALL".into(), pads: vec![smd("1", (0.5, 9.8), false), smd("2", (2.0, 6.0), true)], ..model.footprints[0].clone() };
+        model.footprints.push(wall);
+        let pins = ["1", "2"].map(|n| Pin { number: n.into(), name: None, kind: PinKind::Signal }).to_vec();
+        model.parts.push(Part { reference: "U1".into(), package: Some("WALL".into()), footprint: Some("WALL".into()), pins, ..model.parts[0].clone() });
+        let placement = design.placement.as_mut().unwrap();
+        let mut u1 = placement.footprints[0].clone();
+        u1.id = "U1".into();
+        u1.at = IrPoint { x: mm(5.0), y: mm(5.0) };
+        placement.footprints.push(u1);
+
+        let dsn = to_dsn(&design, &model, &model.board).unwrap();
+        assert!(dsn.contains("(shape (rect \"B.Cu\" -1000 -3000 1000 3000))"), "the B.Cu pad's padstack is on B.Cu: {dsn}");
+        let routed = route_design(&design, &model, &model.board, 20, 2).expect("routes");
+        assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
+        assert!(routed.routing.tracks.iter().any(|t| t.layer == "B.Cu"), "the F.Cu wall sends the route to B.Cu: {:?}", routed.routing.tracks);
+        let back = RoutingSection { tracks: routed.routing.tracks.iter().filter(|t| t.layer == "B.Cu").cloned().collect(), ..routed.routing.clone() };
+        let back = RoutingSection { vias: Vec::new(), ..back };
+        let pad = [(4.0, 2.0), (6.0, 2.0), (6.0, 8.0), (4.0, 8.0)].map(|(x, y)| (x * 1e6, y * 1e6));
+        let (least, inside) = copper_to_ring(&back, &pad);
+        assert!(!inside && least >= 200_000.0 - 1_000.0, "B.Cu copper {least} nm from U1's B.Cu pad: {:?}", back.tracks);
     }
 
     /// Pad-gap keep-outs only between fine-pitch pins (closer than `FINE_PITCH_NM` centre to centre): a 0.5 mm-pitch row has one in
