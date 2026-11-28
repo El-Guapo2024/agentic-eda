@@ -353,6 +353,7 @@ impl RoutingBoard {
     }
 
     fn normalize_at(&mut self, item: usize, clip: Option<&IntOctagon>, depth: usize) -> Result<bool, String> {
+        self.normalize_steps += 1;
         if depth > MAX_NORMALIZATION_DEPTH {
             if self.fr25_normalization {
                 return Ok(false);

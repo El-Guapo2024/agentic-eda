@@ -123,6 +123,10 @@ pub struct RoutingBoard {
     /// v1.9 parity replays, which split and join fixed traces; on wherever
     /// a design is routed.
     pub fr25_normalization: bool,
+    /// Every trace normalization step so far (`normalize_at` calls): the
+    /// work [`crate::routing::pull_tight::PullTight::opt_changed_area`]
+    /// measures in place of FreeRouting's clock.
+    pub(crate) normalize_steps: u64,
     /// The nets `normalize_traces` gave up on, `BasicBoard.normalizeSuppressedNetNos`.
     pub(crate) normalize_suppressed: std::collections::HashSet<i32>,
 }
@@ -164,7 +168,7 @@ impl RoutingBoard {
         let id_max = board.id_max.max(board.items.iter().map(|i| i.id).max().unwrap_or(0));
         let min_trace_half_width = board.rules.min_trace_half_width;
         let max_trace_half_width = board.rules.board_max_trace_half_width;
-        RoutingBoard { board, tree, autoroute_trees: RefCell::new(Vec::new()), area_pieces: RefCell::new(HashMap::new()), on_board, on_board_list, on_board_pos, id_max: Cell::new(id_max), changed_area: None, min_trace_half_width, max_trace_half_width, fingerprint_trees: false, smd_via_discount: false, undo: None, progress: None, normalize_suppressed: Default::default(), fr25_normalization: false }
+        RoutingBoard { board, tree, autoroute_trees: RefCell::new(Vec::new()), area_pieces: RefCell::new(HashMap::new()), on_board, on_board_list, on_board_pos, id_max: Cell::new(id_max), changed_area: None, min_trace_half_width, max_trace_half_width, fingerprint_trees: false, smd_via_discount: false, undo: None, progress: None, normalize_suppressed: Default::default(), fr25_normalization: false, normalize_steps: 0 }
     }
 
     /// The autoroute tree for traces of clearance class `class`, made from
