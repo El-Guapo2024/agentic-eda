@@ -40,9 +40,10 @@ pub(crate) struct RouteRequest {
     /// The optimizer's passes for this run in place of the tuning's (`optimizer_passes`, 0 skips it). On a dense board one optimizer
     /// pass over a staged run's free copper can take minutes.
     pub optimizer_passes: Option<i32>,
-    /// Leave the board as it was when the run would leave more connections missing than it found (`discard_if_worse`): the routed board's
-    /// unconnected count is taken before anything is applied. CLAUDE.md's "keep a run only if DRC improves", on the unconnected count;
-    /// the DRC counts (`drc`) are only reported, as they need the board applied.
+    /// Leave the board as it was when the run would leave more connections missing than it found, lose a connection of any net, or add
+    /// a copper clearance error or short (`discard_if_worse`, dog-board bugs 20 and 22): the routed board is judged before anything is
+    /// applied, by the ratsnest and by the in-process copper check ([`copper_errors`]). CLAUDE.md's "keep a run only if DRC improves";
+    /// kicad-cli's DRC counts (`drc`) are only reported, as they need the board applied.
     pub discard_if_worse: bool,
     /// Fan out the SMD pins of the run's nets before the batch passes (`fanout`): FreeRouting 2.5's fanout pre-pass
     /// (`eda_freeroute::autoroute::fanout`). `None` takes [`eda::ROUTE_FANOUT_DEFAULT`].
@@ -280,6 +281,35 @@ fn lost_net_names<'a>(before: impl Iterator<Item = &'a str>, after: impl Iterato
     count(&mut after).into_iter().filter(|(net, n)| *n > b.get(net).copied().unwrap_or(0)).map(|(net, _)| net).collect()
 }
 
+/// The copper clearance findings of `design`'s routing (a short is a gap of 0 or less), each by the pair of item ids it names (track and
+/// via ids, `REF.PIN` for a pad), counted: `eda_gates::check_routing`'s `routing_clearance`, the in-process copper-to-copper check
+/// `eda::route_checked` holds the router to, measured exactly and pad by pad on the pad's own copper layers. Its one flat clearance is
+/// taken here as the least the board's rules or any net class asks, so a run whose net class allows closer copper is never refused for
+/// it; a gap past that, and every short, is caught. Zones are not in it (the router keeps off other nets' zones).
+fn copper_errors(design: &eda_model::ir::Design, model: &eda_model::ConstraintModel) -> BTreeMap<(String, String), usize> {
+    let mut model = model.clone();
+    let least = model.board.net_classes.iter().filter_map(|c| c.clearance).fold(model.board.clearance, Nm::min);
+    model.board.clearance = least;
+    let mut out: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for c in eda_gates::check_routing(design, &model) {
+        if c.status != eda_model::CheckStatus::Fail || c.check != "routing_clearance" {
+            continue;
+        }
+        let items: Vec<String> = c.detail.as_ref().and_then(|d| d["items"].as_array()).map(|a| a.iter().filter_map(|i| i.as_str().map(String::from)).collect()).unwrap_or_default();
+        let (a, b) = match items.as_slice() {
+            [a, b] => (a.clone(), b.clone()),
+            _ => (c.location.clone().unwrap_or_default(), String::new()),
+        };
+        *out.entry(if a <= b { (a, b) } else { (b, a) }).or_default() += 1;
+    }
+    out
+}
+
+/// The copper findings in `after` that `before` does not have: the pairs of items a run brought too close, or more of them.
+fn new_copper_errors(before: &BTreeMap<(String, String), usize>, after: &BTreeMap<(String, String), usize>) -> Vec<(String, String)> {
+    after.iter().filter(|(k, n)| **n > before.get(*k).copied().unwrap_or(0)).map(|(k, _)| k.clone()).collect()
+}
+
 /// kicad-cli's DRC counts in a report: its `counts` by severity and the unconnected items.
 fn drc_counts(report: &Value) -> Value {
     if let Some(e) = report.get("error") {
@@ -352,7 +382,18 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
         let projected = projected_edges.as_ref().map_or(unconnected_before, Vec::len);
         // the nets the routed board has more connections missing on than before: a connection that was routed and no longer is
         let lost = projected_edges.as_ref().map(|after| lost_nets(&edges, after)).unwrap_or_default();
-        let worse = projected > unconnected_before || !lost.is_empty();
+        // the copper errors the routed board has that the board had not (dog-board bug 22: SCL across a B.Cu pad of GND, four shorts in
+        // a run that lowered the unconnected count), by the in-process clearance check, before anything is applied
+        let (copper_before, copper_new) = if changed {
+            let mut trial = design.clone();
+            trial.routing = Some(routed.routing.clone());
+            let before = copper_errors(&design, &model);
+            let after = copper_errors(&trial, &model);
+            (before.values().sum::<usize>(), new_copper_errors(&before, &after))
+        } else {
+            (0, Vec::new())
+        };
+        let worse = projected > unconnected_before || !lost.is_empty() || !copper_new.is_empty();
         let discarded = changed && req.discard_if_worse && worse;
         changed &= !discarded;
         let before_ids = |d: &eda_model::ir::Design| -> (BTreeSet<String>, BTreeSet<String>) {
@@ -401,7 +442,11 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
             unconnected_before,
             unconnected_after,
             if discarded {
-                format!(" (discarded: the routed board had {projected}{})", if lost.is_empty() { String::new() } else { format!(", connections lost on {}", lost.iter().cloned().collect::<Vec<_>>().join(", ")) })
+                format!(
+                    " (discarded: the routed board had {projected}{}{})",
+                    if lost.is_empty() { String::new() } else { format!(", connections lost on {}", lost.iter().cloned().collect::<Vec<_>>().join(", ")) },
+                    if copper_new.is_empty() { String::new() } else { format!(", {} new copper clearance error(s)", copper_new.len()) }
+                )
             } else {
                 String::new()
             },
@@ -424,6 +469,8 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
             "windows": windows.len(),
             "free": { "tracks": stage.free_tracks.len(), "vias": stage.free_vias.len() },
             "lost_nets": lost,
+            // the in-process copper clearance check (shorts included) before the run and the item pairs the routed board adds to it
+            "copper_errors": { "before": copper_before, "new": copper_new.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>() },
             "worse": worse,
         });
         if let (Some(b), Some(a)) = (drc_before, drc_after) {
@@ -550,6 +597,38 @@ mod tests {
         assert!(RouteRequest::from_json(br#"{"nets": ["A"], "window_mm": 2, "max_window_mm": -5}"#).is_err());
         let args: Vec<String> = ["--nets", "A", "--window-mm", "2", "--max-window-mm", "8"].map(String::from).to_vec();
         assert_eq!(RouteRequest::from_args(&args).unwrap().max_window_mm, Some(8.0));
+    }
+
+    /// `discard_if_worse` refuses a run that adds a copper error (bug 22: four SCL tracks across a GND pad, kept because the unconnected
+    /// count fell). On the two-part test board a VCC track across U1's GND pad is a new error; one already on the board before the run
+    /// is not, nor is a track 2 mm clear; and a net class that allows closer copper is never judged by the board's clearance.
+    #[test]
+    fn a_run_that_adds_a_copper_error_is_worse() {
+        use eda_model::ir::{Point, RoutingSection, Track};
+        use eda_model::units::mm;
+        let dir = crate::board::tests::scratch("route_stage_copper_errors");
+        crate::board::tests::setup(&dir);
+        let (_, mut design, mut model) = crate::board::load(&dir).unwrap();
+        let track = |id: &str, net: &str, (x0, y0): (f64, f64), (x1, y1): (f64, f64)| Track { id: id.into(), net: net.into(), pins: vec![], layer: "F.Cu".into(), width: mm(0.2), pts: vec![Point { x: mm(x0), y: mm(y0) }, Point { x: mm(x1), y: mm(y1) }], arc_mid_offset: None };
+        let routing = |tracks: Vec<Track>| RoutingSection { tracks, ..serde_json::from_value(json!({ "tracks": [], "vias": [] })).unwrap() };
+        // U1's pad 1 (GND) is at (4, 5), U2's pad 1 at (14, 5); a GND track already crosses U2's pad 2 (VCC, at (16, 5))
+        design.routing = Some(routing(vec![track("t_old", "GND", (16.0, 3.0), (16.0, 7.0))]));
+        let before = copper_errors(&design, &model);
+        assert_eq!(before.keys().cloned().collect::<Vec<_>>(), vec![("U2.2".to_string(), "t_old".to_string())], "{before:?}");
+        let mut clear = design.clone();
+        clear.routing.as_mut().unwrap().tracks.push(track("t_clear", "VCC", (2.0, 8.0), (8.0, 8.0)));
+        assert!(new_copper_errors(&before, &copper_errors(&clear, &model)).is_empty(), "2 mm clear of everything, and the old error is not new");
+        let mut short = design.clone();
+        short.routing.as_mut().unwrap().tracks.push(track("t_new", "VCC", (4.0, 3.0), (4.0, 7.0)));
+        assert_eq!(new_copper_errors(&before, &copper_errors(&short, &model)), vec![("U1.1".to_string(), "t_new".to_string())]);
+        // a VCC track 0.15 mm from U1's GND pad's edge: a clearance error at the board's 0.2 mm, none when a class allows 0.1 mm
+        let mut near = design.clone();
+        near.routing.as_mut().unwrap().tracks.push(track("t_near", "VCC", (4.65, 3.0), (4.65, 7.0)));
+        model.board.clearance = mm(0.2);
+        assert_eq!(new_copper_errors(&before, &copper_errors(&near, &model)).len(), 1);
+        model.board.net_classes.push(eda_model::NetClass { name: "tight".into(), nets: vec!["VCC".into()], track_width: None, clearance: Some(mm(0.1)), via_diameter: None, via_drill: None, microvia_diameter: None, microvia_drill: None, diff_pair_width: None, diff_pair_gap: None, diff_pair_via_gap: None, priority: 0 });
+        assert!(new_copper_errors(&before, &copper_errors(&near, &model)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `discard_if_worse` refuses a run that leaves a net with more connections missing, even when the total falls (bug 20: 314 -> 310
