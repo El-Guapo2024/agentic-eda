@@ -66,8 +66,8 @@ impl RoutingBoard {
         let (other_poly, other_layer, other_hw) = self.trace(other);
         let (_, layer, hw) = self.trace(item);
         // FreeRouting 2.5 joins no trace that may not be deleted: the join
-        // deletes one of the two.
-        if !(other_layer == layer && nets_equal(&that.nets, &this.nets) && other_hw == hw && that.fixed == this.fixed && !self.is_delete_fixed(other) && !self.is_delete_fixed(item)) {
+        // deletes one of the two (`fr25_normalization`).
+        if !(other_layer == layer && nets_equal(&that.nets, &this.nets) && other_hw == hw && that.fixed == this.fixed && !(self.fr25_normalization && (self.is_delete_fixed(other) || self.is_delete_fixed(item)))) {
             return None;
         }
         // At the start the other trace should end there; at the end it
@@ -308,10 +308,10 @@ impl RoutingBoard {
         if !self.is_on_board(item) {
             return None;
         }
-        // FreeRouting 2.5: a trace that may not be deleted (fixed by the
-        // user, or a component's) is not split either. Split and joined
+        // FreeRouting 2.5 (`fr25_normalization`): a trace that may not be
+        // deleted (fixed by the user, or a component's) is not split either. Split and joined
         // again, it kept `normalize_traces` busy for ever.
-        if self.is_delete_fixed(item) {
+        if self.fr25_normalization && self.is_delete_fixed(item) {
             return None;
         }
         let [first, second] = self.trace(item).0.split(line_no, end_line)?;
@@ -345,16 +345,19 @@ impl RoutingBoard {
     }
 
     /// Split the trace and the traces it overlaps, and join what meets end
-    /// to end: true if anything changed. `PolylineTraceNormalization.normalize`
-    /// (FreeRouting 2.5), which stops at the depth limit with "nothing
-    /// changed" where v1.9 threw.
+    /// to end: true if anything changed. `PolylineTraceNormalization.normalize`;
+    /// FreeRouting 2.5 (`fr25_normalization`) stops at the depth limit with
+    /// "nothing changed" where v1.9 threw.
     pub fn normalize(&mut self, item: usize, clip: Option<&IntOctagon>) -> Result<bool, String> {
         self.normalize_at(item, clip, 0)
     }
 
     fn normalize_at(&mut self, item: usize, clip: Option<&IntOctagon>, depth: usize) -> Result<bool, String> {
         if depth > MAX_NORMALIZATION_DEPTH {
-            return Ok(false);
+            if self.fr25_normalization {
+                return Ok(false);
+            }
+            return Err(format!("We reached the maximum normalization depth ({MAX_NORMALIZATION_DEPTH})."));
         }
         let pieces = self.split_trace(item, clip);
         let mut result = pieces.len() != 1;
@@ -365,8 +368,9 @@ impl RoutingBoard {
             let combined = self.combine(piece);
             let polyline = self.trace(piece).0;
             if polyline.corner_count() == 2 && polyline.first_corner().java_equals(&polyline.last_corner()) {
-                // One that may not be deleted stays (FreeRouting 2.5).
-                if !self.is_delete_fixed(piece) {
+                // One that may not be deleted stays (FreeRouting 2.5,
+                // `fr25_normalization`).
+                if !(self.fr25_normalization && self.is_delete_fixed(piece)) {
                     self.remove_item(piece);
                     result = true;
                 }
