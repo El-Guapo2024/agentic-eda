@@ -629,15 +629,13 @@ fn export_schematic(design: &Design, model: &ConstraintModel, work: &Path, stem:
 }
 
 /// The board's net classes in the project file's form (`NETCLASS` in `net_settings.classes`, mm): each class with its name, its precedence (`priority`, the
-/// board's order; Default last), the numbers it sets and its schematic columns (Schematic Setup > Net Classes: the wire and bus widths in mils, the line style
+/// board's order; Default last, with the board's clearance, track width and via size), the numbers it sets and its schematic columns (Schematic Setup > Net Classes: the wire and bus widths in mils, the line style
 /// and the colour, `eda_kicad::put_class_schematic`), and each of its net patterns as a `netclass_patterns` entry.
 pub fn project_net_classes(model: &ConstraintModel) -> eda_kicad::appearance::SplitClasses {
     let mm = eda_model::units::to_mm;
-    let mut default = serde_json::Map::new();
-    default.insert("name".into(), json!("Default"));
-    default.insert("priority".into(), json!(i64::from(i32::MAX)));
-    eda_kicad::put_class_schematic(&mut default, "Default", &model.board.net_class_schematic);
-    let mut classes = vec![Value::Object(default)];
+    // the Default class the board export writes (`eda_kicad::project_default_class`): its numbers too, or kicad-cli judges the board by KiCad's own Default
+    // whenever the schematic's project is written (the DRC's parity test, dog-board-todo 19)
+    let mut classes = vec![eda_kicad::project_default_class(model)];
     let mut patterns = Vec::new();
     for (i, c) in model.board.net_classes.iter().filter(|c| c.name != "Default").enumerate() {
         let mut class = serde_json::Map::new();

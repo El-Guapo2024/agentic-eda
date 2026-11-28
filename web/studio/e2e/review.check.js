@@ -214,8 +214,9 @@
       await eda.run("common.Interactive.selectAll");
       await sleep(300);
       const picked = eda.state().selection.length;
+      const aimed = JSON.stringify(eda.state().view);
       await clickAt(at[0], at[1]);
-      check("a left click on a marker selects it and its row in the dialog", selectedRow() && rowIndex(selectedRow()) === alone, `row ${selectedRow() ? rowIndex(selectedRow()) : "none"}, wanted ${alone}`);
+      check("a left click on a marker selects it and its row in the dialog", selectedRow() && rowIndex(selectedRow()) === alone, `row ${selectedRow() ? rowIndex(selectedRow()) : "none"}, wanted ${alone}; view aimed in ${aimed}, now ${JSON.stringify(eda.state().view)}`);
       check("the marker is the selection: the items that were selected are not", picked > 0 && eda.state().selection.length === 0, `${picked} selected before, ${eda.state().selection.length} after`);
     }
 
@@ -506,7 +507,9 @@
     const aMarker = (await report()).violations.findIndex((v) => v.severity !== "excluded" && /^[A-Za-z]+\d+\.\d+$/.test(v.location ?? ""));
     await rightClick(rowAt(aMarker));
     await pick("Exclude this violation");
-    await sleep(800);
+    // the exclusion is the server's (a design edit), and the row shows it once the answer is back: under load that takes more than the 800 ms this waited
+    check("Exclude this violation excludes the finding", await until(() => rows().some((r) => r.classList.contains("excluded")), 10000), `${rows().length} rows`);
+    await sleep(200);
     footer(TITLE, "Delete All Markers").click();
     await sleep(300);
     check("with an exclusion in the report Delete All Markers asks whether it goes too", /Delete exclusions too\?/.test(dialogOf(TITLE).innerText));

@@ -905,14 +905,15 @@ fn project_tuning_profile(p: &eda_model::setup_pages::TuningProfile) -> serde_js
     })
 }
 
-/// The project's `net_settings` (`common/project/net_settings.cpp`): the Default class and every other class with the tuning profile each names, and one pattern per net that
-/// has a class (the nets a class's patterns match, as the board file's `add_net` lists name them). A class that only exists because a profile is named for it is a class of its own.
-fn project_net_settings(model: &ConstraintModel) -> serde_json::Value {
+/// The Default class as the project file keeps it (`NETCLASS` in `net_settings.classes`, mm): the board's clearance, track width and via size (Board Setup > Net Classes'
+/// Default row, the numbers the board file's `(net_class "Default" ..)` block carries), its microvia and differential-pair sizes when set, the tuning profile it names and its
+/// schematic columns. KiCad keeps one project file for the board and the schematic, so every derived project that writes the classes writes this one Default class: one
+/// without the numbers would leave kicad-cli on KiCad's own Default (0.2 mm clearance, 0.25 mm track).
+pub fn project_default_class(model: &ConstraintModel) -> serde_json::Value {
     let b = &model.board;
     let mm_f = |nm: Nm| eda_model::units::to_mm(nm);
-    let profile_of = |class: &str| b.tuning_profiles.class_profiles.get(class).cloned().unwrap_or_default();
-    let mut classes = Vec::new();
-    let mut default = serde_json::json!({ "name": "Default", "priority": i32::MAX, "tuning_profile": profile_of("Default"), "clearance": mm_f(b.clearance), "track_width": mm_f(b.track_width), "via_diameter": mm_f(b.via_diameter), "via_drill": mm_f(b.via_drill) });
+    let profile = b.tuning_profiles.class_profiles.get("Default").cloned().unwrap_or_default();
+    let mut default = serde_json::json!({ "name": "Default", "priority": i32::MAX, "tuning_profile": profile, "clearance": mm_f(b.clearance), "track_width": mm_f(b.track_width), "via_diameter": mm_f(b.via_diameter), "via_drill": mm_f(b.via_drill) });
     if let Some(d) = &b.default_class {
         for (key, v) in [("microvia_diameter", d.microvia_diameter), ("microvia_drill", d.microvia_drill), ("diff_pair_width", d.diff_pair_width), ("diff_pair_gap", d.diff_pair_gap), ("diff_pair_via_gap", d.diff_pair_via_gap)] {
             if let Some(v) = v {
@@ -923,7 +924,16 @@ fn project_net_settings(model: &ConstraintModel) -> serde_json::Value {
     if let Some(d) = default.as_object_mut() {
         put_class_schematic(d, "Default", &b.net_class_schematic);
     }
-    classes.push(default);
+    default
+}
+
+/// The project's `net_settings` (`common/project/net_settings.cpp`): the Default class and every other class with the tuning profile each names, and one pattern per net that
+/// has a class (the nets a class's patterns match, as the board file's `add_net` lists name them). A class that only exists because a profile is named for it is a class of its own.
+fn project_net_settings(model: &ConstraintModel) -> serde_json::Value {
+    let b = &model.board;
+    let mm_f = |nm: Nm| eda_model::units::to_mm(nm);
+    let profile_of = |class: &str| b.tuning_profiles.class_profiles.get(class).cloned().unwrap_or_default();
+    let mut classes = vec![project_default_class(model)];
     // A class's place in the list is its priority (`panel_setup_netclasses.cpp`: `SetPriority( row )`; the Default class has the lowest); `NetClass::priority` is the router's own.
     for (row, c) in b.net_classes.iter().enumerate() {
         let mut j = serde_json::json!({ "name": c.name, "priority": row as i32, "tuning_profile": profile_of(&c.name) });

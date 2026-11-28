@@ -469,13 +469,27 @@ export function Canvas() {
   // settling), which previously left the view latched to a fit computed
   // against a too-small box.
   const userMovedRef = useRef(false);
+  // The view this fit last set. A view that differs from it was set by something else since -- a cross-probe from the DRC or ERC dialog (`frameDrc`'s
+  // `FocusOnItems`), a zoom to a part an agent asked for, a menu zoom -- and is kept as a hand-made one is: KiCad never refits the view when the board
+  // changes. Without this the next board refetch (the version poll) threw a cross-probed view back to the whole board, at whatever moment it landed
+  // (dog-board-todo 18: a click on a DRC marker, aimed in the framed view, landed in the fitted one).
+  const lastFitRef = useRef<{ x: number; y: number; scale: number } | null>(null);
   useEffect(() => {
     if (!board || userMovedRef.current) return;
+    const fit = lastFitRef.current;
+    if (fit && (state.view.x !== fit.x || state.view.y !== fit.y || state.view.scale !== fit.scale)) {
+      userMovedRef.current = true;
+      return;
+    }
     // the outline's box, or the page on a board with no outline yet (`boardFitBounds`: PCB_BASE_FRAME::GetBoardBoundingBox)
     const bounds = boardFitBounds(board.outline?.length ? board.outline : (board.outline_polys ?? []).flatMap((p) => p.outer), board.page?.size_nm);
     if (containerSize.width < 50 || containerSize.height < 50) return;
-    dispatch({ type: "SET_VIEW", view: fitTransform(bounds, containerSize.width, containerSize.height) });
+    const view = fitTransform(bounds, containerSize.width, containerSize.height);
+    lastFitRef.current = view;
+    dispatch({ type: "SET_VIEW", view });
     dispatch({ type: "MARK_VIEW_INITIALIZED" });
+    // state.view is read, not followed: a change of view alone is no reason to fit again
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [board, containerSize, dispatch]);
 
   // The reference images are bitmaps that arrive after the board does: the canvas paints again when one has.
