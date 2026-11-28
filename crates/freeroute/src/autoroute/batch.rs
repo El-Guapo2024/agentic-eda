@@ -138,7 +138,8 @@ impl RoutingBoard {
                 if matches!(item.kind, ItemKind::Via { .. }) {
                     match stop {
                         StopConnection::Via => continue,
-                        StopConnection::FanoutVia => unimplemented!("stopping at fanout vias (Item.is_fanout_via) is not ported yet"),
+                        StopConnection::FanoutVia if self.is_fanout_via(i, &[]) => continue,
+                        StopConnection::FanoutVia => {}
                         StopConnection::None => {}
                     }
                 }
@@ -287,32 +288,44 @@ pub fn autoroute_item_params(rb: &mut RoutingBoard, item: usize, net: i32, pass_
         return out;
     }
     let (start, dest) = if contains_plane { (connected, unconnected) } else { (unconnected, connected) };
-    out.start = start.clone();
-    out.dest = dest.clone();
+    route_connection(rb, net, &ctrl, &start, &dest, &mut out);
+    out
+}
+
+/// Search, locate and insert one connection of `net` from `start` to
+/// `dest` (a fanout's `dest` may be anything: its search ends at its first
+/// via), ripping up what the path runs through, then pull the changed area
+/// tight: `AutorouteEngine.autoroute_connection` and what
+/// `autoroute_item` does with its result. `out` gets the result and what
+/// the search saw.
+pub(crate) fn route_connection(rb: &mut RoutingBoard, net: i32, ctrl: &Control, start: &[usize], dest: &[usize], out: &mut Routed) {
+    let ctrl = ctrl.clone();
+    out.start = start.to_vec();
+    out.dest = dest.to_vec();
     let located = {
         // FreeRouting throws making the tree: autoroute_pass catches it.
         let Some(mut engine) = Engine::try_new(rb, net, ctrl.trace_clearance_class) else {
-            return out;
+            return;
         };
         if rb.fingerprint_trees {
             let (leaves, hash, _) = engine.tree_fingerprint(false);
             out.tree = Some((leaves, hash));
         }
-        let Some(mut maze) = MazeSearch::new(&mut engine, &ctrl, &start, &dest) else {
-            return out;
+        let Some(mut maze) = MazeSearch::new(&mut engine, &ctrl, start, dest) else {
+            return;
         };
         let Some(found) = maze.find_connection() else {
-            return out;
+            return;
         };
         locate(maze.engine, &ctrl, &found)
     };
     let Some(located) = located else {
-        return out;
+        return;
     };
     out.located = Some(located.clone());
     out.ripped = located.ripped.clone();
     if !ctrl.layer_active[located.start_layer as usize] || !ctrl.layer_active[located.target_layer as usize] {
-        return out;
+        return;
     }
     // Rip up the connections of the items the path runs through, then the
     // tails that leaves on their nets.
@@ -332,13 +345,12 @@ pub fn autoroute_item_params(rb: &mut RoutingBoard, item: usize, net: i32, pass_
     }
     if !insert_found_connection(rb, &located, &ctrl) {
         out.result = RouteResult::InsertError;
-        return out;
+        return;
     }
     let mut algo = PullTight::new(&[], None, rb.board.rules.pull_tight_accuracy, None, 0);
     algo.opt_changed_area(rb, Some(ctrl.trace_costs.as_slice()));
     rb.changed_area = None;
     out.result = RouteResult::Routed;
-    out
 }
 
 /// The clean-up ending a pass: every net's tails removed, and the changed

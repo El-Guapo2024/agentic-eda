@@ -1418,7 +1418,7 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
                     };
                     crate::route_stage::route_staged(&dir, "ui", &req, Some(progress), &drc).map(|v| (v["summary"].as_str().unwrap_or("").to_string(), v))
                 } else {
-                    board::route_board_with(&dir, "ui", req.max_passes, req.zones_are_obstacles, Some(progress)).map(|s| (s.clone(), json!({ "ok": true, "staged": false, "summary": s })))
+                    board::route_board_with(&dir, "ui", req.max_passes, req.zones_are_obstacles, req.fanout, Some(progress)).map(|s| (s.clone(), json!({ "ok": true, "staged": false, "summary": s })))
                 };
                 let end = match r {
                     Ok((s, v)) => {

@@ -1748,11 +1748,17 @@ pub struct RouteOptions<'a> {
     /// routed ([`Stage`]). `None` routes the board afresh, its tracks and vias
     /// replaced.
     pub stage: Option<&'a Stage>,
+    /// Fan out the SMD pins before the batch passes: each one's escape and
+    /// via, FreeRouting 2.5's fanout pre-pass
+    /// ([`crate::autoroute::fanout::fanout_board`]), only of the run's nets.
+    /// The passes then keep fanout vias, and the tails left at the end are
+    /// removed, as FreeRouting's batch run with fanout on does.
+    pub fanout: bool,
 }
 
 impl RouteOptions<'_> {
     pub fn new(max_passes: i32, optimizer_passes: i32) -> Self {
-        RouteOptions { max_passes, optimizer_passes, zone_windows: None, progress: None, stage: None }
+        RouteOptions { max_passes, optimizer_passes, zone_windows: None, progress: None, stage: None, fanout: false }
     }
 }
 
@@ -1771,7 +1777,7 @@ pub fn route_design_with(design: &Design, model: &ConstraintModel, rules: &Board
         let names: Vec<String> = plan.nets.iter().enumerate().map(|(i, n)| format!("{}={}", i + 1, n.name)).collect();
         format!("nets: {}; outer pour nets {:?}", names.join(" "), outer_pour_nets(&plan))
     });
-    let (mut rb, mut passes) = route_board(&plan, &board, max_passes, opts.progress.clone());
+    let (mut rb, mut passes) = route_board(&plan, &board, max_passes, opts.fanout, opts.progress.clone());
     let left = pass_items(&rb).len();
     if left > 0 && !rb.stop_requested() {
         let next = passes.last().map_or(1, |p| p.pass_no + 1);
@@ -1782,8 +1788,15 @@ pub fn route_design_with(design: &Design, model: &ConstraintModel, rules: &Board
         } else {
             // The rescue ripped up more than it laid: the plain result,
             // again, for it is deterministic.
-            (rb, passes) = route_board(&plan, &board, max_passes, opts.progress.clone());
+            (rb, passes) = route_board(&plan, &board, max_passes, opts.fanout, opts.progress.clone());
         }
+    }
+    if opts.fanout && !rb.stop_requested() {
+        // The fanout vias nothing came to, and the tails left: gone when the
+        // batch run finishes (`AutorouteBatchLoop`, "clean up dangling tails
+        // and unused orphan fanout vias").
+        let params = crate::autoroute::batch::RouteParams { remove_unconnected_vias: true, ..crate::autoroute::batch::RouteParams::batch(&rb.board) };
+        crate::autoroute::batch::remove_tails_params(&mut rb, &params);
     }
     // The optimizer counts vias first, and a poured net's are what joins
     // the plane: it would route the net off the pour's layer and leave the
@@ -1914,7 +1927,7 @@ fn outer_pour_nets(plan: &Plan) -> Vec<i32> {
 
 /// The board routed: the outer pours' nets first, then FreeRouting's
 /// passes over the rest.
-fn route_board(plan: &Plan, board: &Board, max_passes: i32, progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>) -> (RoutingBoard, Vec<PassSummary>) {
+fn route_board(plan: &Plan, board: &Board, max_passes: i32, fanout: bool, progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>) -> (RoutingBoard, Vec<PassSummary>) {
     let first = outer_pour_nets(plan);
     let mut board = board.clone();
     if !first.is_empty() {
@@ -1939,6 +1952,14 @@ fn route_board(plan: &Plan, board: &Board, max_passes: i32, progress: Option<std
     rb.progress = progress;
     if let Some(stage) = &plan.stage_nets {
         set_aside_unfinished_nets(&mut rb, stage);
+    }
+    if fanout {
+        // FreeRouting's fanout pre-pass, before any routing; the passes
+        // after it keep the fanout vias (`BatchAutorouter`'s
+        // removeUnconnectedVias is !fanout).
+        rb.board.settings.with_fanout = true;
+        let settings = crate::autoroute::fanout::FanoutSettings::defaults((UNITS_PER_UM * 1000) as f64);
+        crate::autoroute::fanout::fanout_board(&mut rb, &settings);
     }
     let mut passes = route_pour_nets(&mut rb, plan, &first, max_passes);
     let next = passes.last().map_or(1, |p| p.pass_no + 1);
@@ -2499,6 +2520,57 @@ mod tests {
         assert!(pad_gap_strips(&row(0.65), max_gap).is_empty(), "0.65 mm pitch is not fine pitch");
         let r1206 = [pad(0.0, 1.0, 1.6), pad(2.8, 1.0, 1.6)];
         assert!(pad_gap_strips(&r1206, max_gap).is_empty(), "nothing under a passive's body");
+    }
+
+    /// With `fanout`, each SMD pin of a plane net gets FreeRouting 2.5's escape before the passes: a trace on the pin's layer to a via
+    /// of the net no nearer the pin's centre than 2.5 mm (`min_escape_length_mm`), the via reaching the plane, so the pins connect
+    /// through it and no trace runs pin to pin. [`zoned_board`] with its GND pads SMD and In1.Cu a signal layer, the GND zone conduction
+    /// copper on it: on a `power` layer, out of routing, neither the port nor FreeRouting 2.5 drills an SMD pin's via down to the plane
+    /// (`MazeSearchAlgo` takes no drill onto an inactive signal layer), with or without fanout.
+    #[test]
+    fn fanout_takes_each_smd_pin_of_a_plane_net_to_a_via() {
+        let (design, mut model) = zoned_board(true);
+        model.board.layer_setup = Default::default();
+        for p in &mut model.parts {
+            if p.reference.starts_with('G') {
+                p.footprint = Some("PAD1".into());
+                p.package = Some("PAD1".into());
+            }
+        }
+        if let Some(path) = std::env::var_os("FANOUT_TEST_DSN") {
+            std::fs::write(path, to_dsn(&design, &model, &model.board).unwrap()).unwrap();
+        }
+        // The fanout alone, before any pass: each GND pin escapes to a via. The search drills no nearer the pin than 2.5 mm (here
+        // 2.72 mm, at (4.2287, 8.44) mm); pulling the escape tight then draws the via in, as FreeRouting's `optChangedArea` does. With
+        // the shortest escape longer than the board, nothing escapes.
+        let board = board_from_design(&design, &model, &model.board).unwrap();
+        let defaults = crate::autoroute::fanout::FanoutSettings::defaults((UNITS_PER_UM * 1000) as f64);
+        let mut rb = RoutingBoard::new(board.clone());
+        rb.smd_via_discount = true;
+        let passes = crate::autoroute::fanout::fanout_board(&mut rb, &defaults);
+        assert_eq!(passes[0].routed, 2, "{passes:?}");
+        let pins = [IntPoint::new(20_000, 100_000), IntPoint::new(180_000, 100_000)];
+        let vias: Vec<IntPoint> = rb.items_in_order().into_iter().filter_map(|i| match rb.item(i).kind { ItemKind::Via { center, .. } => Some(center), _ => None }).collect();
+        assert_eq!(vias.len(), 2, "{vias:?}");
+        for pin in pins {
+            let near = vias.iter().map(|v| FloatPoint::from_int(*v).distance(&FloatPoint::from_int(pin))).fold(f64::INFINITY, f64::min);
+            assert!(near <= 45_000.0, "the pin at {pin:?} fans out to a via {near} units away: {vias:?}");
+        }
+        let mut rb = RoutingBoard::new(board);
+        let far = crate::autoroute::fanout::FanoutSettings { min_escape_length: 300_000.0, ..defaults };
+        let g1 = rb.items_in_order().into_iter().find(|&i| matches!(rb.item(i).kind, ItemKind::Pin { center, .. } if center == pins[0])).unwrap();
+        assert_eq!(crate::autoroute::fanout::fanout_pin(&mut rb, g1, 100, &far), crate::autoroute::fanout::FanoutResult::NotRouted);
+        // The whole run: everything connects, as without the fanout. The fanout vias stay where the passes and their pulling
+        // tight leave them, as FreeRouting 2.5 places them on this board (its session's GND via at (3004.1, 9664.6) um).
+        let route = |fanout: bool| {
+            let mut opts = RouteOptions::new(20, 0);
+            opts.fanout = fanout;
+            route_design_with(&design, &model, &model.board, &opts).expect("routes")
+        };
+        let routed = route(true);
+        assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
+        assert!(routed.routing.vias.iter().any(|v| v.net == "GND" && v.at == IrPoint { x: Nm::new(3_004_100), y: Nm::new(9_664_600) }), "{:?}", routed.routing.vias);
+        assert!(route(false).unrouted.is_empty());
     }
 
     /// A reference designator's label is silkscreen, no copper obstacle: KiCad's Specctra export writes no keep-out for text

@@ -495,6 +495,46 @@ impl RoutingBoard {
         }
     }
 
+    /// Whether the via is reached straight from an SMD pin with no other
+    /// connection, or by a short trace (under `PROTECT_FANOUT_LENGTH`, 400,
+    /// half widths) from one or from a shove-fixed pin exit: a fanout via.
+    /// Traces in `ignore` do not count. `Item.isFanoutVia` (FreeRouting
+    /// 2.5, which tests the trace's contact for one layer where v1.9
+    /// tested the trace).
+    pub(crate) fn is_fanout_via(&self, via: usize, ignore: &[usize]) -> bool {
+        const PROTECT_FANOUT_LENGTH: f64 = 400.0;
+        let smd_pin_alone = |i: usize| {
+            let it = &self.board.items[i];
+            matches!(it.kind, ItemKind::Pin { .. }) && it.first_layer == it.last_layer && self.normal_contacts(i).len() <= 1
+        };
+        for c in self.normal_contacts(via) {
+            if smd_pin_alone(c) {
+                return true;
+            }
+            if self.is_trace(c) {
+                if ignore.contains(&c) {
+                    continue;
+                }
+                let (polyline, _, half_width) = self.trace(c);
+                if polyline.length_approx() >= PROTECT_FANOUT_LENGTH * half_width as f64 {
+                    continue;
+                }
+                for t in self.normal_contacts(c) {
+                    if smd_pin_alone(t) {
+                        return true;
+                    }
+                    let tc = &self.board.items[t];
+                    if let ItemKind::Trace { polyline, .. } = &tc.kind {
+                        if tc.fixed == crate::model::FixedState::ShoveFixed && polyline.corner_count() == 2 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// The traces and vias from the item to the next fork or item that
     /// cannot be routed, both ways, by number descending.
     /// `Item.get_connection_items`.
@@ -518,7 +558,8 @@ impl RoutingBoard {
                 if matches!(self.board.items[curr].kind, ItemKind::Via { .. }) {
                     match stop {
                         StopConnection::Via => break,
-                        StopConnection::FanoutVia => unimplemented!("stopping at fanout vias (Item.is_fanout_via) is not ported yet"),
+                        StopConnection::FanoutVia if self.is_fanout_via(curr, &result) => break,
+                        StopConnection::FanoutVia => {}
                         StopConnection::None => {}
                     }
                 }

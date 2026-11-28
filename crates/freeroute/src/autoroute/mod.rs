@@ -6,6 +6,7 @@ pub mod connection;
 pub mod control;
 pub mod distance;
 pub mod engine;
+pub mod fanout;
 pub mod locate;
 pub mod maze;
 pub mod optimize;

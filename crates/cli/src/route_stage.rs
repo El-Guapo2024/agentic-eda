@@ -40,6 +40,9 @@ pub(crate) struct RouteRequest {
     /// unconnected count is taken before anything is applied. CLAUDE.md's "keep a run only if DRC improves", on the unconnected count;
     /// the DRC counts (`drc`) are only reported, as they need the board applied.
     pub discard_if_worse: bool,
+    /// Fan out the SMD pins of the run's nets before the batch passes (`fanout`): FreeRouting 2.5's fanout pre-pass
+    /// (`eda_freeroute::autoroute::fanout`). `None` takes [`eda::ROUTE_FANOUT_DEFAULT`].
+    pub fanout: Option<bool>,
 }
 
 impl RouteRequest {
@@ -89,6 +92,7 @@ impl RouteRequest {
                 "zones_are_obstacles" => out.zones_are_obstacles = Some(v.as_bool().ok_or_else(|| format!("zones_are_obstacles must be true or false, not {v}"))?),
                 "drc" => out.drc = v.as_bool().ok_or_else(|| format!("drc must be true or false, not {v}"))?,
                 "discard_if_worse" => out.discard_if_worse = v.as_bool().ok_or_else(|| format!("discard_if_worse must be true or false, not {v}"))?,
+                "fanout" => out.fanout = Some(v.as_bool().ok_or_else(|| format!("fanout must be true or false, not {v}"))?),
                 "optimizer_passes" => match v.as_i64() {
                     Some(n) if (0..=i64::from(i32::MAX)).contains(&n) => out.optimizer_passes = Some(n as i32),
                     _ => return Err(format!("optimizer_passes must be a whole number from 0, not {v}")),
@@ -109,7 +113,7 @@ impl RouteRequest {
     }
 
     /// The request in `eda board route`'s flags: `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM[,NET=MM]`,
-    /// `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--discard-if-worse`, `--drc`.
+    /// `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--discard-if-worse`, `--drc`, `--fanout` / `--no-fanout`.
     pub fn from_args(rest: &[String]) -> Result<RouteRequest, String> {
         let flag = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned();
         let has = |name: &str| rest.iter().any(|a| a == name);
@@ -146,6 +150,12 @@ impl RouteRequest {
         }
         if has("--drc") {
             body.insert("drc".into(), json!(true));
+        }
+        if has("--fanout") {
+            body.insert("fanout".into(), json!(true));
+        }
+        if has("--no-fanout") {
+            body.insert("fanout".into(), json!(false));
         }
         RouteRequest::from_json(Value::Object(body).to_string().as_bytes())
     }
@@ -278,6 +288,9 @@ pub(crate) fn route_staged(dir: &Path, by: &str, req: &RouteRequest, progress: O
         opts.zone_windows = (!zone_windows.is_empty()).then_some(&zone_windows);
         opts.progress = progress.clone();
         opts.stage = Some(&stage);
+        if let Some(f) = req.fanout {
+            opts.fanout = f;
+        }
         let routed = eda::route_design_with(&design, &model, &rules, &opts).map_err(|e| fail("route_precondition", e))?;
         let changes = routed.stage.clone().unwrap_or_default();
         let stopped = progress.as_ref().is_some_and(|p| p.stop_requested());
@@ -385,7 +398,12 @@ mod tests {
     fn a_route_request_reads_the_staged_options() {
         assert_eq!(RouteRequest::from_json(b""), Ok(RouteRequest::default()));
         assert_eq!(RouteRequest::from_json(b"{}"), Ok(RouteRequest::default()));
-        let r = RouteRequest::from_json(br#"{"nets": ["VLEG1", "A"], "keep_existing": true, "window_mm": 3, "width_override": {"VLEG1": 300000}, "max_passes": 4, "zones_are_obstacles": false, "drc": true, "optimizer_passes": 0, "discard_if_worse": true}"#).unwrap();
+        let r = RouteRequest::from_json(br#"{"nets": ["VLEG1", "A"], "keep_existing": true, "window_mm": 3, "width_override": {"VLEG1": 300000}, "max_passes": 4, "zones_are_obstacles": false, "drc": true, "optimizer_passes": 0, "discard_if_worse": true, "fanout": true}"#).unwrap();
+        assert_eq!(r.fanout, Some(true));
+        assert_eq!(RouteRequest::from_json(b"{}").unwrap().fanout, None, "unset: the default");
+        assert!(RouteRequest::from_json(br#"{"fanout": 1}"#).is_err());
+        let args = |a: &[&str]| RouteRequest::from_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap().fanout;
+        assert_eq!((args(&["--fanout"]), args(&["--no-fanout"]), args(&[])), (Some(true), Some(false), None));
         assert!(r.discard_if_worse);
         assert_eq!(r.optimizer_passes, Some(0));
         assert_eq!(r.nets, Some(vec!["VLEG1".to_string(), "A".to_string()]));

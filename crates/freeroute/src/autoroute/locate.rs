@@ -34,7 +34,8 @@ pub struct Located {
     /// Indices into the board's items.
     pub start_item: usize,
     pub start_layer: i32,
-    pub target_item: usize,
+    /// `None` for a fanout, which ends at a via of its own.
+    pub target_item: Option<usize>,
     pub target_layer: i32,
     pub traces: Vec<LocatedTrace>,
     /// The items the path runs through, to be ripped up, by number
@@ -111,12 +112,16 @@ pub fn locate(engine: &mut Engine, ctrl: &Control, found: &Found) -> Option<Loca
     let (start_item, start_entry) = (engine.targets[start_door].item, engine.targets[start_door].tree_entry_no);
     let start_room = engine.targets[start_door].room;
     let start_layer = engine.graph.room(start_room).layer;
-    let Expandable::Target(dest) = found.door else {
-        unimplemented!("a fanout ending at a drill is not ported yet");
+    // A fanout's search ends at a drill: the connection starts there, on
+    // the drill's layer of the found section, with no item.
+    let (target_item, target_layer, start_point, mut at_fanout_end) = match found.door {
+        Expandable::Target(dest) => (Some(engine.targets[dest].item), engine.graph.room(engine.targets[dest].room).layer, starting_point(engine, dest), false),
+        Expandable::Drill(d) => {
+            let drill = &engine.drills[d];
+            (None, drill.first_layer + found.section as i32, FloatPoint::from_int(drill.location), true)
+        }
+        _ => return None,
     };
-    let target_item = engine.targets[dest].item;
-    let target_layer = engine.graph.room(engine.targets[dest].room).layer;
-    let start_point = starting_point(engine, dest);
     let mut l = Locate {
         engine,
         ctrl,
@@ -132,12 +137,18 @@ pub fn locate(engine: &mut Engine, ctrl: &Control, found: &Found) -> Option<Loca
     let mut done = false;
     while !done {
         let mut layer_changed = false;
-        l.current_target_door_index = l.current_from_door_index + 1;
-        while l.current_target_door_index < l.backtrack.len() && !layer_changed {
-            if let Expandable::Drill(_) = l.backtrack[l.current_target_door_index].door {
-                layer_changed = true;
-            } else {
-                l.current_target_door_index += 1;
+        if at_fanout_end {
+            // The first trace is the drill itself: the target door index
+            // stays where it is, at the drill.
+            layer_changed = true;
+        } else {
+            l.current_target_door_index = l.current_from_door_index + 1;
+            while l.current_target_door_index < l.backtrack.len() && !layer_changed {
+                if let Expandable::Drill(_) = l.backtrack[l.current_target_door_index].door {
+                    layer_changed = true;
+                } else {
+                    l.current_target_door_index += 1;
+                }
             }
         }
         if layer_changed {
@@ -160,7 +171,8 @@ pub fn locate(engine: &mut Engine, ctrl: &Control, found: &Found) -> Option<Loca
             }
         }
         l.current_to_door_index = l.current_from_door_index + 1;
-        traces.push(l.calculate_next_trace(layer_changed));
+        traces.push(l.calculate_next_trace(layer_changed, at_fanout_end));
+        at_fanout_end = false;
     }
     Some(Located { start_item, start_layer, target_item, target_layer, traces, ripped })
 }
@@ -176,13 +188,16 @@ fn starting_point(engine: &Engine, door: usize) -> FloatPoint {
 
 impl Locate<'_, '_, '_> {
     /// The next trace: from the current point through the rooms to the
-    /// next drill or to the start. `calculate_next_trace`.
-    fn calculate_next_trace(&mut self, layer_changed: bool) -> LocatedTrace {
+    /// next drill or to the start; at a fanout's end, the drill alone.
+    /// `calculate_next_trace`.
+    fn calculate_next_trace(&mut self, layer_changed: bool, at_fanout_end: bool) -> LocatedTrace {
         let mut corners = vec![self.current_from_point];
-        if let Some(adjusted) = self.adjust_start_corner() {
-            corners.push(fortyfive_degree_corner(&self.current_from_point, &adjusted, true));
-            corners.push(adjusted);
-            self.current_from_point = adjusted;
+        if !at_fanout_end {
+            if let Some(adjusted) = self.adjust_start_corner() {
+                corners.push(fortyfive_degree_corner(&self.current_from_point, &adjusted, true));
+                corners.push(adjusted);
+                self.current_from_point = adjusted;
+            }
         }
         loop {
             let next = self.calculate_next_trace_corners();
