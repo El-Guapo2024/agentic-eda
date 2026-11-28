@@ -111,6 +111,12 @@ impl Env {
         for v in self.global_vars() {
             env.insert(v.name, v.value);
         }
+        // KiCad's KIPRJMOD is always an absolute path (`PROJECT::GetProjectPath`): a relative one would be joined to a table's folder a second time
+        // by `expand_uri` (`dog` + `dog/dog.pretty`)
+        let project_dir = match std::env::current_dir() {
+            Ok(cwd) if project_dir.is_relative() => lt::absolute(project_dir, &cwd),
+            _ => project_dir.to_path_buf(),
+        };
         env.insert("KIPRJMOD".into(), project_dir.display().to_string());
         Vars { text: project_vars.clone(), env, predefined: lt::predefined_names(self.major) }
     }

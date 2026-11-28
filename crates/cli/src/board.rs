@@ -169,6 +169,8 @@ pub(crate) fn load(dir: &Path) -> Result<(Meta, eda_model::ir::Design, Constrain
             .map_err(|e| fail("board_no_dir", &dir.display().to_string(), format!("no board here: {e}. Start one with `eda board new`.")))?,
     )
     .map_err(|e| fail("board_bad_meta", "board.json", format!("the board's metadata is unreadable: {e}")))?;
+    // a relative intent is relative to the board's folder, not to the process's working directory (`eda board new` and the importers write an absolute one)
+    let meta = Meta { intent: in_board(dir, &meta.intent), ..meta };
     let mut design: eda_model::ir::Design = serde_json::from_str(
         &std::fs::read_to_string(design_path(dir))
             .map_err(|e| fail("board_no_design", "design.json", format!("the board has no design: {e}")))?,
@@ -197,8 +199,13 @@ pub(crate) fn load(dir: &Path) -> Result<(Meta, eda_model::ir::Design, Constrain
 pub(crate) fn intent_path(dir: &Path, meta: &Meta, design: &eda_model::ir::Design) -> String {
     match design.drawings.as_ref().and_then(|d| d.intent_file.as_deref()).filter(|f| !f.is_empty()) {
         Some(file) => dir.join(file).display().to_string(),
-        None => meta.intent.clone(),
+        None => in_board(dir, &meta.intent),
     }
+}
+
+/// A path `board.json` names, relative to the board's folder unless it is absolute.
+fn in_board(dir: &Path, path: &str) -> String {
+    if path.is_empty() || Path::new(path).is_absolute() { path.to_string() } else { dir.join(path).display().to_string() }
 }
 
 /// The model a design is judged against: the intent the board came from, with the design's overlays laid over it ("design.json wins over the frozen
@@ -3063,7 +3070,15 @@ fn cmd_name(c: &Cmd) -> &'static str {
 }
 
 fn dir_arg(rest: &[String]) -> PathBuf {
-    flag(rest, "-C").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    board_dir(&flag(rest, "-C").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")))
+}
+
+/// The board folder a command was given (`-C`), made absolute once on entry: KiCad's `KIPRJMOD` is the project file's folder as an absolute path
+/// (`PROJECT::GetProjectPath`), and every board-relative path (the library tables' `${KIPRJMOD}` rows, a relative `intent`, the exports) is resolved
+/// against it. A relative `-C dog` once gave `KIPRJMOD=dog`, which a table's row then joined to the table's own folder a second time
+/// (`dog/dog/dog.pretty`: no project footprints). The symlinks are resolved where the folder exists; one not made yet is only made absolute.
+pub(crate) fn board_dir(given: &Path) -> PathBuf {
+    std::fs::canonicalize(given).or_else(|_| std::path::absolute(given)).unwrap_or_else(|_| given.to_path_buf())
 }
 
 fn flag(rest: &[String], name: &str) -> Option<String> {
