@@ -111,8 +111,13 @@ export function useChooser(o: ChooserOptions): Chooser {
   const searching = parseQuery(debounced).length > 0;
   // the tree's shown columns: their fields are search words (`RebuildSearchTerms`), so a change of columns is a new search
   const shownColumns = useLibTreeColumns(kind === "symbol" ? "symbol_chooser" : "footprint_chooser");
-  const searchKey = `${kind}\u0001${debounced}\u0001${filterKey}\u0001${shownColumns.join("\t")}`;
+  const wordsKey = `${kind}\u0001${debounced}\u0001${filterKey}`;
+  const searchKey = `${wordsKey}\u0001${shownColumns.join("\t")}`;
   const results = answer && answer.for === searchKey ? answer.answer : null;
+  // What the tree lists: the answer to this search, or, while the columns alone changed (Select Columns...), the answer to the same words under the columns
+  // before -- KiCad's `RebuildSearchTerms` re-scores the tree in place and never empties it, so the matches stay listed until the new columns' answer is in
+  // (`answered` still says the answer is to come). Never another search's words (the stale-list flake above).
+  const listed = results ?? (answer && answer.for.slice(0, answer.for.lastIndexOf("\u0001")) === wordsKey ? answer.answer : null);
   const treeKey = o.treeKey ?? kind;
   const onlyPower = !!o.filter?.onlyPower;
   /** With the power filter: the installed libraries that hold a power symbol, as far as the server has read them (null until it answers). */
@@ -284,12 +289,12 @@ export function useChooser(o: ChooserOptions): Chooser {
         extra: o.extra ? { label: o.extra.label, items: kept(o.extra.items) ?? [] } : undefined,
         installed: shownInstalled,
         loaded,
-        results: results ? results.libraries : null,
+        results: listed ? listed.libraries : null,
         pinned,
         shownColumns,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kind, searching, debounced, o.recent, o.placed, o.project, o.extra, shownInstalled, loaded, results, pinned, kept, shownColumns]
+    [kind, searching, debounced, o.recent, o.placed, o.project, o.extra, shownInstalled, loaded, listed, pinned, kept, shownColumns]
   );
   const rows = useMemo(() => visibleRows(groups, { groups: openGroups, items: openItems, searching }, kind), [groups, openGroups, openItems, searching, kind]);
 
