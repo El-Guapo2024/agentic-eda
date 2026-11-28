@@ -8,7 +8,7 @@
 // options are the dialog's "Net names", "Prefer symbol unit swaps over label swaps" and "Prefer symbol pin swaps over label swaps" (on by default; a change runs the
 // dry run again, `OnOptionChanged`); a pin swap also needs Preferences > Editing Options > "Allow unconstrained pin swaps". KiCad's back-annotation lines read the
 // same before and after the update.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { BackAnnotateOptions, BackAnnotateReport, UpdatePcbChange } from "../api/fpAssign";
 import { fetchUpdatePcb, postBackAnnotate } from "../api/fpAssign";
 import { backAnnotateCommands, backAnnotateLines, changeLines, updateCommands, updatePcbMessage, type UpdatePart } from "../kicad-port/updatePcb";
@@ -33,18 +33,25 @@ export function UpdatePcbDialog({ direction, initial, parts, apply, allowPinSwap
   const [busy, setBusy] = useState(false);
   const pcb = direction === "pcb";
   const [netOpts, setNetOpts] = useState<NetOptions>(NET_OPTIONS);
-  const [nets, setNets] = useState<BackAnnotateReport | null>(null);
+  // The dry run's report and the options it answers. KiCad runs it in the dialog's constructor and again in `OnOptionChanged`, before anything is shown; here it
+  // is a request, and until its answer for the options in force is in, the dialog lists nothing and Update Schematic waits -- never "the schematic draws the nets
+  // its pads are on" before the board has been compared, nor a button that applies an older answer's verbs. An answer to options since changed is dropped.
+  const [nets, setNets] = useState<{ for: NetOptions; report: BackAnnotateReport } | null>(null);
+  const asked = useRef<NetOptions | null>(null);
   const refreshNets = async (opts: NetOptions) => {
     if (pcb) return;
+    asked.current = opts;
     const r = await postBackAnnotate({ ...opts, allow_pin_swaps: allowPinSwaps });
-    setNets(r);
+    if (asked.current === opts) setNets({ for: opts, report: r });
   };
   useEffect(() => {
     void refreshNets(netOpts);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [netOpts]);
-  const netLines: ReportLine[] = pcb || !nets ? [] : nets.ok ? nets.lines : [{ severity: "error", text: nets.message ?? "The nets could not be compared." }];
-  const netCmds: Cmd[] = pcb || !nets?.ok ? [] : nets.cmds;
+  const report = nets && nets.for === netOpts ? nets.report : null;
+  const comparing = !pcb && report === null;
+  const netLines: ReportLine[] = pcb || !report ? [] : report.ok ? report.lines : [{ severity: "error", text: report.message ?? "The nets could not be compared." }];
+  const netCmds: Cmd[] = pcb || !report?.ok ? [] : report.cmds;
   const cmds = pcb ? updateCommands(changes) : [...backAnnotateCommands(changes), ...netCmds];
   const dry: ReportLine[] = pcb ? changeLines(changes, false) : [...backAnnotateLines(changes, false), ...netLines];
   const title = pcb ? "Update PCB from Schematic" : "Update Schematic from PCB";
@@ -68,7 +75,7 @@ export function UpdatePcbDialog({ direction, initial, parts, apply, allowPinSwap
   };
 
   const status = pcb ? updatePcbMessage(parts) : "The schematic names the footprints the board has and draws the nets its pads are on, except for what is listed.";
-  const shown: ReportLine[] = told ?? (dry.length > 0 ? dry : [{ severity: "info", text: status }]);
+  const shown: ReportLine[] = told ?? (comparing ? [] : dry.length > 0 ? dry : [{ severity: "info", text: status }]);
   return (
     <div className="dialog-backdrop" onClick={closeSweepDialog}>
       <div className="dialog" style={{ width: 560 }} onClick={(e) => e.stopPropagation()} data-testid="update-pcb-dialog">
@@ -97,7 +104,7 @@ export function UpdatePcbDialog({ direction, initial, parts, apply, allowPinSwap
         </div>
         <div className="dialog-footer">
           <button onClick={closeSweepDialog}>Close</button>
-          <button className="primary" disabled={busy || cmds.length === 0} onClick={() => void run()} data-testid="update-pcb-apply">
+          <button className="primary" disabled={busy || comparing || cmds.length === 0} onClick={() => void run()} data-testid="update-pcb-apply">
             {pcb ? "Update PCB" : "Update Schematic"}
           </button>
         </div>
