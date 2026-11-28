@@ -119,9 +119,9 @@ pub struct RoutingBoard {
     pub progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>,
     /// FreeRouting 2.5's normalization: a trace that may not be deleted is
     /// neither split nor joined nor removed as degenerate, and the depth
-    /// limit means "nothing changed" (see `routing::trace`). Off for the
-    /// v1.9 parity replays, which split and join fixed traces; on wherever
-    /// a design is routed.
+    /// limit means "nothing changed" (see `routing::trace`). Off: the v1.9
+    /// parity replays split and join fixed traces, and a design routes
+    /// better without it (see `design::route_board`).
     pub fr25_normalization: bool,
     /// Every trace normalization step so far (`normalize_at` calls): the
     /// work [`crate::routing::pull_tight::PullTight::opt_changed_area`]

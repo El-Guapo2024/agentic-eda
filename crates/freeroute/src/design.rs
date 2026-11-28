@@ -1948,7 +1948,8 @@ fn route_board(plan: &Plan, board: &Board, max_passes: i32, fanout: bool, progre
     // this changes, and with it the port's first pass on the boards of
     // tests/design comes to within a connection or two of 2.5.0's.
     rb.smd_via_discount = true;
-    rb.fr25_normalization = true;
+    // FreeRouting 2.5's normalization guards (`fr25_normalization`) stay off: on the dog board (`--keep-existing`, no optimizer) they
+    // leave 102 connections where v1.9's rules leave 95 (with `--fanout`, 100 against 105). The user decides (dog-board bug 17).
     crate::autoroute::batch::progress(|| format!("board: {} item(s)", rb.board.items.len()));
     rb.progress = progress;
     if let Some(stage) = &plan.stage_nets {
@@ -2579,7 +2580,6 @@ mod tests {
         let defaults = crate::autoroute::fanout::FanoutSettings::defaults((UNITS_PER_UM * 1000) as f64);
         let mut rb = RoutingBoard::new(board.clone());
         rb.smd_via_discount = true;
-        rb.fr25_normalization = true;
         let passes = crate::autoroute::fanout::fanout_board(&mut rb, &defaults);
         assert_eq!(passes[0].routed, 2, "{passes:?}");
         let pins = [IntPoint::new(20_000, 100_000), IntPoint::new(180_000, 100_000)];
