@@ -133,7 +133,7 @@ pub mod erc_exclusions;
 pub mod project_schematic;
 pub use pcb::effective_erc_severities;
 pub use pcb::{put_class_schematic, write_schematic_setup};
-pub use pcb::exact_pattern;
+pub use pcb::{exact_pattern, project_default_class};
 // The zone fills kicad-cli makes (Fill All Zones, B): read back from a refilled board and kept as derived data beside `design.json`.
 pub mod zone_fills;
 // The Appearance panel's share: the layers, objects, colours, presets and views the person chose, in the derived `.kicad_prl` and `.kicad_pro`.
