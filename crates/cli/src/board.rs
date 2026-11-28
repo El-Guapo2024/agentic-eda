@@ -2825,7 +2825,7 @@ pub(crate) fn zone_windows(dir: &Path, design: &eda_model::ir::Design) -> eda::Z
 /// Route the board as it stands and keep the routing, logged as `by` did it: at most `max_passes` batch passes (the default when `None`), `zones_are_obstacles` in place of the tuning's
 /// when given, and `progress` to report to and take a stop from. A run stopped keeps the board as routed so far. A staged run (a set of
 /// nets, the copper kept) is `route_stage::route_staged`.
-pub(crate) fn route_board_with(dir: &Path, by: &str, max_passes: Option<i32>, zones_are_obstacles: Option<bool>, progress: Option<std::sync::Arc<eda::RouteProgress>>) -> Result<String, Vec<CheckResult>> {
+pub(crate) fn route_board_with(dir: &Path, by: &str, max_passes: Option<i32>, zones_are_obstacles: Option<bool>, fanout: Option<bool>, progress: Option<std::sync::Arc<eda::RouteProgress>>) -> Result<String, Vec<CheckResult>> {
     let r = (|| {
         let (_, design, mut model) = load(dir)?;
         if let Some(z) = zones_are_obstacles {
@@ -2836,6 +2836,9 @@ pub(crate) fn route_board_with(dir: &Path, by: &str, max_passes: Option<i32>, zo
         let mut opts = eda::default_route_options(&model.board);
         if let Some(n) = max_passes {
             opts.max_passes = n;
+        }
+        if let Some(f) = fanout {
+            opts.fanout = f;
         }
         opts.zone_windows = (!windows.is_empty()).then_some(&windows);
         opts.progress = progress.clone();
@@ -3444,7 +3447,8 @@ pub fn run(
             }
             other => Err(fail("board_usage", other, "usage: eda board text <add|edit|delete|move> ...")),
         },
-        // `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM`, `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--drc` (`route_stage`)
+        // `--nets A,B`, `--keep-existing`, `--window-mm F`, `--width NET=MM`, `--max-passes N`, `--optimizer-passes N`, `--zones-cross`, `--drc`,
+        // `--fanout` / `--no-fanout` (`route_stage`)
         "route" => {
             let req = crate::route_stage::RouteRequest::from_args(rest).map_err(|e| fail("board_usage", "route", e))?;
             if req.is_staged() {
@@ -3459,7 +3463,7 @@ pub fn run(
                     }
                 })
             } else {
-                route_board_with(&dir, &actor(), req.max_passes, req.zones_are_obstacles, None).map(|s| eprintln!("{s}"))
+                route_board_with(&dir, &actor(), req.max_passes, req.zones_are_obstacles, req.fanout, None).map(|s| eprintln!("{s}"))
             }
         }
         // CLI undo/redo has no "tab" to scope by -- `None` is the original,

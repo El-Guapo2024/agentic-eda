@@ -17,16 +17,18 @@
 //! the outline keeps copper the gates' edge clearance away, so does each
 //! cutout of the board (a hole of the Edge.Cuts outline, a keep-out on every
 //! signal layer as KiCad's own export writes it: `board_cutouts`), the strips
-//! between adjacent SMD pads of a part and the refdes labels are
-//! keep-outs, as the gates want them, and traces keep their class's
-//! width into narrow pins. Every clearance carries a small margin for the
+//! between adjacent fine-pitch SMD pads of a part are keep-outs, as the
+//! gates want them, and traces keep their class's width into narrow pins. Silkscreen
+//! (a reference designator's label) is no obstacle: KiCad's Specctra
+//! export (`specctra_export.cpp`) writes keep-outs only for copper-less
+//! holes, rule areas and the board's cutouts, never for text. Every clearance carries a small margin for the
 //! rounding to whole µm on the way back.
 
 use eda_model::units::Nm;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use eda_model::footprint::{placed_pads, placed_refdes_box, PlacedPad};
+use eda_model::footprint::{placed_pads, PlacedPad};
 use eda_model::outline::MAX_ERROR_NM;
 use eda_model::ir::{Design, Point as IrPoint, RoutingSection, Side, Track, Via as IrVia};
 use eda_model::{BoardRules, ConstraintModel};
@@ -445,8 +447,8 @@ fn closed(ring: &[IrPoint]) -> Vec<IrPoint> {
     r
 }
 
-/// A keep-out for traces and vias on one layer: a refdes label, or the
-/// strip between two SMD pads of one footprint. µm, `(x0, y0, x1, y1)`.
+/// A keep-out for traces and vias on one layer: the strip between two SMD
+/// pads of one footprint. µm, `(x0, y0, x1, y1)`.
 struct PlanKeepout {
     layer: usize,
     rect: (Nm, Nm, Nm, Nm),
@@ -477,18 +479,25 @@ fn board_cutouts(design: &Design, model: &ConstraintModel) -> Vec<Vec<IrPoint>> 
     holes
 }
 
-/// The strips between the facing edges of adjacent SMD pads of one
-/// footprint, µm: under the part's body, a
-/// track threading between its pads is what the gates send back. Pairs
-/// with a third pad between them, or further apart than `max_gap`, have
-/// none; through-hole rows are left open. Each stops [`STRIP_INSET_NM`]
-/// short of the pads.
+/// The strips between the facing edges of adjacent fine-pitch SMD pads of
+/// one footprint, µm: a track threading between two fine-pitch pins is
+/// what the `routing_between_smd_pads` gate sends back. Only pairs closer
+/// than [`eda_model::footprint::FINE_PITCH_NM`] centre to centre have one
+/// (IC pins at 0.5 mm pitch, not a passive's two pads): elsewhere the
+/// clearance rules alone decide whether a track fits between pads, as in
+/// KiCad, whose Specctra export writes no such keep-out. Pairs with a
+/// third pad between them, or further apart than `max_gap`, have none;
+/// through-hole rows are left open. Each stops [`STRIP_INSET_NM`] short of
+/// the pads.
 fn pad_gap_strips(pads: &[PlacedPad], max_gap: Nm) -> Vec<(Nm, Nm, Nm, Nm)> {
-    let rects: Vec<(Nm, Nm, Nm, Nm)> =
-        pads.iter().filter(|p| !p.through_hole).map(|p| (p.center.x - p.size.0 / 2, p.center.y - p.size.1 / 2, p.center.x + p.size.0 / 2, p.center.y + p.size.1 / 2)).collect();
+    let smd: Vec<&PlacedPad> = pads.iter().filter(|p| !p.through_hole).collect();
+    let rects: Vec<(Nm, Nm, Nm, Nm)> = smd.iter().map(|p| (p.center.x - p.size.0 / 2, p.center.y - p.size.1 / 2, p.center.x + p.size.0 / 2, p.center.y + p.size.1 / 2)).collect();
     let mut strips = Vec::new();
     for i in 0..rects.len() {
         for j in i + 1..rects.len() {
+            if !eda_model::footprint::fine_pitch(smd[i].center, smd[j].center) {
+                continue;
+            }
             let (ra, rb) = (rects[i], rects[j]);
             let (ox0, ox1) = (ra.0.max(rb.0), ra.2.min(rb.2));
             let (oy0, oy1) = (ra.1.max(rb.1), ra.3.min(rb.3));
@@ -537,8 +546,7 @@ struct Plan {
     nets: Vec<PlanNet>,
     /// The classes with a net: the default class, then the rules' own.
     classes: Vec<PlanClass>,
-    /// In the order the DSN lists them: by footprint, its pad strips then
-    /// its label.
+    /// In the order the DSN lists them: by footprint, its pad strips.
     keepouts: Vec<PlanKeepout>,
     /// The rule areas, per copper layer each is on, in the design's order:
     /// after the keep-outs, as KiCad writes them after the footprints'.
@@ -627,9 +635,6 @@ impl Plan {
             let side_layer = if fp.side == Side::Top { 0 } else { layer_count - 1 };
             for strip in pad_gap_strips(&pads, rules.tuning.between_pads_max_gap_nm) {
                 keep_out(side_layer, strip);
-            }
-            if let Some(label) = placed_refdes_box(model, &placement.outline, part, fp) {
-                keep_out(side_layer, label);
             }
             let mut seen: BTreeMap<String, usize> = BTreeMap::new();
             let mut pins = Vec::new();
@@ -1743,11 +1748,17 @@ pub struct RouteOptions<'a> {
     /// routed ([`Stage`]). `None` routes the board afresh, its tracks and vias
     /// replaced.
     pub stage: Option<&'a Stage>,
+    /// Fan out the SMD pins before the batch passes: each one's escape and
+    /// via, FreeRouting 2.5's fanout pre-pass
+    /// ([`crate::autoroute::fanout::fanout_board`]), only of the run's nets.
+    /// The passes then keep fanout vias, and the tails left at the end are
+    /// removed, as FreeRouting's batch run with fanout on does.
+    pub fanout: bool,
 }
 
 impl RouteOptions<'_> {
     pub fn new(max_passes: i32, optimizer_passes: i32) -> Self {
-        RouteOptions { max_passes, optimizer_passes, zone_windows: None, progress: None, stage: None }
+        RouteOptions { max_passes, optimizer_passes, zone_windows: None, progress: None, stage: None, fanout: false }
     }
 }
 
@@ -1766,7 +1777,7 @@ pub fn route_design_with(design: &Design, model: &ConstraintModel, rules: &Board
         let names: Vec<String> = plan.nets.iter().enumerate().map(|(i, n)| format!("{}={}", i + 1, n.name)).collect();
         format!("nets: {}; outer pour nets {:?}", names.join(" "), outer_pour_nets(&plan))
     });
-    let (mut rb, mut passes) = route_board(&plan, &board, max_passes, opts.progress.clone());
+    let (mut rb, mut passes) = route_board(&plan, &board, max_passes, opts.fanout, opts.progress.clone());
     let left = pass_items(&rb).len();
     if left > 0 && !rb.stop_requested() {
         let next = passes.last().map_or(1, |p| p.pass_no + 1);
@@ -1777,8 +1788,15 @@ pub fn route_design_with(design: &Design, model: &ConstraintModel, rules: &Board
         } else {
             // The rescue ripped up more than it laid: the plain result,
             // again, for it is deterministic.
-            (rb, passes) = route_board(&plan, &board, max_passes, opts.progress.clone());
+            (rb, passes) = route_board(&plan, &board, max_passes, opts.fanout, opts.progress.clone());
         }
+    }
+    if opts.fanout && !rb.stop_requested() {
+        // The fanout vias nothing came to, and the tails left: gone when the
+        // batch run finishes (`AutorouteBatchLoop`, "clean up dangling tails
+        // and unused orphan fanout vias").
+        let params = crate::autoroute::batch::RouteParams { remove_unconnected_vias: true, ..crate::autoroute::batch::RouteParams::batch(&rb.board) };
+        crate::autoroute::batch::remove_tails_params(&mut rb, &params);
     }
     // The optimizer counts vias first, and a poured net's are what joins
     // the plane: it would route the net off the pour's layer and leave the
@@ -1909,7 +1927,7 @@ fn outer_pour_nets(plan: &Plan) -> Vec<i32> {
 
 /// The board routed: the outer pours' nets first, then FreeRouting's
 /// passes over the rest.
-fn route_board(plan: &Plan, board: &Board, max_passes: i32, progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>) -> (RoutingBoard, Vec<PassSummary>) {
+fn route_board(plan: &Plan, board: &Board, max_passes: i32, fanout: bool, progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>) -> (RoutingBoard, Vec<PassSummary>) {
     let first = outer_pour_nets(plan);
     let mut board = board.clone();
     if !first.is_empty() {
@@ -1934,6 +1952,14 @@ fn route_board(plan: &Plan, board: &Board, max_passes: i32, progress: Option<std
     rb.progress = progress;
     if let Some(stage) = &plan.stage_nets {
         set_aside_unfinished_nets(&mut rb, stage);
+    }
+    if fanout {
+        // FreeRouting's fanout pre-pass, before any routing; the passes
+        // after it keep the fanout vias (`BatchAutorouter`'s
+        // removeUnconnectedVias is !fanout).
+        rb.board.settings.with_fanout = true;
+        let settings = crate::autoroute::fanout::FanoutSettings::defaults((UNITS_PER_UM * 1000) as f64);
+        crate::autoroute::fanout::fanout_board(&mut rb, &settings);
     }
     let mut passes = route_pour_nets(&mut rb, plan, &first, max_passes);
     let next = passes.last().map_or(1, |p| p.pass_no + 1);
@@ -2472,6 +2498,97 @@ mod tests {
         assert!(routed.unrouted.is_empty(), "the route goes round: {:?}", routed.unrouted);
         let (least, inside) = copper_to_ring(&routed.routing, &cut);
         assert!(!inside && least >= 500_000.0 - 1_000.0, "copper {least} nm from the cutout's rim: {:?}", routed.routing.tracks);
+    }
+
+    /// Pad-gap keep-outs only between fine-pitch pins (closer than `FINE_PITCH_NM` centre to centre): a 0.5 mm-pitch row has one in
+    /// each gap, a 0.65 mm-pitch row and a 1206's two pads none -- there the clearance rules decide whether a track fits, as in KiCad.
+    #[test]
+    fn pad_gap_strips_only_between_fine_pitch_pins() {
+        let pad = |x: f64, w: f64, h: f64| PlacedPad {
+            number: String::new(),
+            center: IrPoint { x: mm(x), y: Nm::ZERO },
+            size: (mm(w), mm(h)),
+            through_hole: false,
+            shape: ModelPadShape::Rect,
+            roundrect_ratio: None,
+            pieces: Vec::new(),
+        };
+        let row = |pitch: f64| (0..4).map(|i| pad(i as f64 * pitch, 0.3, 1.2)).collect::<Vec<_>>();
+        let max_gap = mm(2.0);
+        let fine = pad_gap_strips(&row(0.5), max_gap);
+        assert_eq!(fine.len(), 3, "one strip per gap of a 0.5 mm row: {fine:?}");
+        assert!(pad_gap_strips(&row(0.65), max_gap).is_empty(), "0.65 mm pitch is not fine pitch");
+        let r1206 = [pad(0.0, 1.0, 1.6), pad(2.8, 1.0, 1.6)];
+        assert!(pad_gap_strips(&r1206, max_gap).is_empty(), "nothing under a passive's body");
+    }
+
+    /// With `fanout`, each SMD pin of a plane net gets FreeRouting 2.5's escape before the passes: a trace on the pin's layer to a via
+    /// of the net no nearer the pin's centre than 2.5 mm (`min_escape_length_mm`), the via reaching the plane, so the pins connect
+    /// through it and no trace runs pin to pin. [`zoned_board`] with its GND pads SMD and In1.Cu a signal layer, the GND zone conduction
+    /// copper on it: on a `power` layer, out of routing, neither the port nor FreeRouting 2.5 drills an SMD pin's via down to the plane
+    /// (`MazeSearchAlgo` takes no drill onto an inactive signal layer), with or without fanout.
+    #[test]
+    fn fanout_takes_each_smd_pin_of_a_plane_net_to_a_via() {
+        let (design, mut model) = zoned_board(true);
+        model.board.layer_setup = Default::default();
+        for p in &mut model.parts {
+            if p.reference.starts_with('G') {
+                p.footprint = Some("PAD1".into());
+                p.package = Some("PAD1".into());
+            }
+        }
+        if let Some(path) = std::env::var_os("FANOUT_TEST_DSN") {
+            std::fs::write(path, to_dsn(&design, &model, &model.board).unwrap()).unwrap();
+        }
+        // The fanout alone, before any pass: each GND pin escapes to a via. The search drills no nearer the pin than 2.5 mm (here
+        // 2.72 mm, at (4.2287, 8.44) mm); pulling the escape tight then draws the via in, as FreeRouting's `optChangedArea` does. With
+        // the shortest escape longer than the board, nothing escapes.
+        let board = board_from_design(&design, &model, &model.board).unwrap();
+        let defaults = crate::autoroute::fanout::FanoutSettings::defaults((UNITS_PER_UM * 1000) as f64);
+        let mut rb = RoutingBoard::new(board.clone());
+        rb.smd_via_discount = true;
+        let passes = crate::autoroute::fanout::fanout_board(&mut rb, &defaults);
+        assert_eq!(passes[0].routed, 2, "{passes:?}");
+        let pins = [IntPoint::new(20_000, 100_000), IntPoint::new(180_000, 100_000)];
+        let vias: Vec<IntPoint> = rb.items_in_order().into_iter().filter_map(|i| match rb.item(i).kind { ItemKind::Via { center, .. } => Some(center), _ => None }).collect();
+        assert_eq!(vias.len(), 2, "{vias:?}");
+        for pin in pins {
+            let near = vias.iter().map(|v| FloatPoint::from_int(*v).distance(&FloatPoint::from_int(pin))).fold(f64::INFINITY, f64::min);
+            assert!(near <= 45_000.0, "the pin at {pin:?} fans out to a via {near} units away: {vias:?}");
+        }
+        let mut rb = RoutingBoard::new(board);
+        let far = crate::autoroute::fanout::FanoutSettings { min_escape_length: 300_000.0, ..defaults };
+        let g1 = rb.items_in_order().into_iter().find(|&i| matches!(rb.item(i).kind, ItemKind::Pin { center, .. } if center == pins[0])).unwrap();
+        assert_eq!(crate::autoroute::fanout::fanout_pin(&mut rb, g1, 100, &far), crate::autoroute::fanout::FanoutResult::NotRouted);
+        // The whole run: everything connects, as without the fanout. The fanout vias stay where the passes and their pulling
+        // tight leave them, as FreeRouting 2.5 places them on this board (its session's GND via at (3004.1, 9664.6) um).
+        let route = |fanout: bool| {
+            let mut opts = RouteOptions::new(20, 0);
+            opts.fanout = fanout;
+            route_design_with(&design, &model, &model.board, &opts).expect("routes")
+        };
+        let routed = route(true);
+        assert!(routed.unrouted.is_empty(), "{:?}", routed.unrouted);
+        assert!(routed.routing.vias.iter().any(|v| v.net == "GND" && v.at == IrPoint { x: Nm::new(3_004_100), y: Nm::new(9_664_600) }), "{:?}", routed.routing.vias);
+        assert!(route(false).unrouted.is_empty());
+    }
+
+    /// A reference designator's label is silkscreen, no copper obstacle: KiCad's Specctra export writes no keep-out for text
+    /// (`specctra_export.cpp` keeps out copper-less holes, rule areas and the board's cutouts only), so neither the DSN nor the board has
+    /// one for a part's label.
+    #[test]
+    fn a_refdes_label_is_no_keepout() {
+        let (design, model) = two_pads_with_cutouts(Vec::new());
+        let placement = design.placement.as_ref().unwrap();
+        for fp in &placement.footprints {
+            let part = model.part(&fp.id).unwrap();
+            assert!(eda_model::footprint::placed_refdes_box(&model, &placement.outline, part, fp).is_some(), "{} has a label", fp.id);
+        }
+        let plan = Plan::of(&design, &model, &model.board).unwrap();
+        assert!(plan.keepouts.is_empty(), "no keep-out for a label: {:?}", plan.keepouts.iter().map(|k| k.rect).collect::<Vec<_>>());
+        assert!(!to_dsn(&design, &model, &model.board).unwrap().contains("(keepout \"\" (rect"));
+        let board = board_from_design(&design, &model, &model.board).unwrap();
+        assert!(!board.items.iter().any(|i| matches!(i.kind, ItemKind::Area { kind: AreaKind::Keepout, .. })), "no keep-out area on the board");
     }
 
     /// A round cutout (an Edge.Cuts circle, flattened as `ConvertOutlineToPolygon` flattens it) holds the route off as a rectangle does.

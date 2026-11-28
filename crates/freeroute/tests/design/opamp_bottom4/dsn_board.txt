@@ -10,7 +10,7 @@ area_section 50000.0
 min_trace_half_width 10000
 trace_half_widths 10000 1000 900 900
 pull_tight_accuracy 500
-id_generator 40
+id_generator 21
 default_via_diameter 5250.0
 pin_edge_to_turn_dist 900.0
 classes 4
@@ -101,188 +101,150 @@ layer_costs 0 1 1.8 2.8 1.8
 layer_costs 1 1 2.0 1.0 1.0
 layer_costs 2 1 1.0 2.0 1.0
 layer_costs 3 1 2.8 1.8 1.8
-it 40 pin 3 3 1 0 7 1
-center 40 144050 70250
-pad 40 0 3 1 box 141050 60500 147050 80000
-pin_neckdown 40 3 2999 19500.0
-pin_exit 40 3 0 1 9750.0
-pin_exit 40 3 0 -1 9750.0
-it 39 pin 3 3 1 0 7 8
-center 39 131350 70250
-pad 39 0 3 1 box 128350 60500 134350 80000
-pin_neckdown 39 3 2999 19500.0
-pin_exit 39 3 0 1 9750.0
-pin_exit 39 3 0 -1 9750.0
-it 38 pin 3 3 1 0 7 8
-center 38 118650 70250
-pad 38 0 3 1 box 115650 60500 121650 80000
-pin_neckdown 38 3 2999 19500.0
-pin_exit 38 3 0 1 9750.0
-pin_exit 38 3 0 -1 9750.0
-it 37 pin 3 3 1 0 7 7
-center 37 105950 70250
-pad 37 0 3 1 box 102950 60500 108950 80000
-pin_neckdown 37 3 2999 19500.0
-pin_exit 37 3 0 1 9750.0
-pin_exit 37 3 0 -1 9750.0
-it 36 pin 3 3 1 0 7 2
-center 36 105950 119750
-pad 36 0 3 1 box 102950 110000 108950 129500
-pin_neckdown 36 3 2999 19500.0
-pin_exit 36 3 0 1 9750.0
-pin_exit 36 3 0 -1 9750.0
-it 35 pin 3 3 1 0 7 6
-center 35 118650 119750
-pad 35 0 3 1 box 115650 110000 121650 129500
-pin_neckdown 35 3 2999 19500.0
-pin_exit 35 3 0 1 9750.0
-pin_exit 35 3 0 -1 9750.0
-it 34 pin 3 3 1 0 7 5
-center 34 131350 119750
-pad 34 0 3 1 box 128350 110000 134350 129500
-pin_neckdown 34 3 2999 19500.0
-pin_exit 34 3 0 1 9750.0
-pin_exit 34 3 0 -1 9750.0
-it 33 pin 3 3 1 0 7 7
-center 33 144050 119750
-pad 33 0 3 1 box 141050 110000 147050 129500
-pin_neckdown 33 3 2999 19500.0
-pin_exit 33 3 0 1 9750.0
-pin_exit 33 3 0 -1 9750.0
-it 32 pin 0 0 1 0 6 7
-center 32 81000 90250
-pad 32 0 0 1 box 76250 86250 85750 94250
-pin_neckdown 32 0 3999 9500.0
-pin_exit 32 0 1 0 4750.0
-pin_exit 32 0 -1 0 4750.0
-pin_exit 32 0 0 1 4000.0
-pin_exit 32 0 0 -1 4000.0
-it 31 pin 0 0 1 0 6 5
-center 31 81000 73750
-pad 31 0 0 1 box 76250 69750 85750 77750
-pin_neckdown 31 0 3999 9500.0
-pin_exit 31 0 1 0 4750.0
-pin_exit 31 0 -1 0 4750.0
-pin_exit 31 0 0 1 4000.0
-pin_exit 31 0 0 -1 4000.0
-it 30 pin 3 3 1 0 5 6
-center 30 114000 29750
-pad 30 0 3 1 box 109250 25750 118750 33750
-pin_neckdown 30 3 3999 9500.0
-pin_exit 30 3 1 0 4750.0
-pin_exit 30 3 -1 0 4750.0
-pin_exit 30 3 0 1 4000.0
-pin_exit 30 3 0 -1 4000.0
-it 29 pin 3 3 1 0 5 4
-center 29 114000 46250
-pad 29 0 3 1 box 109250 42250 118750 50250
-pin_neckdown 29 3 3999 9500.0
-pin_exit 29 3 1 0 4750.0
-pin_exit 29 3 -1 0 4750.0
-pin_exit 29 3 0 1 4000.0
-pin_exit 29 3 0 -1 4000.0
-it 28 pin 0 0 1 0 4 4
-center 28 71250 48000
-pad 28 0 0 1 box 67250 43250 75250 52750
-pin_neckdown 28 0 3999 9500.0
-pin_exit 28 0 1 0 4000.0
-pin_exit 28 0 -1 0 4000.0
-pin_exit 28 0 0 1 4750.0
-pin_exit 28 0 0 -1 4750.0
-it 27 pin 0 0 1 0 4 3
-center 27 54750 48000
-pad 27 0 0 1 box 50750 43250 58750 52750
-pin_neckdown 27 0 3999 9500.0
-pin_exit 27 0 1 0 4000.0
-pin_exit 27 0 -1 0 4000.0
-pin_exit 27 0 0 1 4750.0
-pin_exit 27 0 0 -1 4750.0
-it 26 pin 0 0 1 0 3 2
-center 26 54000 90250
-pad 26 0 0 1 box 49250 86250 58750 94250
-pin_neckdown 26 0 3999 9500.0
-pin_exit 26 0 1 0 4750.0
-pin_exit 26 0 -1 0 4750.0
-pin_exit 26 0 0 1 4000.0
-pin_exit 26 0 0 -1 4000.0
-it 25 pin 0 0 1 0 3 3
-center 25 54000 73750
-pad 25 0 0 1 box 49250 69750 58750 77750
-pin_neckdown 25 0 3999 9500.0
-pin_exit 25 0 1 0 4750.0
-pin_exit 25 0 -1 0 4750.0
-pin_exit 25 0 0 1 4000.0
-pin_exit 25 0 0 -1 4000.0
-it 24 pin 0 0 1 0 2 2
-center 24 72900 117000
-pad 24 0 0 1 box 70200 113800 75600 120200
-pin_neckdown 24 0 2699 6400.0
-pin_exit 24 0 1 0 2700.0
-pin_exit 24 0 -1 0 2700.0
-pin_exit 24 0 0 1 3200.0
-pin_exit 24 0 0 -1 3200.0
-it 23 pin 0 0 1 0 2 1
-center 23 83100 117000
-pad 23 0 0 1 box 80400 113800 85800 120200
-pin_neckdown 23 0 2699 6400.0
-pin_exit 23 0 1 0 2700.0
-pin_exit 23 0 -1 0 2700.0
-pin_exit 23 0 0 1 3200.0
-pin_exit 23 0 0 -1 3200.0
-it 22 pin 3 3 1 0 1 5
-center 22 70900 23000
-pad 22 0 3 1 box 68200 19800 73600 26200
-pin_neckdown 22 3 2699 6400.0
-pin_exit 22 3 1 0 2700.0
-pin_exit 22 3 -1 0 2700.0
-pin_exit 22 3 0 1 3200.0
-pin_exit 22 3 0 -1 3200.0
-it 21 pin 3 3 1 0 1 4
-center 21 81100 23000
-pad 21 0 3 1 box 78400 19800 83800 26200
-pin_neckdown 21 3 2699 6400.0
-pin_exit 21 3 1 0 2700.0
-pin_exit 21 3 -1 0 2700.0
-pin_exit 21 3 0 1 3200.0
-pin_exit 21 3 0 -1 3200.0
-it 20 keepout 3 3 3 3 0
-area 20 3 3 box 121400 51500 128600 57200
-it 19 keepout 3 3 3 3 0
-area 19 3 3 box 134400 60500 141000 80000
-it 18 keepout 3 3 3 3 0
-area 18 3 3 box 121700 60500 128300 80000
-it 17 keepout 3 3 3 3 0
-area 17 3 3 box 109000 60500 115600 80000
-it 16 keepout 3 3 3 3 0
-area 16 3 3 box 109000 110000 115600 129500
-it 15 keepout 3 3 3 3 0
-area 15 3 3 box 121700 110000 128300 129500
-it 14 keepout 3 3 3 3 0
-area 14 3 3 box 134400 110000 141000 129500
-it 13 keepout 0 0 3 3 0
-area 13 0 3 box 77400 60750 84600 66450
-it 12 keepout 0 0 3 3 0
-area 12 0 3 box 76250 77800 85750 86200
-it 11 keepout 3 3 3 3 0
-area 11 3 3 box 110400 16750 117600 22450
-it 10 keepout 3 3 3 3 0
-area 10 3 3 box 109250 33800 118750 42200
-it 9 keepout 0 0 3 3 0
-area 9 0 3 box 59400 34250 66600 39950
-it 8 keepout 0 0 3 3 0
-area 8 0 3 box 58800 43250 67200 52750
-it 7 keepout 0 0 3 3 0
-area 7 0 3 box 50400 60750 57600 66450
-it 6 keepout 0 0 3 3 0
-area 6 0 3 box 49250 77800 58750 86200
-it 5 keepout 0 0 3 3 0
-area 5 0 3 box 74400 104800 81600 110500
-it 4 keepout 0 0 3 3 0
-area 4 0 3 box 75650 113800 80350 120200
-it 3 keepout 3 3 3 3 0
-area 3 3 3 box 72400 10800 79600 16500
-it 2 keepout 3 3 3 3 0
-area 2 3 3 box 73650 19800 78350 26200
+it 21 pin 3 3 1 0 7 1
+center 21 144050 70250
+pad 21 0 3 1 box 141050 60500 147050 80000
+pin_neckdown 21 3 2999 19500.0
+pin_exit 21 3 0 1 9750.0
+pin_exit 21 3 0 -1 9750.0
+it 20 pin 3 3 1 0 7 8
+center 20 131350 70250
+pad 20 0 3 1 box 128350 60500 134350 80000
+pin_neckdown 20 3 2999 19500.0
+pin_exit 20 3 0 1 9750.0
+pin_exit 20 3 0 -1 9750.0
+it 19 pin 3 3 1 0 7 8
+center 19 118650 70250
+pad 19 0 3 1 box 115650 60500 121650 80000
+pin_neckdown 19 3 2999 19500.0
+pin_exit 19 3 0 1 9750.0
+pin_exit 19 3 0 -1 9750.0
+it 18 pin 3 3 1 0 7 7
+center 18 105950 70250
+pad 18 0 3 1 box 102950 60500 108950 80000
+pin_neckdown 18 3 2999 19500.0
+pin_exit 18 3 0 1 9750.0
+pin_exit 18 3 0 -1 9750.0
+it 17 pin 3 3 1 0 7 2
+center 17 105950 119750
+pad 17 0 3 1 box 102950 110000 108950 129500
+pin_neckdown 17 3 2999 19500.0
+pin_exit 17 3 0 1 9750.0
+pin_exit 17 3 0 -1 9750.0
+it 16 pin 3 3 1 0 7 6
+center 16 118650 119750
+pad 16 0 3 1 box 115650 110000 121650 129500
+pin_neckdown 16 3 2999 19500.0
+pin_exit 16 3 0 1 9750.0
+pin_exit 16 3 0 -1 9750.0
+it 15 pin 3 3 1 0 7 5
+center 15 131350 119750
+pad 15 0 3 1 box 128350 110000 134350 129500
+pin_neckdown 15 3 2999 19500.0
+pin_exit 15 3 0 1 9750.0
+pin_exit 15 3 0 -1 9750.0
+it 14 pin 3 3 1 0 7 7
+center 14 144050 119750
+pad 14 0 3 1 box 141050 110000 147050 129500
+pin_neckdown 14 3 2999 19500.0
+pin_exit 14 3 0 1 9750.0
+pin_exit 14 3 0 -1 9750.0
+it 13 pin 0 0 1 0 6 7
+center 13 81000 90250
+pad 13 0 0 1 box 76250 86250 85750 94250
+pin_neckdown 13 0 3999 9500.0
+pin_exit 13 0 1 0 4750.0
+pin_exit 13 0 -1 0 4750.0
+pin_exit 13 0 0 1 4000.0
+pin_exit 13 0 0 -1 4000.0
+it 12 pin 0 0 1 0 6 5
+center 12 81000 73750
+pad 12 0 0 1 box 76250 69750 85750 77750
+pin_neckdown 12 0 3999 9500.0
+pin_exit 12 0 1 0 4750.0
+pin_exit 12 0 -1 0 4750.0
+pin_exit 12 0 0 1 4000.0
+pin_exit 12 0 0 -1 4000.0
+it 11 pin 3 3 1 0 5 6
+center 11 114000 29750
+pad 11 0 3 1 box 109250 25750 118750 33750
+pin_neckdown 11 3 3999 9500.0
+pin_exit 11 3 1 0 4750.0
+pin_exit 11 3 -1 0 4750.0
+pin_exit 11 3 0 1 4000.0
+pin_exit 11 3 0 -1 4000.0
+it 10 pin 3 3 1 0 5 4
+center 10 114000 46250
+pad 10 0 3 1 box 109250 42250 118750 50250
+pin_neckdown 10 3 3999 9500.0
+pin_exit 10 3 1 0 4750.0
+pin_exit 10 3 -1 0 4750.0
+pin_exit 10 3 0 1 4000.0
+pin_exit 10 3 0 -1 4000.0
+it 9 pin 0 0 1 0 4 4
+center 9 71250 48000
+pad 9 0 0 1 box 67250 43250 75250 52750
+pin_neckdown 9 0 3999 9500.0
+pin_exit 9 0 1 0 4000.0
+pin_exit 9 0 -1 0 4000.0
+pin_exit 9 0 0 1 4750.0
+pin_exit 9 0 0 -1 4750.0
+it 8 pin 0 0 1 0 4 3
+center 8 54750 48000
+pad 8 0 0 1 box 50750 43250 58750 52750
+pin_neckdown 8 0 3999 9500.0
+pin_exit 8 0 1 0 4000.0
+pin_exit 8 0 -1 0 4000.0
+pin_exit 8 0 0 1 4750.0
+pin_exit 8 0 0 -1 4750.0
+it 7 pin 0 0 1 0 3 2
+center 7 54000 90250
+pad 7 0 0 1 box 49250 86250 58750 94250
+pin_neckdown 7 0 3999 9500.0
+pin_exit 7 0 1 0 4750.0
+pin_exit 7 0 -1 0 4750.0
+pin_exit 7 0 0 1 4000.0
+pin_exit 7 0 0 -1 4000.0
+it 6 pin 0 0 1 0 3 3
+center 6 54000 73750
+pad 6 0 0 1 box 49250 69750 58750 77750
+pin_neckdown 6 0 3999 9500.0
+pin_exit 6 0 1 0 4750.0
+pin_exit 6 0 -1 0 4750.0
+pin_exit 6 0 0 1 4000.0
+pin_exit 6 0 0 -1 4000.0
+it 5 pin 0 0 1 0 2 2
+center 5 72900 117000
+pad 5 0 0 1 box 70200 113800 75600 120200
+pin_neckdown 5 0 2699 6400.0
+pin_exit 5 0 1 0 2700.0
+pin_exit 5 0 -1 0 2700.0
+pin_exit 5 0 0 1 3200.0
+pin_exit 5 0 0 -1 3200.0
+it 4 pin 0 0 1 0 2 1
+center 4 83100 117000
+pad 4 0 0 1 box 80400 113800 85800 120200
+pin_neckdown 4 0 2699 6400.0
+pin_exit 4 0 1 0 2700.0
+pin_exit 4 0 -1 0 2700.0
+pin_exit 4 0 0 1 3200.0
+pin_exit 4 0 0 -1 3200.0
+it 3 pin 3 3 1 0 1 5
+center 3 70900 23000
+pad 3 0 3 1 box 68200 19800 73600 26200
+pin_neckdown 3 3 2699 6400.0
+pin_exit 3 3 1 0 2700.0
+pin_exit 3 3 -1 0 2700.0
+pin_exit 3 3 0 1 3200.0
+pin_exit 3 3 0 -1 3200.0
+it 2 pin 3 3 1 0 1 4
+center 2 81100 23000
+pad 2 0 3 1 box 78400 19800 83800 26200
+pin_neckdown 2 3 2699 6400.0
+pin_exit 2 3 1 0 2700.0
+pin_exit 2 3 -1 0 2700.0
+pin_exit 2 3 0 1 3200.0
+pin_exit 2 3 0 -1 3200.0
 it 1 outline 0 3 2 3 0
 outline 1 100 2 4 0
 outline_shape 4 0 0 170000 0 170000 0 170000 170000 170000 170000 0 170000 0 170000 0 0

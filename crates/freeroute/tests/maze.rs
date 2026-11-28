@@ -382,7 +382,7 @@ mod search {
                 None => lines.push("located none".to_string()),
                 Some(l) => {
                     let item_id = |i: usize| board.items[i].id;
-                    lines.push(format!("located {} {} {} {}", item_id(l.start_item), l.start_layer, item_id(l.target_item), l.target_layer));
+                    lines.push(format!("located {} {} {} {}", item_id(l.start_item), l.start_layer, l.target_item.map_or(0, item_id), l.target_layer));
                     for t in &l.traces {
                         let corners: Vec<String> = t.corners.iter().map(|p| format!("{} {}", p.x, p.y)).collect();
                         lines.push(format!("located_trace {} {} {}", t.layer, t.corners.len(), corners.join(" ")));
@@ -513,7 +513,7 @@ fn dumped_located(dump: &str, board: &Board) -> Option<eda_freeroute::autoroute:
             LocatedTrace { layer: v[0] as i32, corners }
         })
         .collect();
-    Some(Located { start_item: index(n[0]), start_layer: n[1] as i32, target_item: index(n[2]), target_layer: n[3] as i32, traces, ripped: Vec::new() })
+    Some(Located { start_item: index(n[0]), start_layer: n[1] as i32, target_item: Some(index(n[2])), target_layer: n[3] as i32, traces, ripped: Vec::new() })
 }
 
 /// Every trace and via on the board in its order, as the dump writes them.
@@ -800,7 +800,7 @@ fn replay_pass(dump: &str) -> Option<(usize, Option<String>)> {
                 got.push(format!("conn_tree {leaves} {hash}"));
             }
             if let Some(l) = &routed.located {
-                got.push(format!("conn_located {} {} {} {}", id(&rb, l.start_item), l.start_layer, id(&rb, l.target_item), l.target_layer));
+                got.push(format!("conn_located {} {} {} {}", id(&rb, l.start_item), l.start_layer, l.target_item.map_or(0, |t| id(&rb, t)), l.target_layer));
                 for t in &l.traces {
                     let corners: Vec<String> = t.corners.iter().map(|p| format!("{} {}", p.x, p.y)).collect();
                     got.push(format!("conn_located_trace {} {} {}", t.layer, t.corners.len(), corners.join(" ")));

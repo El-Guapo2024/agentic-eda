@@ -171,8 +171,15 @@ impl<'e, 'b> MazeSearch<'e, 'b> {
             }
             destination_ok = true;
         }
+        if !destination_ok && self.ctrl.is_fanout {
+            // A fanout needs no destination: the search ends at its first
+            // drill.
+            let bb = board.bounds;
+            self.destination_distance.join(&bb, 0);
+            self.destination_distance.join(&bb, self.ctrl.layer_count as i32 - 1);
+            destination_ok = true;
+        }
         if !destination_ok {
-            // Fanout, which needs no destination, is not ported.
             return false;
         }
         let mut start_rooms = Vec::new();
@@ -236,6 +243,21 @@ impl<'e, 'b> MazeSearch<'e, 'b> {
         already_checked: bool,
         ripup_cost: i32,
     ) {
+        if let Some(escape) = &self.ctrl.fanout {
+            // FreeRouting 2.5's fanout keeps to its escape lengths: on the
+            // pin's layer no farther than the longest escape from the pin's
+            // centre, and no drill nearer than the shortest.
+            // `MazeSearchEngine.mazeExpansionList.add` (`isFanout`).
+            let center = FloatPoint::from_int(escape.pin_center);
+            if next_room.is_some_and(|r| self.engine.graph.room(r).layer == escape.pin_layer) && shape_entry.a.middle_point(&shape_entry.b).distance(&center) > escape.max_length {
+                return;
+            }
+            if let Expandable::Drill(d) = door {
+                if FloatPoint::from_int(self.engine.drills[d].location).distance(&center) < escape.min_length {
+                    return;
+                }
+            }
+        }
         let door_id_no = self.engine.id_no(door);
         self.list.insert(ListElement {
             door,

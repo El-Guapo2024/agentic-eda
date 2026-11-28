@@ -268,9 +268,9 @@ pub fn insert_found_connection(rb: &mut RoutingBoard, located: &Located, ctrl: &
     if !algo.insert_via(rb, last, curr_layer, located.start_layer) {
         return false;
     }
-    if rb.is_trace(located.target_item) {
+    if let Some(target) = located.target_item.filter(|&t| rb.is_trace(t)) {
         let first = algo.first_corner.expect("a first corner (the Java fails without one)");
-        rb.connect_to_trace(first, located.target_item, ctrl.trace_half_width[located.start_layer as usize], ctrl.trace_clearance_class);
+        rb.connect_to_trace(first, target, ctrl.trace_half_width[located.start_layer as usize], ctrl.trace_clearance_class);
     }
     if rb.is_trace(located.start_item) {
         rb.connect_to_trace(last, located.start_item, ctrl.trace_half_width[located.target_layer as usize], ctrl.trace_clearance_class);

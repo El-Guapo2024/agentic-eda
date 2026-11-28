@@ -13,6 +13,20 @@ pub struct ViaMask {
     pub attach_smd_allowed: bool,
 }
 
+/// Where a fanout starts and how far its escape may go: FreeRouting 2.5's
+/// `AutorouteControl.fanoutStartPinCenter` and `fanoutStartPinLayer`, with
+/// its `FanoutSettings` `min_escape_length_mm` and `max_escape_length_mm`
+/// in board units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FanoutEscape {
+    pub pin_center: crate::geometry::IntPoint,
+    pub pin_layer: i32,
+    /// No drill nearer the pin's centre than this.
+    pub min_length: f64,
+    /// On the pin's layer, no expansion farther from its centre than this.
+    pub max_length: f64,
+}
+
 /// `AutorouteControl`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Control {
@@ -41,6 +55,9 @@ pub struct Control {
     pub attach_smd_allowed: bool,
     pub with_neckdown: bool,
     pub is_fanout: bool,
+    /// A fanout's start and escape lengths (FreeRouting 2.5); `None` for
+    /// any other connection, and for a fanout as v1.9 searched it.
+    pub fanout: Option<FanoutEscape>,
     pub remove_unconnected_vias: bool,
     pub ripup_allowed: bool,
     pub ripup_costs: i32,
@@ -129,6 +146,7 @@ impl Control {
             attach_smd_allowed,
             with_neckdown: s.automatic_neckdown,
             is_fanout: false,
+            fanout: None,
             remove_unconnected_vias: true,
             ripup_allowed: false,
             ripup_costs: 1000,

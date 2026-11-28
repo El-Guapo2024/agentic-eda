@@ -62,10 +62,19 @@ pub use eda_freeroute::design::{route_design_with, RouteOptions, RoutedDesign, S
 /// Passes the router runs before it gives up on what is left.
 pub const FREEROUTE_MAX_PASSES: i32 = 20;
 
+/// Whether a run fans out the SMD pins before its batch passes when the
+/// caller does not say (`fanout` on `POST /api/route`, `--fanout` /
+/// `--no-fanout` on `eda board route`): FreeRouting 2.5's fanout
+/// pre-pass, on by default there (`DefaultSettings`: `fanout.enabled`).
+pub const ROUTE_FANOUT_DEFAULT: bool = false;
+
 /// The router's options as [`route_partial`] routes: [`FREEROUTE_MAX_PASSES`]
-/// passes, the rules' optimizer passes, no zone fills known, no watcher.
+/// passes, the rules' optimizer passes, no zone fills known, no watcher,
+/// the fanout as [`ROUTE_FANOUT_DEFAULT`].
 pub fn default_route_options(rules: &RouteRules) -> eda_freeroute::design::RouteOptions<'static> {
-    eda_freeroute::design::RouteOptions::new(FREEROUTE_MAX_PASSES, i32::try_from(rules.tuning.optimizer_passes).unwrap_or(i32::MAX))
+    let mut opts = eda_freeroute::design::RouteOptions::new(FREEROUTE_MAX_PASSES, i32::try_from(rules.tuning.optimizer_passes).unwrap_or(i32::MAX));
+    opts.fanout = ROUTE_FANOUT_DEFAULT;
+    opts
 }
 
 /// Route a placed design: the gated contract. The routed design, or every

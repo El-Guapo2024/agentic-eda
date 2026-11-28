@@ -18,6 +18,29 @@ use crate::ir::{LabelSide, FootprintInstance, Millideg, Point, Side, Nm};
 use crate::{ConstraintModel, Part};
 use serde::{Deserialize, Serialize};
 
+/// The pad pitch below which two SMD pads of one footprint count as fine
+/// pitch: 0.65 mm. The gap between their copper is kept clear of tracks
+/// (the router's pad-gap keep-outs, the `routing_between_smd_pads` gate);
+/// coarser pads are left to the clearance rules alone, as in KiCad, which
+/// has no such rule. Below it lie IPC's fine pitch (25 mil, 0.635 mm, and
+/// finer: the 0.5, 0.4 and 0.35 mm of QFP/QFN/TSSOP/BGA pins, and the
+/// 0201/01005 passives); 0.65 mm SSOP/TSSOP and everything coarser (SOIC,
+/// SOT, 0402 and up) is free. Between fine-pitch pins the copper gap is
+/// about 0.25 mm or less, too narrow for a track and its two clearances
+/// under common rules, so there the strip changes little but forbids a
+/// link drawn straight between two adjacent pins, which an inspector
+/// cannot tell from a solder bridge; under a passive's or a SOIC's body
+/// a track between the pads is ordinary practice, and the strips there
+/// cost the dog board ~40 connections.
+pub const FINE_PITCH_NM: Nm = Nm::new(650_000);
+
+/// Whether two pads, by their centres, sit at a fine pitch: closer than
+/// [`FINE_PITCH_NM`] centre to centre.
+pub fn fine_pitch(a: Point, b: Point) -> bool {
+    let (dx, dy) = ((a.x - b.x).as_f64(), (a.y - b.y).as_f64());
+    dx.hypot(dy) < FINE_PITCH_NM.as_f64()
+}
+
 /// A pad transformed into board space.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedPad {
