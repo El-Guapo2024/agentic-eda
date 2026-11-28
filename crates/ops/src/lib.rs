@@ -3128,6 +3128,29 @@ impl Cmd {
         }
     }
 
+    /// The footprints a move puts somewhere new: `move_to`, `nudge`, `rotate`, `swap`, `flip`, `move_exact` and the item edits (`move_items`, `rotate_items`,
+    /// `flip_items`; ids that are not footprints are dropped by [`Board::courtyard_overlaps`]). Their courtyard conflicts are reported after the move, as KiCad's
+    /// move tool shows them (`DRC_INTERACTIVE_COURTYARD_CLEARANCE`, dog-board-todo item 5).
+    pub fn moved_footprints(&self) -> Vec<&str> {
+        match self {
+            Cmd::MoveTo { part, .. } | Cmd::Nudge { part, .. } | Cmd::Rotate { part, .. } | Cmd::Flip { part } => vec![part.as_str()],
+            Cmd::Swap { a, b } => vec![a.as_str(), b.as_str()],
+            Cmd::MoveExact { parts, .. } => parts.iter().map(String::as_str).collect(),
+            Cmd::MoveItems { ids, .. } | Cmd::RotateItems { ids, .. } | Cmd::FlipItems { ids, .. } => ids.iter().map(String::as_str).collect(),
+            Cmd::Batch { cmds } => {
+                let mut out: Vec<&str> = Vec::new();
+                for id in cmds.iter().flat_map(Cmd::moved_footprints) {
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+                out
+            }
+            Cmd::InGroup { cmd, .. } | Cmd::OverrideLocks { cmd } => cmd.moved_footprints(),
+            _ => Vec::new(),
+        }
+    }
+
     /// A command the placement gates judge even with Strict off: the autoplacer's ("keep the placer's gates on", UI-LEFT P19). `eda board place` refuses a
     /// placement its gates fail (`stage_place`); the studio's step refuses an autoplace that adds a gate failure, naming the failures.
     pub fn always_judged(&self) -> bool {
@@ -4078,6 +4101,26 @@ impl<'a> Board<'a> {
         self.placement().footprints.iter().filter(|f| f.id != r).any(|f| {
             self.keepout_of(f).map(|k| overlaps(rect, k)).unwrap_or(false)
         })
+    }
+
+    /// The courtyard conflicts of the placed footprints `parts` (ids that are no placed footprint are skipped), each with the other footprints whose
+    /// courtyard overlaps its own, sorted: `DRC_INTERACTIVE_COURTYARD_CLEARANCE::testCourtyardClearances` (pcbnew/drc/drc_interactive_courtyard_clearance.cpp),
+    /// which KiCad's move tool runs on the footprints in move, testing front courtyards against front ones and back against back
+    /// (`GetCourtyard( F_CrtYd )` / `B_CrtYd`). Judged on the courtyards' boxes ([`placed_courtyard`]), not the polygons; boxes that only touch do not conflict.
+    pub fn courtyard_overlaps(&self, parts: &[&str]) -> Vec<(String, Vec<String>)> {
+        let Some(pl) = self.design.placement.as_ref() else { return Vec::new() };
+        let boxes: Vec<(&FootprintInstance, (Nm, Nm, Nm, Nm))> =
+            pl.footprints.iter().filter_map(|f| Some((f, placed_courtyard(self.model, self.model.part(&f.id)?, f)?))).collect();
+        let mut out = Vec::new();
+        for part in parts {
+            let Some((fp, cy)) = boxes.iter().find(|(f, _)| f.id == *part) else { continue };
+            let mut with: Vec<String> = boxes.iter().filter(|(f, c)| f.id != fp.id && f.side == fp.side && overlaps(*cy, *c)).map(|(f, _)| f.id.clone()).collect();
+            if !with.is_empty() {
+                with.sort();
+                out.push((part.to_string(), with));
+            }
+        }
+        out
     }
 
     fn board_bbox(&self) -> (Nm, Nm, Nm, Nm) {
@@ -8047,6 +8090,8 @@ mod review_tests;
 mod tests;
 #[cfg(test)]
 mod offcentre_courtyard_tests;
+#[cfg(test)]
+mod move_report_tests;
 #[cfg(test)]
 mod sch_control_tests;
 #[cfg(test)]

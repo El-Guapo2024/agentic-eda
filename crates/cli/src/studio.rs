@@ -1312,6 +1312,11 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
                             }
                             // the ids of the items the command made (`eda_ops::notice::note_created`: a label, a text, a no-connect flag, a bus entry), as `created`,
                             // so the client can edit or delete what it just added
+                            // the courtyard conflicts a move left (`eda_ops::notice::note_courtyard_overlaps`), as `collides`: `[{"part": "J13", "with": ["C1", ..]}]`
+                            let collides = eda_ops::notice::take_courtyard_overlaps();
+                            if !collides.is_empty() {
+                                reply["collides"] = json!(collides.into_iter().map(|(part, with)| json!({ "part": part, "with": with })).collect::<Vec<_>>());
+                            }
                             let created = eda_ops::notice::take_created();
                             if !created.is_empty() {
                                 reply["created"] = json!(created);

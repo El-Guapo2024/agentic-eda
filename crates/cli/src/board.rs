@@ -2284,6 +2284,11 @@ fn step_quiet(dir: &Path, cmd: &Cmd, strictness: Strictness, baseline: Option<ed
         }
     }
 
+    // the courtyard conflicts of the footprints the command moved, reported and not refused (KiCad's move tool shows them: `DRC_INTERACTIVE_COURTYARD_CLEARANCE`)
+    let moved = cmd.moved_footprints();
+    if !moved.is_empty() {
+        eda_ops::notice::note_courtyard_overlaps(board.courtyard_overlaps(&moved));
+    }
     let (done, placed, failures) = progress(&board, judged);
     let n_parts = judged.parts.len();
     let mut design = board.design().clone();
@@ -3638,6 +3643,31 @@ pub(crate) mod tests {
         save(dir, &design).unwrap();
         let meta = Meta { intent: intent_path.display().to_string(), snap_nm: mm(0.1), spacing_nm: mm(0.3) };
         std::fs::write(meta_path(dir), serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+    }
+
+    /// dog-board-todo item 5: a move with Strict off that puts a courtyard over another is made, and the step notes the conflict for the `/api/cmd`
+    /// reply's `collides` (KiCad's move tool shows it: `DRC_INTERACTIVE_COURTYARD_CLEARANCE`); a move that leaves none notes none.
+    #[test]
+    fn a_move_that_overlaps_a_courtyard_is_made_and_its_conflict_noted_for_the_reply() {
+        let dir = scratch("move_collides");
+        setup(&dir);
+        eda_ops::notice::clear();
+        // U2 (courtyard 4 x 2 mm) next to U1 at (5, 5): their boxes overlap
+        step(&dir, Cmd::MoveTo { part: "U2".into(), x: mm(7.0), y: mm(5.0) }, false, "ui").unwrap();
+        assert_eq!(eda_ops::notice::take_courtyard_overlaps(), [("U2".to_string(), vec!["U1".to_string()])]);
+        let (_, design, _) = load(&dir).unwrap();
+        assert_eq!(design.placement.unwrap().footprints.iter().find(|f| f.id == "U2").unwrap().at, Point { x: mm(7.0), y: mm(5.0) }, "the move was made");
+        // Move Exactly away again: nothing to report
+        eda_ops::notice::clear();
+        step(&dir, Cmd::MoveExact { parts: vec!["U2".into()], dx: mm(8.0), dy: Nm::ZERO, rotate_millideg: 180_000, pivot: None }, false, "ui").unwrap();
+        assert!(eda_ops::notice::take_courtyard_overlaps().is_empty());
+        // a turn that swings U2's courtyard over U1's: at (5, 7.6) it is y 6.6..8.6, clear of U1's 4..6; turned a quarter it is y 5.6..9.6
+        step(&dir, Cmd::MoveTo { part: "U2".into(), x: mm(5.0), y: mm(7.6) }, false, "ui").unwrap();
+        assert!(eda_ops::notice::take_courtyard_overlaps().is_empty());
+        eda_ops::notice::clear();
+        step(&dir, Cmd::Rotate { part: "U2".into(), quarter_turns: 1 }, false, "ui").unwrap();
+        assert_eq!(eda_ops::notice::take_courtyard_overlaps(), [("U2".to_string(), vec!["U1".to_string()])]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Round 7 R7-3 / P4: the studio's state says whether a board text is bold (`TextExtra::bold`, what the Text Properties dialog's Bold button starts as), and
