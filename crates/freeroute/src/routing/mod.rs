@@ -117,6 +117,8 @@ pub struct RoutingBoard {
     /// Where a batch run reports how far it got, and is asked to stop:
     /// FreeRouting's status line and its stop button.
     pub progress: Option<std::sync::Arc<crate::autoroute::batch::RouteProgress>>,
+    /// The nets `normalize_traces` gave up on, `BasicBoard.normalizeSuppressedNetNos`.
+    pub(crate) normalize_suppressed: std::collections::HashSet<i32>,
 }
 
 /// What changed on the board since a snapshot, to put back: FreeRouting's
@@ -156,7 +158,7 @@ impl RoutingBoard {
         let id_max = board.id_max.max(board.items.iter().map(|i| i.id).max().unwrap_or(0));
         let min_trace_half_width = board.rules.min_trace_half_width;
         let max_trace_half_width = board.rules.board_max_trace_half_width;
-        RoutingBoard { board, tree, autoroute_trees: RefCell::new(Vec::new()), area_pieces: RefCell::new(HashMap::new()), on_board, on_board_list, on_board_pos, id_max: Cell::new(id_max), changed_area: None, min_trace_half_width, max_trace_half_width, fingerprint_trees: false, smd_via_discount: false, undo: None, progress: None }
+        RoutingBoard { board, tree, autoroute_trees: RefCell::new(Vec::new()), area_pieces: RefCell::new(HashMap::new()), on_board, on_board_list, on_board_pos, id_max: Cell::new(id_max), changed_area: None, min_trace_half_width, max_trace_half_width, fingerprint_trees: false, smd_via_discount: false, undo: None, progress: None, normalize_suppressed: Default::default() }
     }
 
     /// The autoroute tree for traces of clearance class `class`, made from
@@ -443,7 +445,7 @@ impl RoutingBoard {
 
     /// Items of a component, fixed by the user, or planes.
     /// `Item.is_delete_fixed`.
-    fn is_delete_fixed(&self, item: usize) -> bool {
+    pub(crate) fn is_delete_fixed(&self, item: usize) -> bool {
         let it = &self.board.items[item];
         if it.component > 0 || it.is_user_fixed() {
             return true;

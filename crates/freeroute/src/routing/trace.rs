@@ -18,8 +18,12 @@ pub enum StopConnection {
     Via,
 }
 
-/// `PolylineTrace.MAX_NORMALIZATION_DEPTH`.
+/// `PolylineTraceNormalization.MAX_NORMALIZATION_DEPTH`.
 const MAX_NORMALIZATION_DEPTH: usize = 16;
+
+/// `BasicBoard.MAX_NORMALIZE_ITERATIONS` (FreeRouting 2.5): the rounds
+/// `normalize_traces` runs for one net before it gives up on the net.
+const MAX_NORMALIZE_ITERATIONS: usize = 2000;
 
 impl RoutingBoard {
     fn is_conduction(&self, item: usize) -> bool {
@@ -61,7 +65,9 @@ impl RoutingBoard {
         let (this, that) = (&self.board.items[item], &self.board.items[other]);
         let (other_poly, other_layer, other_hw) = self.trace(other);
         let (_, layer, hw) = self.trace(item);
-        if !(other_layer == layer && nets_equal(&that.nets, &this.nets) && other_hw == hw && that.fixed == this.fixed) {
+        // FreeRouting 2.5 joins no trace that may not be deleted: the join
+        // deletes one of the two.
+        if !(other_layer == layer && nets_equal(&that.nets, &this.nets) && other_hw == hw && that.fixed == this.fixed && !self.is_delete_fixed(other) && !self.is_delete_fixed(item)) {
             return None;
         }
         // At the start the other trace should end there; at the end it
@@ -302,6 +308,12 @@ impl RoutingBoard {
         if !self.is_on_board(item) {
             return None;
         }
+        // FreeRouting 2.5: a trace that may not be deleted (fixed by the
+        // user, or a component's) is not split either. Split and joined
+        // again, it kept `normalize_traces` busy for ever.
+        if self.is_delete_fixed(item) {
+            return None;
+        }
         let [first, second] = self.trace(item).0.split(line_no, end_line)?;
         if self.split_inside_drill_pad_prohibited(item, line_no, end_line) {
             return None;
@@ -333,14 +345,16 @@ impl RoutingBoard {
     }
 
     /// Split the trace and the traces it overlaps, and join what meets end
-    /// to end: true if anything changed. `PolylineTrace.normalize`.
+    /// to end: true if anything changed. `PolylineTraceNormalization.normalize`
+    /// (FreeRouting 2.5), which stops at the depth limit with "nothing
+    /// changed" where v1.9 threw.
     pub fn normalize(&mut self, item: usize, clip: Option<&IntOctagon>) -> Result<bool, String> {
         self.normalize_at(item, clip, 0)
     }
 
     fn normalize_at(&mut self, item: usize, clip: Option<&IntOctagon>, depth: usize) -> Result<bool, String> {
         if depth > MAX_NORMALIZATION_DEPTH {
-            return Err(format!("We reached the maximum normalization depth ({MAX_NORMALIZATION_DEPTH})."));
+            return Ok(false);
         }
         let pieces = self.split_trace(item, clip);
         let mut result = pieces.len() != 1;
@@ -351,8 +365,11 @@ impl RoutingBoard {
             let combined = self.combine(piece);
             let polyline = self.trace(piece).0;
             if polyline.corner_count() == 2 && polyline.first_corner().java_equals(&polyline.last_corner()) {
-                self.remove_item(piece);
-                result = true;
+                // One that may not be deleted stays (FreeRouting 2.5).
+                if !self.is_delete_fixed(piece) {
+                    self.remove_item(piece);
+                    result = true;
+                }
             } else if combined {
                 self.normalize_at(piece, clip, depth + 1)?;
                 result = true;
@@ -618,11 +635,23 @@ impl RoutingBoard {
     }
 
     /// Normalize the net's traces, and remove those closing cycles, until
-    /// nothing changes. `BasicBoard.normalize_traces`.
+    /// nothing changes. `BasicBoard.normalizeTraces` (FreeRouting 2.5):
+    /// after [`MAX_NORMALIZE_ITERATIONS`] rounds a net that still changes is
+    /// left as it is, and not normalized again on this board.
     pub fn normalize_traces(&mut self, net: i32) -> Result<bool, String> {
+        if self.normalize_suppressed.contains(&net) {
+            return Ok(false);
+        }
         let mut result = false;
         let mut something_changed = true;
+        let mut iterations = 0;
         while something_changed {
+            iterations += 1;
+            if iterations > MAX_NORMALIZE_ITERATIONS {
+                crate::autoroute::batch::progress(|| format!("normalize_traces: net {net} still changes after {MAX_NORMALIZE_ITERATIONS} rounds; left as it is"));
+                self.normalize_suppressed.insert(net);
+                break;
+            }
             something_changed = false;
             // The Java iterates the board while changing it; items it has
             // passed or that come new -- numbered higher, so in front -- are
