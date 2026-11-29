@@ -197,4 +197,5 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 
 - **What:** each leg's VLEGn copper from the shunt to its 3 servo connectors goes through three 0.5 mm vias (about 8 A together) and a B.Cu-only strip 3.2 mm wide in 1 oz copper (28.5 mm long on legs 1 and 4, 48.7 mm on legs 2 and 3). IPC-2221 outer layer: 5.5 A at a 10 °C rise, 7.5 A at 20 °C, 10 A (the TPS56A37 rating) at about 40 °C; 7.5 mΩ / 0.75 W at 10 A on the long strips.
 - **Fix when needed:** widen each B.Cu strip to about 6 mm (10 A at about a 14 °C rise) and add 3 more vias at each hand-off. Alternative: 2 oz copper, if the fab's 2 oz track and gap minimums allow the 0.2 mm signal tracks.
+- **Note:** the TPS56A37 limits at a low-side valley of 10 / 12 / 13.8 A (min / typ / max; datasheet ILS_OCL), so a stalled leg can pull about 12-14 A before the converter limits it, not 10 A.
 - **Decide by:** the servos' stall current; three stalling at once above about 6 A per leg needs the fix.
