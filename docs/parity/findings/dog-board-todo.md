@@ -183,3 +183,18 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 - **KiCad:** connectivity (`CONNECTIVITY_DATA`, the ratsnest and DRC's unconnected test) counts zone fills as copper of their net; a pad in a filled zone of its net is connected.
 - **Fix idea:** build the gate's connectivity from the same model the ratsnest uses, zone fills included (or reuse kicad-cli's unconnected list when a fill exists).
 - **Also seen (not bugs, studio-only rules stricter than KiCad):** `routing_via_in_pad` flags same-net power vias in FET/shunt pads; `routing_track_width` flags 0.2 mm escapes of 0.4 mm-class nets at 0.5 mm-pitch pins; `placement_refdes_clear` flags labels over neighbouring courtyards. KiCad DRC passes all of these by default; worth making them warnings, or tying them to the board's own rules.
+
+### 30. Optimize the router: a staged route of 1–3 nets takes minutes, not seconds (medium, speed) -- TODO
+
+- **What:** on the dog board (2026-11-29, merge-bugfixes build, 16-core host) `POST /api/route` with `keep_existing: true` took 1559.3 s for 3 nets (`SDA SCL INA_ALERT`, +75 tracks +40 vias) and 170.4 s for 1 net (`+3V3`, +57 tracks +24 vias). Routing a few nets on a 160 x 100 mm 4-layer board should take seconds, so the time is likely overhead (whole-board export to FreeRouting per run, optimizer passes, re-checks per pass); not yet profiled.
+- **KiCad / FreeRouting:** FreeRouting routes one net of this size in well under a second on a board of a few hundred nets; the optimizer is the slow part and can be turned off or capped.
+- **Fix idea:** time one staged run per phase (export, autoroute, optimize, import, DRC) and fix the hot phase; then consider routing far-apart nets in parallel windows. A GPU would not help: net-by-net path search is serial and branchy.
+- **Also optimize (same TODO):** the routes it produces meander (IMU_INT2 got 15 vias; one SDA route loops round the board); a cleanup pass that shortens routes and drops needless vias, like FreeRouting's optimizer or KiCad's interactive router "Optimize" step, would save hand cleanup.
+
+## Board design follow-ups (dog_power_supply, not tool bugs)
+
+### D1. Leg power strips are thin for the 10 A leg converters (deferred 2026-11-29: fine for now)
+
+- **What:** each leg's VLEGn copper from the shunt to its 3 servo connectors goes through three 0.5 mm vias (about 8 A together) and a B.Cu-only strip 3.2 mm wide in 1 oz copper (28.5 mm long on legs 1 and 4, 48.7 mm on legs 2 and 3). IPC-2221 outer layer: 5.5 A at a 10 °C rise, 7.5 A at 20 °C, 10 A (the TPS56A37 rating) at about 40 °C; 7.5 mΩ / 0.75 W at 10 A on the long strips.
+- **Fix when needed:** widen each B.Cu strip to about 6 mm (10 A at about a 14 °C rise) and add 3 more vias at each hand-off. Alternative: 2 oz copper, if the fab's 2 oz track and gap minimums allow the 0.2 mm signal tracks.
+- **Decide by:** the servos' stall current; three stalling at once above about 6 A per leg needs the fix.
