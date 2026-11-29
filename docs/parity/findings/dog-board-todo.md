@@ -11,21 +11,21 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 - **KiCad:** `FOOTPRINT::GetCourtyard` / `GetBoundingBox` use the real F.CrtYd/B.CrtYd outlines. `placed_courtyard_box` (footprint.rs:323) already does this but the placer doesn't use it.
 - **Blocks:** every connector on the dog board (J1-J28).
 
-### 2. Edge.Cuts drawn on a new board do not become the board outline (high)
+### 2. Edge.Cuts drawn on a new board do not become the board outline (high) -- FIXED on `task-board-api` (df4a494e; merged in `merge-bugfixes`)
 - **What:** on a board made by File > New Project (empty `placement.outline`, `drawings.outline_is_shapes` false), `add_shape` of a rect on Edge.Cuts (plus `set_corner_radius`) draws the shape, but `outline_is_shapes` stays false. The placement gate keeps failing `placement_outline` "outline needs at least 3 points" and `place_*`/`autoplace` have no outline.
 - **Repro:** new project -> `{"op":"add_shape","shape":{"kind":"rect","layer":"Edge.Cuts",...}}` -> GET /api/state: `outline_is_shapes: false`, `checks` has `placement_outline`.
 - **KiCad:** the board outline is always built from the Edge.Cuts items (`BOARD::GetBoardPolygonOutlines` -> `BuildBoardPolygonOutlines`); there is no separate outline polygon. A board whose outline polygon is empty should switch to shapes (as `import_graphics` with `replace_outline` does, crates/ops/src/import_graphics.rs:290-317) when the first Edge.Cuts shape is added.
 - **Workaround used:** deleted the rect and imported the same rounded rectangle as an SVG on Edge.Cuts with `replace_outline: true`.
 
-### 3. /api/cmd runs the wrong command silently when the body has no `cmd` wrapper (medium)
+### 3. /api/cmd runs the wrong command silently when the body has no `cmd` wrapper (medium) -- FIXED on `task-board-api` (2cbede0d: unknown top-level keys are refused; merged in `merge-bugfixes`)
 - **What:** /api/cmd reads only `req["cmd"]` (crates/cli/src/studio.rs ~1214). A body like `{"op":"on_sheet","sheet":"sheet_X","cmd":{inner}}` (the wrapper left out) is not rejected: `req["cmd"]` is the inner command, so it runs on the **root** sheet instead of sheet_X.
 - **Repro:** POST `{"op":"on_sheet","sheet":"<sub-sheet id>","cmd":{"op":"sch_edit","verb":"edit_text","id":"<text on that sub-sheet>","text":"x"}}` -> "no text with this id" (it looked on the root). Design-wide commands such as `set_symbol_fields` appear to work, which hides the mistake; a sheet-local add would land on the wrong sheet.
 - **Fix idea:** reject a body whose top level has `op` (or any key other than `cmd`/`strict`) with a clear error.
 
-### 4. /api/state `parts[].size` is twice the largest extent from the origin (low)
+### 4. /api/state `parts[].size` is twice the largest extent from the origin (low) -- FIXED on `task-board-api` (2cbede0d: the real courtyard box; merged in `merge-bugfixes`)
 - **What:** for J13 the state reports `size: [12.44, 107.72] mm`; the real courtyard is 10.9 x 59.5 mm. Same root cause as item 1 (`courtyard_half` * 2). After item 1 lands, the size (or a new `courtyard` box field) should report the real box so clients can plan placement.
 
-### 5. Moves that overlap courtyards are accepted silently with `strict: false` (low, usability)
+### 5. Moves that overlap courtyards are accepted silently with `strict: false` (low, usability) -- FIXED on `task-board-api` (edaa4cff: moves report `collides`; merged in `merge-bugfixes`)
 - **What:** `move_to` (and `rotate`) with `strict: false` put a part's courtyard over another part's with no message, and GET /api/state `checks` never lists courtyard overlaps: by design the placement gate leaves them to kicad-cli (crates/gates/src/pcb.rs:184, 300). Only GET /api/drc shows them. On the dog board 26 overlaps built up unseen (J13 over four 0603s, the 470 uF over seven parts).
 - **KiCad:** the interactive move shows courtyard collisions as it happens (`DRC_INTERACTIVE_COURTYARD_CLEARANCE`, pcbnew/tools/drc_tool / `ShowCourtyardConflicts` in the move tool) and DRC reports `courtyards_overlap`.
 - **Fix idea:** have `move_to`/`rotate`/`move_exact` report the box-level overlaps they create in the response (`collides` already exists for `place_at`), as KiCad's move tool highlights them.
@@ -51,6 +51,7 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 - **Fix idea:** build `Plan::planes` from `routing.zones` (their real polygons, as conduction areas of the net), not only `board.pours`.
 
 ### 9. The autorouter converges very slowly on a dense 4-layer board (medium; compare with Java FreeRouting before fixing)
+- **Re-measured 2026-11-28 (task-router-fixes, zones now seen):** whole-board run with `--optimizer-passes 0` from 351 kicad-cli unconnected: 95 left in 35 min (FreeRouting 2.5 on the same DSN: 102). Router's own missing count per pass: 195, 151 (p3), 132 (p5), 124 (p7), flat 119 for passes 9-18, then 110 / 103 / 101 from the rescue passes. Passes take ~70 s. Still open: the optimizer alone takes over 50 min on this board.
 - **What:** dog_power_supply, with `board.pours` set to GND In1 / VBAT In2 (workaround for item 8): pass 1 routes 412 of 719 items in 169 s; pass 2 routes 111 of 415; pass 3 has 370 left. Failures are spread over 71 nets (+3V3 30, GND 26, VBAT 20, I2C, feedback nodes). With 20 passes, rescue passes, a possible full re-route and up to 10 optimizer passes, one run takes over 2 h on one core.
 - **Java FreeRouting 2.5.0 on KiCad's DSN of the same board** (2026-11-27) stalls the same way: pass 1 leaves 53 connections unrouted (all four layers as signal layers) or 122 (In1 as a real GND plane). Every later pass is worse (155-293 unrouted) and it falls back to the pass-1 board. So most of this is the board's density plus FreeRouting's own behaviour, not the port. The port's pass-1 figure (307 of 719 items, zones ignored) is still much worse, partly because of item 8. Re-measure once item 8 is fixed.
 - **Tooling:** branch `task-route-progress` (worktree `agentic-eda-routeprog`) adds `EDA_ROUTE_PROGRESS=1` progress lines, including the failed nets per pass and the net-number map. This is the start of item 7's fix.
@@ -60,7 +61,7 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 - Workaround used: post-process the DSN, adding `(plane GND (polygon In1.Cu ...))` to the structure and dropping In1's wire polygon. FreeRouting then keeps In1 clear.
 - For our port (item 8): a zone on a layer typed `power` should become a plane the router does not cross. Every other zone should be conduction copper of its net.
 
-### 11. The router can only route the whole board at once (high, the main usability gap found) -- FIXED on `task-route-progress` (7e71f195, 61589797, d9e28f30: POST /api/route and `eda board route` take nets / keep_existing / window_mm / width_override / discard_if_worse / drc; one undo step; diff in the reply; no UI yet; merged in `c1087c3e`). Open: windows around long connections rip far too much (cap the window like stage.py `--maxwin`).
+### 11. The router can only route the whole board at once (high, the main usability gap found) -- FIXED on `task-route-progress` (7e71f195, 61589797, d9e28f30: POST /api/route and `eda board route` take nets / keep_existing / window_mm / width_override / discard_if_worse / drc; one undo step; diff in the reply; no UI yet; merged in `c1087c3e`). Window cap FIXED on `task-router-fixes` (444148e9: a connection longer than `max_window_mm`, default 10, gets a window round each end; merged in `merge-bugfixes`).
 - **What:** POST /api/route (and `eda board route`) routes every unrouted net in one job. There is no way to route a chosen set of nets, to keep existing copper fixed, or to let it rip up only a small area. On a dense board the last 50 connections are where the work is, and a whole-board run reshuffles finished copper to reach them (and is not better: item 9).
 - **What worked on the dog board (scratchpad `fr/stage.py`, using Java FreeRouting):** route in small stages chosen by hand: (1) every existing wire/via `fix` outside a rip-up window around the stage's missing connections (2-3 mm), (2) other unfinished nets lose their pins for the run, (3) optional `--thin W` class for sense taps on power nets (VLEGn sense taps needed 0.3 mm; their 2 mm class could never fit), (4) optional pour keepouts (item 12), (5) add only the new copper and delete only ripped-up free copper, (6) refill + DRC, undo if worse. 83 -> 37 unconnected with copper DRC clean at every step.
 - **KiCad:** the interactive router works per net (route / "Route Selected" with the push-and-shove router); FreeRouting's GUI can autoroute a selection and has fixed (`fix`/`protect`) wires.
@@ -90,22 +91,95 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 - **KiCad:** moving, rotating or adding a footprint never deletes tracks, vias or zones (`EDIT_TOOL::Move`, `BOARD_NETLIST_UPDATER::addNewFootprint`); connections just become unrouted and DRC reports them.
 - **Fix idea:** no command clears the routing; drop `clears_routing` and the `routing.take()`.
 
-### 17. The autorouter's `--fanout` run never ends on the dog board (rescue pass loops in `split_trace`)
+### 17. The autorouter's `--fanout` run never ends on the dog board (rescue pass loops in `split_trace`) -- FIXED on `task-router-fixes` (9c3e441e, 824ef351; merged in `merge-bugfixes`)
+- **Cause found:** not `split_trace` itself but one `PullTight::opt_changed_area` call that smooths one trace and renormalizes the whole net each round, never repeating a state; FreeRouting stops that call after 1 s (`TIME_LIMIT_TO_PREVENT_ENDLESS_LOOP`). The port now stops it after 20,000 normalization steps (`MAX_OPT_NORMALIZE_STEPS`). Fanout runs now finish, but leave 105 unconnected vs 95 without fanout, so the default stays off. FreeRouting 2.5's fixed-trace guards are ported behind `RoutingBoard::fr25_normalization` (off).
 - **What:** with FreeRouting 2.5's fanout on (`eda board route --fanout`, task-router-input 721283c9), two runs on a copy of the dog board stalled in rescue pass 23 (items 160-180) for over 25 minutes each in `RoutingBoard::normalize_at` -> `split_trace` (perf trace). `split_trace` rescans and starts over after every split, so a split that keeps succeeding never stops.
 - **Repro:** copy of `work/dog_power_supply`, `eda board route -C . --keep-existing --fanout`.
 - **KiCad / FreeRouting:** FreeRouting 2.5 finishes the same DSN (102 left). The loop is in the existing normalization port, not the new fanout code; fanout only reaches it.
 - **Fix idea:** compare `split_trace` / `normalize` with FreeRouting's `RoutingBoard.normalize` and its stop condition. Fanout stays off by default until then.
 
 ## To reproduce before filing
-- `eda board route -C <copy>` fails with "no footprint geometry for U1" when run from the board's parent directory; `-C .` from inside the board folder works (reproduced by the task-route-progress agent, 2026-11-27). The one cwd-relative read found: a relative `intent` in board.json resolves against the process cwd, not the board folder (crates/cli/src/board.rs:197). Also hits `eda board serve` (2026-11-28, c1087c3e): a copy of dog_power_supply served with `-C dog_power_supply` from its parent answers every `/api/state` with "this part resolves to no footprint, so its area is unknown"; `cd dog_power_supply && eda board serve -C .` works. The live studio works only because it is given `--workspace work`. Narrowed by the task-router-input agent: it is the **relative** `-C` path that fails (`-C dog` fails; an absolute `-C /abs/dog` works from the parent too), so a board path resolves against the wrong base, probably the `${KIPRJMOD}` project footprint library.
+- FIXED on `task-relative-dir` (4134bb29: a relative -C reads the same board as an absolute one; merged in `merge-bugfixes`). `eda board route -C <copy>` fails with "no footprint geometry for U1" when run from the board's parent directory; `-C .` from inside the board folder works (reproduced by the task-route-progress agent, 2026-11-27). The one cwd-relative read found: a relative `intent` in board.json resolves against the process cwd, not the board folder (crates/cli/src/board.rs:197). Also hits `eda board serve` (2026-11-28, c1087c3e): a copy of dog_power_supply served with `-C dog_power_supply` from its parent answers every `/api/state` with "this part resolves to no footprint, so its area is unknown"; `cd dog_power_supply && eda board serve -C .` works. The live studio works only because it is given `--workspace work`. Narrowed by the task-router-input agent: it is the **relative** `-C` path that fails (`-C dog` fails; an absolute `-C /abs/dog` works from the parent too), so a board path resolves against the wrong base, probably the `${KIPRJMOD}` project footprint library.
 - `move_exact` with `rotate_millideg` once left a part at rot 0 instead of 180 (C3, first run of the placement script); a later identical call worked. Not reproduced yet. The script now uses `rotate {quarter_turns}`.
+
+- kicad-cli DRC (10.99, studio and raw) reported nothing for two VSERVO3 vias (1.0/0.5 mm) at (89.7, 106.8) and (92.0, 106.8) on the dog board. By the board file they overlap C23's GND pad 2 (C_1210 at (90.2, 108.8) rot 90, pad at (90.2, 107.325), 2.7 x 1.15 mm, so y 106.75-107.9). KiCad should report `shorting_items`. Not reproduced on a minimal board yet; the vias were moved to y 106.0 (2026-11-28). Snapshot before the move: scratchpad `snap/dog-pre-leg3fix.kicad_pcb` plus the later edits.
 
 ## Checked and fine (not bugs)
 - Custom pads: GET /api/state pad `size` shows only the anchor (0.2 mm) but `custom.primitives` and `outline` carry the full shape, and the board export writes the primitives. Correct.
 
-### 18. The `review` browser check's click on a DRC marker misses now and then (low, test flake)
+### 18. The `review` browser check's click on a DRC marker misses now and then (low, test flake) -- FIXED on `task-drc-fixes` (abdc7ab4: a real race, a board refetch refit the view; merged in `merge-bugfixes`)
 
 - **What:** `review.check.js` "a left click on a marker selects it and its row in the dialog" failed in the `merge-router-input` gate (row none, 32 selected before and after: the click did nothing).
 - **Evidence:** rerun alone it passed 7 of 11 times on the merge and 9 of 9 on `c1087c3e`. The two trees serve byte-identical UI bundles, and both servers return the same DRC report (marker 4, a silk overlap at (5.26, 12.62) mm, nothing within 3 mm). A failing run had the same view and click pixel as a passing one. The view's zoom itself differs from run to run (scale 3.1e-5 or 1.3e-4).
 - **Fix idea:** before clicking, wait until the canvas's DRC list (`state.drc`) holds the report's markers after the rerun and the view has settled. The marker hit-test (`drcMarkerAt`) reads only the UI's own copy.
 
+
+### 19. The DRC with "Test for parity between PCB and schematic" judges the board by KiCad's built-in 0.2 mm Default class, not the board's 0.15 mm (high: false errors) -- FIXED on `task-drc-fixes` (e9083ab3; merged in `merge-bugfixes`)
+
+- **What:** `GET /api/drc?schematic_parity=1` on the dog board reports 27 `clearance` errors at "netclass 'Default' clearance 0.2000 mm" (U11's LGA pads, the LM5176 control row). The same board without the parity test has none, because there the Default class is the board's 0.15 mm (`board_rules.default_class`).
+- **Cause:** for the parity test, `eda_kicad_engine::drc_with` calls `export_schematic`, which rewrites `board.kicad_pro` with `project_net_classes(model)`. That function writes the Default class with only its name, priority and schematic look: no `clearance`, `track_width`, `via_diameter` or `via_drill`. kicad-cli then falls back to KiCad's own Default values (0.2 mm clearance, 0.25 mm track). The other classes keep their numbers.
+- **KiCad:** one project file holds the Default class's numbers for the board and the schematic alike, so running the parity test never changes the clearance rules.
+- **Fix idea:** in `project_net_classes`, write the Default class's numbers from `model.board.default_class` as the other classes do (or keep the board export's `net_settings` when the schematic export writes the project). Add a test: a board with a 0.15 mm Default class and two tracks 0.17 mm apart passes the DRC both with and without parity.
+
+### 20. A staged route rips up copper of nets it is not routing and leaves it unrouted (high) -- FIXED on `task-router-fixes` (444148e9: the window frees only the stage's nets; `discard_if_worse` also refuses a run with `lost_nets`; merged in `merge-bugfixes`)
+
+- **What:** `POST /api/route {"nets": [OV, OV_SW, EN_UVLO, Net-(J27-Pin_2)], "keep_existing": true, "window_mm": 2, "discard_if_worse": true}` on the dog board (2026-11-28) deleted the hand-routed DGATE track (U8.1 to Q1's gate, `trk_1c6b854d29f7`, net not in `nets`), because it lay inside a rip-up window, and never routed it again. The reply still reported an improvement ("unconnected 314 -> 310", `worse: false`): the run's own gain hid the connection it broke.
+- **KiCad / FreeRouting:** FreeRouting only rips up what it then routes again in the same pass, and a `fix`ed / `protect`ed wire is never touched. KiCad's router never removes another net's copper without re-routing it.
+- **Fix idea:** in the window, rip up only copper of the run's own nets, or re-route every net whose copper was ripped. Either way, refuse (or undo) a run that leaves any connection unrouted that was routed before it, whatever the total count does.
+
+### 21. A staged route of a plane net joins pads with long top-layer tracks and never drops a via to the plane (medium)
+
+- **What:** `POST /api/route {"nets": ["GND"], "keep_existing": true, "discard_if_worse": true, "max_passes": 10}` on the dog board (2026-11-28, live build `6a05ca93`; In1.Cu is a `power` layer holding a whole-board GND zone) added 85 F.Cu tracks and 0 vias. Unconnected went 269 -> 234. The pads were chained to each other on F.Cu, one track 12.8 mm long. The 64 GND items were left for the fanout step and had a via spot within 1-2 mm almost everywhere; a via fanout script placed 101 vias with copper DRC clean and took GND from 64 to 6. The run was undone.
+- **KiCad / FreeRouting:** FreeRouting treats a plane as a conduction area of its net. A pin of that net is connected once it reaches the plane, and a via onto the plane is usually the shortest way (FreeRouting's fanout pass exists for this). KiCad users drop each SMD power pin to the plane with a via next to the pad.
+- **Check first:** whether `task-router-fixes` (bug 8's plane handling, fanout) already changes this; then whether the staged run's connection targets include the plane, or only the other pads.
+- **Fix idea:** in a staged run, count a power-layer zone of the net as a connection target, so the shortest connection is pad -> stub -> via. Optionally offer a fanout-only mode (`fanout: "planes"`) that just drops SMD pins of plane nets to their plane.
+
+### 22. The router lays tracks across a B.Cu SMD pad of a top-side footprint (high: shorts) -- FIXED on `task-router-bpad` (07c949ae: an SMD pad's copper layer from its own layer set, `Pad::on_back`; 0388e90e: `discard_if_worse` also refuses a run that adds copper errors, reply field `copper_errors`)
+
+- **What:** a staged route of `SCL SDA INA_ALERT` (2026-11-28, live build `6a05ca93`, all copper fixed) put four SCL tracks on B.Cu straight across U10's pad 29 (GND). U10 is `Package_SO:HTSSOP-28-1EP_4.4x9.7mm_P0.65mm_EP3.4x9.5mm_ThermalVias`, a top-side part whose pad 29 has three parts: an F.Cu SMD rect 3.4 x 9.5 mm, 18 through-hole thermal vias, and a **B.Cu SMD rect 3.4 x 9.5 mm** (layers `B.Cu B.Paste B.Mask`). kicad-cli reported 4 `shorting_items` (SCL / GND). The run still reported an improvement (68 -> 53, `worse: false`), so `discard_if_worse` kept it; it was undone by hand.
+- **Likely cause:** the DSN / obstacle builder takes an SMD pad's layer from the footprint side (front -> F.Cu), not from the pad's own layer set, so the B.Cu pad never becomes an obstacle.
+- **KiCad:** `specctra_export.cpp` builds each padstack from the pad's own copper layers (`PAD::GetLayerSet`); a B.Cu-only pad on a front footprint is a padstack on the back layer. DRC treats it as copper on B.Cu.
+- **Fix idea:** take every pad's copper layers from its layer set. Test: a front footprint with a B.Cu-only SMD pad; a staged route of a net that would cross it on B.Cu must go round it. Also: a staged run should refuse (`discard_if_worse`) when it adds shorts or clearance errors, not only when it loses connections (bug 20's check).
+
+### 23. The grid router takes an SMD pad's layer from the footprint side (high: same as 22) -- FIXED on `task-router-bpad` (e50a983a: `eda_model::footprint::placed_pads_with_back`, shared with freeroute)
+
+- **What:** `crates/grid/src/lib.rs` (~line 242) gives every SMD pad its footprint side's copper layer, as freeroute's `Plan::of_with` did before 07c949ae. A front footprint's B.Cu-only pad (U10's thermal pad 29 on the dog board) is then invisible on B.Cu to the grid router. Found by the task-router-bpad agent; not reproduced on the board yet.
+- **KiCad:** a pad's copper layers are its own layer set (`PAD::GetLayerSet`).
+- **Fix idea:** use `Pad::on_back(fp.side)` / the new `pads_with_layer()` there too.
+
+### 24. The grid router keeps only one of several pads that share a pin number (medium) -- FIXED on `task-router-bpad` (26e2439a: one map entry per pad, `REF.N@k`; preflight ignores a pin's own sibling pads)
+
+- **What:** the grid router's obstacle map keys pads by `"REF.PIN"`, so when several pads share a number (a split thermal pad, U10's 18 thermal vias + F.Cu + B.Cu pad 29, a connector shield) only the last one is an obstacle. Found by the task-router-bpad agent in `crates/grid/src/lib.rs`.
+- **KiCad:** every `PAD` is its own item; pads with the same number are separate copper of one net.
+- **Fix idea:** key by pad index (or REF + index), not by number.
+
+### 25. Update Schematic from PCB shows "in sync" before its dry run is in (medium, UI race) -- FIXED on `task-backannotate-fix` (a19aefc1)
+
+- **What:** the dialog listed its "in sync" line while `POST /api/back_annotate` was still in flight; an Update clicked then sent nothing, and the next dry run still listed the pin swap and label changes. Seen as `back-annotate` browser-check failures under load, on main 6a05ca93 too.
+- **KiCad:** the dry run runs in the dialog's constructor and in `OnOptionChanged`; the dialog is never half-loaded.
+- **Fix:** list nothing and keep Update disabled until the report for the current options arrives; drop late answers to old options.
+
+### 26. Symbol Chooser's Select Columns empties the tree until the new search answers (low, UI race) -- FIXED on `task-backannotate-fix` (e6199b54)
+
+- **What:** changing the shown columns starts a new server search, and until it answered the tree held only "-- Already Placed --" rows (`rescue-symbols` check failures in the gate environment, on main too).
+- **KiCad:** `RebuildSearchTerms` re-scores the tree in place and never empties it.
+- **Fix:** keep the previous answer to the same search words listed until the new one arrives.
+
+### 27. A staged route bridges a 3 µm gap with a micro-segment that DRC calls dangling (low)
+
+- **What:** a hand-drawn +3V3 B.Cu track ended at (184.510, 82.633) mm, 3 µm short of the next track's end (184.513, 82.633), so the two were not connected. A staged route of `SDA INA_ALERT +3V3` (2026-11-29, merge-bugfixes build) joined them with a new track starting mid-way along the first one, `(184.510, 81.8465) -> (184.513, 81.8495) -> (184.513, 82.633)`. kicad-cli DRC flags its 4.2 µm first segment as `track_dangling`, because its start lies on another track's middle rather than an end. The root cause was my drawing error (fixed by ending the track on the exact point). The tool part: a bridge like this should end on an endpoint or merge with the track, not leave a micro-segment.
+- **KiCad:** the interactive router snaps to item anchors, and `TRACKS_CLEANER` merges collinear and overlapping segments and drops micro-segments.
+- **Fix idea:** after a staged run, merge new segments that overlap existing same-net copper and drop segments shorter than a few µm (as `TRACKS_CLEANER` would).
+
+### 28. A staged run that only rips up its own net's copper and routes nothing is kept (low)
+
+- **What:** `POST /api/route {"nets": ["Net-(J2-Pin_1)"], "keep_existing": true, "window_mm": 5, "discard_if_worse": true}` (2026-11-29, merge-bugfixes build) deleted the hand-drawn pin escape stub of that net (inside its window), routed nothing, and was kept: `-1 track, +0`, `discarded: false`, because the unconnected count did not change. The pin sits inside another net's pour on both layers, so the stub was its only way out; after the run the net cannot be routed at all without redrawing it.
+- **KiCad / FreeRouting:** FreeRouting only rips up what it routes again in the same pass; a pass that ends worse or equal is rolled back to the board before it.
+- **Fix idea:** `discard_if_worse` should also discard a run that removed copper and gained nothing (no fewer unconnected items), or the window should not free copper of a net the run then leaves unrouted.
+
+### 29. The studio's `routing_connectivity` check ignores zones, so a board kicad-cli calls fully connected fails it 31 times (medium)
+
+- **What:** on the routed dog board (2026-11-29, merge-bugfixes build) kicad-cli DRC reports 0 unconnected items, but GET /api/state `checks` lists 31 failing `routing_connectivity` findings, e.g. "+3V3 pads not connected to C33.1: C34.1, C39.1, ... (joined by the In2 +3V3 plane)", "VBAT_F pads not connected to C44.1: D1.1, F1.2, J27.1, Q1.1..." (joined by the VBAT_F F/B pours), "HGATE pads not connected to Q2.4: U8.8". Every command reply then carries "197 failure(s)", so real placement/routing failures drown in false ones.
+- **KiCad:** connectivity (`CONNECTIVITY_DATA`, the ratsnest and DRC's unconnected test) counts zone fills as copper of their net; a pad in a filled zone of its net is connected.
+- **Fix idea:** build the gate's connectivity from the same model the ratsnest uses, zone fills included (or reuse kicad-cli's unconnected list when a fill exists).
+- **Also seen (not bugs, studio-only rules stricter than KiCad):** `routing_via_in_pad` flags same-net power vias in FET/shunt pads; `routing_track_width` flags 0.2 mm escapes of 0.4 mm-class nets at 0.5 mm-pitch pins; `placement_refdes_clear` flags labels over neighbouring courtyards. KiCad DRC passes all of these by default; worth making them warnings, or tying them to the board's own rules.
