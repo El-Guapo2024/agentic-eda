@@ -104,6 +104,9 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 
 - kicad-cli DRC (10.99, studio and raw) reported nothing for two VSERVO3 vias (1.0/0.5 mm) at (89.7, 106.8) and (92.0, 106.8) on the dog board. By the board file they overlap C23's GND pad 2 (C_1210 at (90.2, 108.8) rot 90, pad at (90.2, 107.325), 2.7 x 1.15 mm, so y 106.75-107.9). KiCad should report `shorting_items`. Not reproduced on a minimal board yet; the vias were moved to y 106.0 (2026-11-28). Snapshot before the move: scratchpad `snap/dog-pre-leg3fix.kicad_pcb` plus the later edits.
 
+- `add_junction` in the same `batch` as the `add_symbol` whose pin it sits on was refused with "Junction location contains no joinable wires and/or pins"; the same junction sent in a second batch worked (dog board, C95 on Battery & Supplies, 2026-11-29). Maybe batch items are validated against the pre-batch sheet. KiCad has no batch, but its Place Junction accepts a point on a pin end.
+- A staged route (`POST /api/route`, nets `+3V3_JET +3V3`, keep_existing, discard_if_worse, width_override 0.2 mm) ran 147 s and added nothing, both nets reported unrouted; hand routing found clear paths on In2 and B.Cu. Could be a real "no path on outer layers" (dense top); check whether the router uses inner layers for a non-plane net (2026-11-29, snapshot scratchpad `snap/pre-jetroute.design.json`).
+
 ## Checked and fine (not bugs)
 - Custom pads: GET /api/state pad `size` shows only the anchor (0.2 mm) but `custom.primitives` and `outline` carry the full shape, and the board export writes the primitives. Correct.
 
@@ -193,9 +196,27 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 
 ## Board design follow-ups (dog_power_supply, not tool bugs)
 
-### D1. Leg power strips are thin for the 10 A leg converters (deferred 2026-11-29: fine for now)
+### D1. Leg power strips are thin for the 10 A leg converters -- DONE 2026-11-29 (review fix 3: B.Cu strips widened to 6 mm plus F.Cu corridor pours, 27/51/32/31 VLEG vias; necks left: leg 3 3.8 mm over x 82-94, leg 4 2.6 mm for 2 mm at J23)
 
 - **What:** each leg's VLEGn copper from the shunt to its 3 servo connectors goes through three 0.5 mm vias (about 8 A together) and a B.Cu-only strip 3.2 mm wide in 1 oz copper (28.5 mm long on legs 1 and 4, 48.7 mm on legs 2 and 3). IPC-2221 outer layer: 5.5 A at a 10 °C rise, 7.5 A at 20 °C, 10 A (the TPS56A37 rating) at about 40 °C; 7.5 mΩ / 0.75 W at 10 A on the long strips.
 - **Fix when needed:** widen each B.Cu strip to about 6 mm (10 A at about a 14 °C rise) and add 3 more vias at each hand-off. Alternative: 2 oz copper, if the fab's 2 oz track and gap minimums allow the 0.2 mm signal tracks.
 - **Note:** the TPS56A37 limits at a low-side valley of 10 / 12 / 13.8 A (min / typ / max; datasheet ILS_OCL), so a stalled leg can pull about 12-14 A before the converter limits it, not 10 A.
 - **Decide by:** the servos' stall current; three stalling at once above about 6 A per leg needs the fix.
+
+### D2. Servos stay driven when the Jetson shuts down (medium)
+- R25 pulls SERVO_OE (PCA9685 /OE) to GND, so the PWM outputs stay enabled with the last duty cycle while the Jetson is off or rebooting. Options: pull /OE up to +3V3 (outputs off until the Jetson drives it low), and/or a servo-rail enable (load switch or the bucks' EN pins, which are unconnected on U9 and the servo converters).
+
+### D3. No protection on the leg cables (medium)
+- The VLEGn rails leave the board on servo leads with no PTC or TVS; a shorted servo cable is limited only by the converter's current limit (about 12-14 A). Consider a TVS per leg and a resettable fuse per connector group.
+
+### D4. Signals still near switch nodes (low)
+- SCL and SDA run about 3.3 mm at 0.3-0.4 mm from SW1 / U2 SW; J9 PWM runs 7.6 mm at 0.36 mm from U9 SW; IMU_INT2 crosses SW1 on B.Cu; INA_ALERT runs 17 mm at 0.9 mm. Detours were blocked (review fix 6). Push-pull or I2C-filtered, so left.
+
+### D5. Current-sense pairs on legs 1, 3 and 4 diverge (low)
+- The INA226 IN+/IN- pairs are not routed together from the shunt (Kelvin) to the IC; leg 2 is. Re-route as tight pairs if the current readings are noisy.
+
+### D6. U1 and U2 have no via at the PGND pad (low)
+- Datasheet layout rule asks for at least 2 PGND vias at the pad; U3/U4 got one each, U1/U2 none (blocked by C3/C11 GND pads and the J1/J5 PWM traces on B.Cu). They reach a GND via about 1.2 mm away through the input cap's GND pad.
+
+### D7. +3V3 east feed loops round R27 on B.Cu (low, cosmetic)
+- After the fix-8 rework (+3V3_JET), the +3V3 feed to the loads east of x 170 runs a 22 mm 0.4 mm B.Cu loop round R27 (the In2 +3V3_JET trace walls the short way). Fine for the few mA it carries.
