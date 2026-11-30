@@ -203,8 +203,12 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 - **Note:** the TPS56A37 limits at a low-side valley of 10 / 12 / 13.8 A (min / typ / max; datasheet ILS_OCL), so a stalled leg can pull about 12-14 A before the converter limits it, not 10 A.
 - **Decide by:** the servos' stall current; three stalling at once above about 6 A per leg needs the fix.
 
-### D2. Servos stay driven when the Jetson shuts down (medium)
-- R25 pulls SERVO_OE (PCA9685 /OE) to GND, so the PWM outputs stay enabled with the last duty cycle while the Jetson is off or rebooting. Options: pull /OE up to +3V3 (outputs off until the Jetson drives it low), and/or a servo-rail enable (load switch or the bucks' EN pins, which are unconnected on U9 and the servo converters).
+### D2. Servos stay driven when the Jetson shuts down (medium) -- DONE 2026-11-30
+- R25 pulled SERVO_OE (PCA9685 /OE) to GND, so the PWM outputs stayed enabled with the last duty cycle while the Jetson was off or rebooting.
+- **Fix:** Q8 BSS138 (C7420339) inverts a new SERVO_EN line from J13 pin 29: gate pulled down by R97 100k (C25803), drain on /OE, which R25
+  (10k, now a pull-up) holds at +3V3. Jetson off, booting or pin floating -> /OE high -> outputs off (LEDn low, servos limp). No pull-up
+  faces the Jetson pin, so the fix-8 no-back-power rule holds. Firmware: drive pin 29 HIGH to enable the servos (was low).
+- Still open: a servo-rail enable (bucks' EN pins) if the servos must also lose power, not just their PWM.
 
 ### D3. No protection on the leg cables (medium)
 - The VLEGn rails leave the board on servo leads with no PTC or TVS; a shorted servo cable is limited only by the converter's current limit (about 12-14 A). Consider a TVS per leg and a resettable fuse per connector group.
