@@ -70,6 +70,26 @@ pub fn match_courtyard_shapes(old: &[eda_model::fp_art::FpShape], new: &[eda_mod
     out
 }
 
+/// KiCad's `RotatePoint( int* pX, int* pY, int cx, int cy, const EDA_ANGLE& )` (trigo.cpp): `p` turned by `deg` about `c`, in nanometres -- the quarter turns exact,
+/// any other angle rounded to the nanometre (`KiROUND`).
+fn rotate_point(p: (i64, i64), c: (i64, i64), deg: f64) -> (i64, i64) {
+    let a = deg.rem_euclid(360.0);
+    let (x, y) = (p.0 - c.0, p.1 - c.1);
+    let (rx, ry) = if a == 0.0 {
+        (x, y)
+    } else if a == 90.0 {
+        (y, -x)
+    } else if a == 180.0 {
+        (-x, -y)
+    } else if a == 270.0 {
+        (-y, x)
+    } else {
+        let (sin, cos) = a.to_radians().sin_cos();
+        (((y as f64) * sin + (x as f64) * cos).round() as i64, ((y as f64) * cos - (x as f64) * sin).round() as i64)
+    };
+    (rx + c.0, ry + c.1)
+}
+
 /// A courtyard item's text as a board file of this version may hold it: an arc of a file from before KiCad 6's arc format (`LEGACY_ARC_FORMATTING`, `(fp_arc (start
 /// <centre>) (end <first point>) (angle <degrees>))`) as KiCad's reader makes it (`PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE`: `SetCenter`, `SetStart`,
 /// `SetArcAngleAndEnd( angle, true )` -- the end the start turned by `-angle` about the centre, `RotatePoint`, and the two swapped for a negative angle) and writes it,
@@ -80,24 +100,51 @@ pub fn modern_courtyard_item(item: &str) -> String {
         return item.to_string();
     }
     let Ok(Sexpr::List(l)) = sexpr::parse(item) else { return item.to_string() };
-    let xy = |name: &str| sexpr::find(&l, name).and_then(|x| Some((sexpr::num(x, 1)?, sexpr::num(x, 2)?)));
+    // in nanometres, KiCad's internal unit (`parseBoardUnits`)
+    let nm = |v: f64| (v * 1e6).round() as i64;
+    let xy = |name: &str| sexpr::find(&l, name).and_then(|x| Some((nm(sexpr::num(x, 1)?), nm(sexpr::num(x, 2)?))));
     let (Some(c), Some(p), Some(a)) = (xy("start"), xy("end"), sexpr::find(&l, "angle").and_then(|x| sexpr::num(x, 1))) else { return item.to_string() };
-    // `RotatePoint( p, c, -angle )`: x' = x cos a - y sin a, y' = y cos a + x sin a about the centre
-    let turn = |deg: f64| {
-        let (sin, cos) = deg.to_radians().sin_cos();
-        let (x, y) = (p.0 - c.0, p.1 - c.1);
-        (c.0 + x * cos - y * sin, c.1 + y * cos + x * sin)
-    };
-    let (mut start, mid, mut end) = (p, turn(a / 2.0), turn(a));
+    // `SetArcAngleAndEnd( angle, true )`: the end the start turned by `-angle.Normalize720()` about the centre, the two swapped for a negative angle
+    let mut n = a;
+    while n < -360.0 {
+        n += 360.0;
+    }
+    while n >= 360.0 {
+        n -= 360.0;
+    }
+    let (mut start, mut end) = (p, rotate_point(p, c, -n));
     if a < 0.0 {
         std::mem::swap(&mut start, &mut end);
     }
-    let num = |v: f64| {
-        let s = format!("{:.6}", (v * 1e6).round() / 1e6);
-        let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
-        if s == "-0" || s.is_empty() { "0".to_string() } else { s }
+    // `GetArcMid`: the start turned by `-GetArcAngle() / 2` about the centre, the arc's angle made from its points (`CalcArcAngles`: the end's angle at least the start's,
+    // a whole turn when they are the same)
+    // (`EDA_ANGLE( const VECTOR2D& )`, its exact cases first)
+    let angle_of = |q: (i64, i64)| {
+        let (x, y) = (q.0 - c.0, q.1 - c.1);
+        match () {
+            _ if x == 0 && y == 0 => 0.0,
+            _ if y == 0 => if x >= 0 { 0.0 } else { -180.0 },
+            _ if x == 0 => if y >= 0 { 90.0 } else { -90.0 },
+            _ if x == y => if x >= 0 { 45.0 } else { -135.0 },
+            _ if x == -y => if x >= 0 { -45.0 } else { 135.0 },
+            _ => (y as f64).atan2(x as f64).to_degrees(),
+        }
     };
-    let point = |tag: &str, (x, y): (f64, f64)| Sexpr::List(vec![Sexpr::Atom(tag.into()), Sexpr::Atom(num(x)), Sexpr::Atom(num(y))]);
+    let (sa, mut ea) = (angle_of(start), angle_of(end));
+    if ea == sa {
+        ea = sa + 360.0;
+    }
+    while ea < sa {
+        ea += 360.0;
+    }
+    let mid = rotate_point(start, c, -(ea - sa) / 2.0);
+    let num = |v: i64| {
+        let (sign, v) = if v < 0 { ("-", -v) } else { ("", v) };
+        let frac = format!("{:06}", v % 1_000_000);
+        let frac = frac.trim_end_matches('0');
+        if frac.is_empty() { format!("{sign}{}", v / 1_000_000) } else { format!("{sign}{}.{frac}", v / 1_000_000) }
+    };
+    let point = |tag: &str, (x, y): (i64, i64)| Sexpr::List(vec![Sexpr::Atom(tag.into()), Sexpr::Atom(num(x)), Sexpr::Atom(num(y))]);
     let mut out: Vec<Sexpr> = Vec::with_capacity(l.len());
     for x in l {
         match x.as_list().and_then(sexpr::tag) {
@@ -247,6 +294,12 @@ mod tests {
         assert_eq!(modern_courtyard_item(arc), "(fp_arc (start 1 0) (mid 0.707107 0.707107) (end 0 1) (layer F.CrtYd) (width 0.05))");
         let back = "(fp_arc (start 0 0) (end 1 0) (angle -90) (layer F.CrtYd) (width 0.05))";
         assert_eq!(modern_courtyard_item(back), "(fp_arc (start 0 -1) (mid 0.707107 -0.707107) (end 1 0) (layer F.CrtYd) (width 0.05))");
+        // more than a turn: `Normalize720` first; a whole turn: the end on the start, the mid half a turn round (`CalcArcAngles`: a ring, not nothing)
+        let arc = |a: &str| modern_courtyard_item(&format!("(fp_arc (start 0 0) (end 1 0) (angle {a}) (layer F.CrtYd) (width 0.05))"));
+        assert_eq!(arc("450"), arc("90"));
+        assert_eq!(arc("-450"), arc("-90"));
+        assert_eq!(arc("360"), "(fp_arc (start 1 0) (mid -1 0) (end 1 0) (layer F.CrtYd) (width 0.05))");
+        assert_eq!(arc("-200"), "(fp_arc (start -0.939693 0.34202) (mid -0.173648 -0.984808) (end 1 0) (layer F.CrtYd) (width 0.05))");
         let modern = r#"(fp_arc (start 1 0) (mid 0 1) (end -1 0) (stroke (width 0.05) (type solid)) (layer "F.CrtYd") (uuid "a"))"#;
         assert_eq!(modern_courtyard_item(modern), modern);
     }

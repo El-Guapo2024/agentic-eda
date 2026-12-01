@@ -2083,7 +2083,12 @@ pub(crate) fn write_footprint(
                 .collect()
         })
         .unwrap_or_default();
-    let courtyard_member = |u: &str| courtyard_uuids.iter().find(|(names, _)| names.iter().any(|n| n.as_deref() == Some(u))).and_then(|(_, w)| w.clone());
+    // (a text uuid first, over every item, then a place's: an exchange can give one item a text uuid that is another's place uuid -- a matched item keeps the old
+    // uuid --, and the member names the item whose text has it)
+    let courtyard_member = |u: &str| {
+        let by = |i: usize| courtyard_uuids.iter().find(|(names, _)| names[i].as_deref() == Some(u));
+        by(0).or_else(|| by(1)).and_then(|(_, w)| w.clone())
+    };
     // (an arc of a file from before KiCad 6 in the form a file of this version has: `courtyard_items::modern_courtyard_item`)
     if let Some(e) = own_courtyard {
         for item in &e.courtyard_items {

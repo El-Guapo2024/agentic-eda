@@ -103,8 +103,10 @@ pub fn courtyard_members_by_text_uuid(e: &mut FootprintExtra) {
     let by_place: Vec<(String, String)> = (0..e.courtyard_items.len())
         .filter_map(|k| Some((crate::courtyard_graphic_uuid(Some(e), &e.id, k), text_uuid(&e.courtyard_items[k])?)))
         .collect();
+    // (a member that is an item's text uuid names that item, even when it is another's place uuid too: an exchange can make it so)
+    let texts: Vec<String> = e.courtyard_items.iter().filter_map(|t| text_uuid(t)).collect();
     for m in e.groups.iter_mut().flat_map(|g| g.members.iter_mut()) {
-        if let Some((_, t)) = m.strip_prefix("uuid:").and_then(|u| by_place.iter().find(|(p, _)| p == u)) {
+        if let Some((_, t)) = m.strip_prefix("uuid:").filter(|u| !texts.iter().any(|t| t == u)).and_then(|u| by_place.iter().find(|(p, _)| p == u)) {
             *m = format!("uuid:{t}");
         }
     }

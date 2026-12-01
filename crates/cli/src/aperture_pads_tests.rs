@@ -1108,3 +1108,56 @@ fn duplicate_and_paste_of_a_flipped_part_keep_its_grouped_courtyard_item_their_o
 fn references_of(text: &str) -> Vec<String> {
     text.split("\n\t(footprint ").skip(1).filter_map(|b| b.split("(property \"Reference\" \"").nth(1)).map(|r| r.split('"').next().unwrap().to_string()).collect()
 }
+
+/// A group member names the courtyard item whose text has its uuid, even when that uuid is also another item's place uuid: Change Footprint to a footprint whose courtyard
+/// has a line more in front gives the second line (matched to the old first) the old first line's uuid, which is the new first line's place uuid (`crtyd:0`). Grouped
+/// in Ctrl+E with pad 1, the second line is the member written -- on the board, after Duplicate and Paste, and on the copies flipped -- never the first (the writer and
+/// the copy took the first item that had the uuid as its text's or its place's).
+#[test]
+fn a_group_names_the_courtyard_item_whose_text_has_its_uuid_not_another_by_its_place() {
+    let dir = board("member_by_text");
+    std::fs::write(dir.join("libs").join("Lib.pretty").join("TDSON-8-1-X.kicad_mod"), tdson_with_courtyard("insert")).unwrap();
+    step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into()], footprint: Some("Lib:TDSON-8-1-X".into()), options: ExchangeOptions::replace(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    let (_, design, _) = load(&dir).unwrap();
+    let e = design.drawings.as_ref().unwrap().footprint_extras.iter().find(|e| e.id == "Q1").unwrap().clone();
+    assert_eq!(e.courtyard_items.len(), 5);
+    let second = eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[1]).unwrap();
+    assert_eq!(second, eda_kicad::courtyard_graphic_uuid(Some(&e), "Q1", 0), "the case: the second line's uuid is the first's place uuid");
+    // Ctrl+E: the second courtyard line and pad 1 in a group, saved
+    step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "Q1".into() }), false, "test").unwrap();
+    let key = BoardFootprintCopy::key_of("Q1");
+    let (_, design, _) = load(&dir).unwrap();
+    let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+    let line = copy.graphics.iter().filter(|g| g.layer() == "F.CrtYd").nth(1).unwrap().id().to_string();
+    let pad = copy.pads.iter().find(|p| p.number == "1").unwrap().id.clone();
+    let group: Cmd = serde_json::from_value(serde_json::json!({ "op": "fp_item", "verb": "group", "footprint": key, "ids": [line, pad] })).unwrap();
+    step(&dir, group, false, "test").unwrap();
+    step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+    // every group's courtyard member is the footprint's second courtyard line
+    let check = |what: &str| {
+        let text = pcb(&dir);
+        assert_unique_uuids(&text, what);
+        let mut grouped = 0;
+        for r in references_of(&text) {
+            let b = block(&text, &r);
+            let Some(g) = b.lines().map(str::trim).find(|l| l.starts_with("(group ")) else { continue };
+            grouped += 1;
+            let lines: Vec<&str> = b.lines().map(str::trim).filter(|l| l.starts_with("(fp_line") && l.contains("CrtYd")).collect();
+            assert_eq!(lines.len(), 5, "{what} {r}: {b}");
+            let members: Vec<&str> = g[g.find("(members").unwrap()..].split('"').skip(1).step_by(2).collect();
+            let on: Vec<usize> = members.iter().filter_map(|m| lines.iter().position(|l| l.contains(&format!("(uuid \"{m}\")")))).collect();
+            assert_eq!(on, [1], "{what} {r}: the group's courtyard member is the second line: {g}\n{b}");
+        }
+        grouped
+    };
+    assert_eq!(check("saved"), 1);
+    step(&dir, Cmd::Duplicate { ids: vec!["Q1".into()] }, false, "test").unwrap();
+    let reply = crate::clipboard_api::copy(&dir, serde_json::json!({ "ids": ["Q1"], "reference": { "x": 0, "y": 0 } }).to_string().as_bytes());
+    assert_eq!(reply["ok"], true, "{reply}");
+    step(&dir, Cmd::PasteClipboard { text: reply["text"].as_str().unwrap().to_string(), at: Point { x: mm(30.0), y: mm(25.0) } }, false, "test").unwrap();
+    assert_eq!(check("duplicated and pasted"), 3);
+    for r in references_of(&pcb(&dir)).into_iter().filter(|r| !["Q2", "Q3"].contains(&r.as_str())) {
+        step(&dir, Cmd::Flip { part: r }, false, "test").unwrap();
+    }
+    assert_eq!(check("flipped"), 3);
+}

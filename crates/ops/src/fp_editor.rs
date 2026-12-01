@@ -637,13 +637,17 @@ impl Board<'_> {
                 let (kind, rest) = m.split_once(':')?;
                 match kind {
                     // (by the uuid it is written with, or -- written flipped, with its place's uuid -- by the one its text has: `courtyard_items::courtyard_item_uuid`)
-                    "uuid" => crtyd.iter().find(|(_, id)| board_uuids.get(id).is_some_and(|u| u == rest)).map(|(_, id)| id.clone()).or_else(|| {
-                        let each = eda_kicad::courtyard_items::courtyard_item_shapes_each(e);
-                        let k = e.courtyard_items.iter().position(|t| eda_kicad::aperture_pads::text_uuid(t).as_deref() == Some(rest))?;
-                        let j = each[..k].iter().filter(|x| x.is_some()).count();
-                        each[k].as_ref()?;
-                        crtyd.get(j).map(|(_, id)| id.clone())
-                    }),
+                    // (an item's text uuid first, over every item: an exchange can give one item a text uuid that is another's place uuid)
+                    "uuid" => {
+                        let by_text = || {
+                            let each = eda_kicad::courtyard_items::courtyard_item_shapes_each(e);
+                            let k = e.courtyard_items.iter().position(|t| eda_kicad::aperture_pads::text_uuid(t).as_deref() == Some(rest))?;
+                            let j = each[..k].iter().filter(|x| x.is_some()).count();
+                            each[k].as_ref()?;
+                            crtyd.get(j).map(|(_, id)| id.clone())
+                        };
+                        by_text().or_else(|| crtyd.iter().find(|(_, id)| board_uuids.get(id).is_some_and(|u| u == rest)).map(|(_, id)| id.clone()))
+                    }
                     _ => crtyd.iter().find(|(j, _)| rest.parse::<usize>().ok() == Some(*j)).map(|(_, id)| id.clone()),
                 }
             };
