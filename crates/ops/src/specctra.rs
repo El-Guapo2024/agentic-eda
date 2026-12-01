@@ -71,7 +71,9 @@ impl<'a> Board<'a> {
         let locked: std::collections::BTreeSet<String> = self.design.drawings.as_ref().map(|d| d.locked_ids.iter().cloned().collect()).unwrap_or_default();
         let copper = self.model.board.layers.len();
 
-        // The footprints of the session's placement.
+        // The footprints of the session's placement (one turned over keeps its pads' uuids, `FOOTPRINT::Flip`: `crate::pad_uuids`).
+        let turned: Vec<&str> = import.placements.iter().filter(|p| self.design.placement.as_ref().and_then(|pl| pl.footprints.iter().find(|f| f.id == p.reference)).is_some_and(|f| f.side != p.side)).map(|p| p.reference.as_str()).collect();
+        let pad_uuids = self.pad_uuids_now(turned);
         for place in &import.placements {
             let Some(fp) = self.design.placement.as_mut().and_then(|p| p.footprints.iter_mut().find(|f| f.id == place.reference)) else {
                 // `FindFootprintByReference` found it on the board the session was read against; a part the design has not placed has no footprint to move: skipped and
@@ -87,6 +89,8 @@ impl<'a> Board<'a> {
                 self.flip_footprint_fields(&place.reference, copper);
             }
         }
+
+        self.keep_pad_uuids(pad_uuids);
 
         // Delete the old tracks and vias but keep the locked ones.
         let rt: &mut RoutingSection = self.routing_mut();

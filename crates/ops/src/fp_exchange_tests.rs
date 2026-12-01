@@ -130,7 +130,10 @@ fn change_footprint_puts_the_part_on_the_new_one_and_keeps_its_pose_nets_lock_an
     assert_eq!(edit.fields.len(), 1);
     assert!(edit.reference.is_none(), "the Reference layout is the new footprint's default: text layout reset");
     assert!(edit.attrs.is_none(), "fabrication attributes reset");
-    assert!(dr.zone_overrides.is_empty() && dr.footprint_extras.is_empty(), "clearance overrides reset");
+    assert!(dr.zone_overrides.is_empty(), "clearance overrides reset");
+    // (no imported fact is left; the record holds only the uuids the matched pads keep, `newPad->SetUuid( oldPad->m_Uuid )`: their places moved)
+    let kept_only = |e: &eda_model::ir::FootprintExtra| e.id == "R1" && !e.child_uuids.is_empty() && e.child_uuids.keys().all(|k| k.starts_with("pad:")) && eda_model::ir::FootprintExtra { child_uuids: Default::default(), ..e.clone() } == eda_model::ir::FootprintExtra { id: "R1".into(), library_frame: true, ..Default::default() };
+    assert!(dr.footprint_extras.iter().all(kept_only), "imported facts reset: {:?}", dr.footprint_extras);
     // the symbol names the footprint the board has
     assert_eq!(d.schematic.as_ref().unwrap().symbols[0].footprint, "Test:R_B");
     assert_eq!(d.schematic.as_ref().unwrap().symbols[1].footprint, "Test:R_A");

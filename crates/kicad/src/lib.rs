@@ -57,7 +57,7 @@ pub use pcb_items::zone_hatch_offsets;
 mod pcb_table;
 mod clipboard;
 pub use clipboard::{export_pcb_clipboard, export_pcb_clipboard_with, parse_pcb_clipboard, pcb_clipboard_zone_fills, ClipFootprint, ClipGroup, ClipRef, Clipboard};
-pub use pcb::{custom_erc_pin_map, effective_rule_severities, kicad_footprint_orientation, unconnected_pad_nets, export_kicad_pcb, export_kicad_pcb_mapped, export_kicad_pcb_mapped_with, export_kicad_pcb_with, export_kicad_pro, export_kicad_pro_for};
+pub use pcb::{copper_pad_uuids, copper_pad_uuids_on, custom_erc_pin_map, effective_rule_severities, kicad_footprint_orientation, unconnected_pad_nets, export_kicad_pcb, export_kicad_pcb_mapped, export_kicad_pcb_mapped_with, export_kicad_pcb_with, export_kicad_pro, export_kicad_pro_for};
 
 mod sexpr;
 /// A layer of a board file taken out with what is on it: a source layer left unmatched in the import's layer dialog (`DIALOG_MAP_LAYERS`).

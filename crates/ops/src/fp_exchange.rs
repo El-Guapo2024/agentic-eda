@@ -701,6 +701,10 @@ impl Board<'_> {
         // oldPad->GetNetCode() )`, `SetPinFunction`, `SetPinType`), unless the netlist gives them by number (Update PCB from Schematic). A pad matched by its own
         // number keeps what it had; one the new footprint numbers otherwise takes the old pad's, and a new pad no old one matches has none.
         let pad_matches = if options.pads_by_number { Vec::new() } else { match_pads(old, &old_pose, &new, &new_pose) };
+        // the old pads' uuids as the board wrote them, and the pads matched whatever gives the nets: each matched new pad takes the old one's uuid (`newPad->SetUuid(
+        // oldPad->m_Uuid )`, `crate::pad_uuids`)
+        let old_pad_uuids = if placed_pose.is_some() { eda_kicad::copper_pad_uuids(&self.design, self.model, reference) } else { Vec::new() };
+        let uuid_matches = if options.pads_by_number { match_pads(old, &old_pose, &new, &new_pose) } else { pad_matches.clone() };
         let renumbered: Vec<(String, String)> = pad_matches.iter().map(|&(i, j)| (old.pads[i].number.clone(), new.pads[j].number.clone())).collect();
         let moves_pins = !options.pads_by_number && (renumbered.iter().any(|(a, b)| a != b) || new.pads.iter().any(|p| !renumbered.iter().any(|(_, b)| b == &p.number)));
         // each new pad the net of the old pad it matched, pad by pad (`newPad->SetNetCode( oldPad->GetNetCode() )`, UI-LEFT-3 P3-22): a pad matched by its place
@@ -848,6 +852,12 @@ impl Board<'_> {
             if let Some(f) = self.design.placement.as_mut().and_then(|p| p.footprints.iter_mut().find(|f| f.id == reference)) {
                 f.at = new_pose.at;
                 f.rot = new_pose.rot;
+            }
+        }
+        // the new pads matched to old ones keep their uuids
+        if placed_pose.is_some() {
+            if let Some(pose) = self.pose_of(reference).cloned() {
+                self.keep_matched_pad_uuids(reference, &pose, &new, &uuid_matches, &old_pad_uuids);
             }
         }
         // the footprint's zones are the new footprint's (`aNew->Zones()`: the old footprint goes with its own), put where it now is

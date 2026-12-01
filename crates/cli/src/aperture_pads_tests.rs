@@ -548,8 +548,8 @@ fn aperture_uuids_by_pad(text: &str, reference: &str) -> Vec<(Placed, String)> {
 }
 
 /// D (as far as `fixUuid` reaches): a board file's footprint keeps every copper pad's uuid, pad by pad, through Ctrl+E and Update Footprint on Board, and a flip
-/// after it (the save put them in the footprint's record, `child_uuids`), on the front and the back; the board written twice is the same. (A flip alone may still
-/// give a back footprint's pads new uuids, as on f56edc9f: a known gap, dog-board-todo.)
+/// after it (the save put them in the footprint's record, `child_uuids`), on the front and the back; the board written twice is the same. (A flip alone keeps them
+/// too: `a_flip_keeps_every_copper_pads_uuid_front_to_back_and_back_to_front`.)
 #[test]
 fn a_board_files_copper_pads_keep_their_uuids_through_ctrl_e_a_save_and_a_flip() {
     let dir = imported(&pcb(&board("copper_uuids_src")), "copper_uuids");
@@ -863,10 +863,10 @@ fn update_footprint_does_not_keep_a_courtyard_uuid_another_footprint_has() {
     assert_eq!(courtyard_and_field_uuids(&after, "Q3").0, courtyard_and_field_uuids(&before, "Q3").0);
 }
 
-/// Known gap D (dog-board-todo) pinned: the pad uuids a board file's footprint on the back is written with, read and after a flip, as the main line writes them
-/// (f56edc9f's flip: a flip alone gives a back footprint's copper pads new uuids, made from their place in the frame the footprint is written in). Saved DRC exclusions
-/// name pads by these uuids (`DrcExclusion::items`), so a change to them -- the fix of gap D included -- must be one that keeps every uuid already written; this golden
-/// says when one changes.
+/// The pad uuids a board file's footprint on the back is written with, read and after a flip. Saved DRC exclusions name pads by these uuids (`DrcExclusion::items`),
+/// so this golden says when one changes. Read, they are what every earlier build wrote. A flip keeps them (gap D, fixed on task-pad-uuids: `FOOTPRINT::Flip` keeps
+/// every child's uuid; before, a flip alone gave the copper pads new uuids made from their place in the frame the footprint is written in). And a board an earlier
+/// build saved after such a flip (the part on the front, its record keeping no pad uuid) is still written with the uuids that build wrote then.
 #[test]
 fn a_flip_of_a_back_board_file_footprint_writes_the_pad_uuids_it_always_wrote() {
     let dir = imported(&pcb(&board("flip_golden_src")), "flip_golden");
@@ -884,13 +884,21 @@ fn a_flip_of_a_back_board_file_footprint_writes_the_pad_uuids_it_always_wrote() 
         &[("1#1", "4279a404-8d6b-4571-aad7-47b7677a06da"), ("2#1", "73eb7be5-e109-4ef9-b0ff-480f0a40768e"), ("3#1", "047e2f8d-5893-4218-b5e1-cfdece7ca5eb"), ("4#1", "ad5a76cf-0cb2-4de3-a118-1af94a24dfa8"), ("5#1", "2e4c6490-8dbd-4a52-a82b-8e832f39978c")],
         &["4b39013d-a883-4930-ae17-5bcac11c7021", "42741730-a3c4-46a6-9d2e-24c31a5c3053", "4e38aa62-b08e-40a1-b67b-4e12149f6444", "6e11ebe0-3954-490b-861a-dad66c7cf5b7", "acdfce66-df95-4367-bdac-ef9c5fc1dfad", "4150d1ff-8541-48c1-9fa7-151941bd0127", "edc1a266-a109-44ca-9182-a04cae0b1df9", "d51c1621-b51a-43ef-b8f1-52632e0506bd", "0b376509-828e-4931-b594-14a112a7ecd7"],
     );
-    // (the copper pads' uuids change -- gap D; the pads on no copper keep theirs, pad by pad)
-    let want_flipped = golden(
+    // (what f56edc9f to 3cd9e4ee wrote after a flip: the copper pads new, the pads on no copper kept, pad by pad)
+    let earlier_flipped = golden(
         &[("1#1", "dff24133-549b-42d9-8974-085c80d40e24"), ("2#1", "2a960a4a-5a47-4101-96fb-ea1eb30a000b"), ("3#1", "9a72c8ba-95d4-4391-8e45-f6b4c02e3e82"), ("4#1", "ebd7164e-e280-4c0d-bbe6-ce421423841a"), ("5#1", "f77c2d58-160d-4e44-930e-ce14a5daced0")],
         &want_read.1.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     assert_eq!(read, want_read, "read: {read:#?}");
-    assert_eq!(flipped, want_flipped, "flipped: {flipped:#?}");
+    assert_eq!(flipped, want_read, "flipped, every pad keeps its uuid: {flipped:#?}");
+    // the board as an earlier build saved it after the flip: the record keeps no pad uuid
+    let (_, mut design, _) = load(&dir).unwrap();
+    let e = design.drawings.as_mut().unwrap().footprint_extras.iter_mut().find(|e| e.id == "Q3").unwrap();
+    assert!(e.child_uuids.keys().any(|k| k.starts_with("pad:")), "the flip kept the pads' uuids in the record: {:?}", e.child_uuids);
+    e.child_uuids.retain(|k, _| !k.starts_with("pad:"));
+    super::save(&dir, &design).unwrap();
+    let as_earlier = all(&pcb(&dir));
+    assert_eq!(as_earlier, earlier_flipped, "saved by an earlier build after the flip: {as_earlier:#?}");
     // and the courtyard's: the file's items as read; flipped, the uuids the board wrote in their place before (the footprint's own courtyard's, `crtyd:<k>`)
     assert_eq!(crtyd_read, ["a8b167da-f810-403f-b124-4ddc71e571c2", "a32c68a1-353f-47c2-86b7-c4a170ae679f", "95b4a3ea-853e-4e2a-97e3-11233098064b", "2baa0769-35a6-44fb-abeb-82f97473f179"], "courtyard read: {crtyd_read:?}");
     // (the same here: this board file was written from one made here, whose courtyard is the footprint's own)
@@ -1160,4 +1168,210 @@ fn a_group_names_the_courtyard_item_whose_text_has_its_uuid_not_another_by_its_p
         step(&dir, Cmd::Flip { part: r }, false, "test").unwrap();
     }
     assert_eq!(check("flipped"), 3);
+}
+
+// ------------------------------------------------------------------------------------------------- copper pad uuids (gap D, task-pad-uuids)
+
+/// TDSON-8-1 with its four signal pads 0.1 mm further out, under the name `TDSON-8-1-B` (in `Lib`): a footprint Change Footprint matches pad by pad to TDSON-8-1
+/// (`matchItemsBySimilarity<PAD>`: the same numbers), none of whose copper pads is where TDSON-8-1 has it but the drain.
+fn tdson_b() -> String {
+    TDSON.replacen("(footprint \"TDSON-8-1\"", "(footprint \"TDSON-8-1-B\"", 1).replace("(at -2.9 ", "(at -3 ")
+}
+
+/// [`board_with`], with the library `Lib` also holding [`tdson_b`].
+fn board_with_b(name: &str, poses: &[(&str, u32, Side)]) -> PathBuf {
+    let dir = board_with(name, poses, &[]);
+    std::fs::write(dir.join("libs").join("Lib.pretty").join("TDSON-8-1-B.kicad_mod"), tdson_b()).unwrap();
+    dir
+}
+
+/// The board file `text` read as File > Open makes it, with the project library `Lib` (TDSON-8-1 and [`tdson_b`]) an exchange reads from.
+fn imported_with_lib(text: &str, name: &str) -> PathBuf {
+    let dir = imported(text, name);
+    let lib = dir.join("libs").join("Lib.pretty");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("TDSON-8-1.kicad_mod"), TDSON).unwrap();
+    std::fs::write(lib.join("TDSON-8-1-B.kicad_mod"), tdson_b()).unwrap();
+    assert_eq!(crate::library_tables::add_library(&dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/Lib.pretty"}"#)["ok"], true);
+    dir
+}
+
+/// The two boards each check runs on: one made here (the library's footprints, no record) and the board file it writes read back (File > Open).
+fn both_kinds(name: &str, poses: &[(&str, u32, Side)]) -> Vec<(PathBuf, &'static str)> {
+    let here = board_with_b(&format!("{name}_here"), poses);
+    let file = imported_with_lib(&pcb(&board_with(&format!("{name}_src"), poses, &[])), &format!("{name}_file"));
+    vec![(here, "made here"), (file, "a board file's")]
+}
+
+fn update(dir: &Path, refs: &[&str]) {
+    step(dir, Cmd::ExchangeFootprints { references: refs.iter().map(|r| r.to_string()).collect(), footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+}
+
+fn change(dir: &Path, refs: &[&str], to: &str) {
+    step(dir, Cmd::ExchangeFootprints { references: refs.iter().map(|r| r.to_string()).collect(), footprint: Some(to.into()), options: ExchangeOptions::replace(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+}
+
+/// Gap D: `FOOTPRINT::Flip` keeps every child's uuid. A flip front -> back and back -> front keeps every copper pad's uuid pad by pad, on a board made here and on
+/// a board file's footprints; flipped back, the board is written as it was, byte for byte; no uuid is written twice.
+#[test]
+fn a_flip_keeps_every_copper_pads_uuid_front_to_back_and_back_to_front() {
+    let poses = [("Q1", 0, Side::Top), ("Q2", 90_000, Side::Bottom), ("Q3", 0, Side::Bottom)];
+    for (dir, what) in both_kinds("flip_keeps_copper", &poses) {
+        let before = pcb(&dir);
+        let was: Vec<Vec<(String, String)>> = ["Q1", "Q2", "Q3"].iter().map(|r| copper_uuids(&before, r)).collect();
+        for r in ["Q1", "Q2", "Q3"] {
+            step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+        }
+        let flipped = pcb(&dir);
+        for (i, r) in ["Q1", "Q2", "Q3"].iter().enumerate() {
+            assert_eq!(copper_uuids(&flipped, r), was[i], "{what} {r}: flipped");
+        }
+        assert_unique_uuids(&flipped, &format!("{what}: flipped"));
+        assert_eq!(pcb(&dir), flipped, "{what}: written again, the same");
+        for r in ["Q1", "Q2", "Q3"] {
+            step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+        }
+        let back = pcb(&dir);
+        for (i, r) in ["Q1", "Q2", "Q3"].iter().enumerate() {
+            assert_eq!(copper_uuids(&back, r), was[i], "{what} {r}: flipped back");
+        }
+        assert_eq!(back, before, "{what}: flipped back, the board as it was");
+    }
+}
+
+/// `ExchangeFootprint`: each new pad matched to an old one takes its uuid (`newPad->SetUuid( oldPad->m_Uuid )`). Change Footprint to a footprint whose signal pads
+/// are elsewhere keeps every matched copper pad's uuid, on the front and the back, made here and a board file's; and back again, the same; no uuid twice.
+#[test]
+fn change_footprint_keeps_the_matched_copper_pads_uuids() {
+    let poses = [("Q1", 0, Side::Top), ("Q2", 90_000, Side::Bottom), ("Q3", 0, Side::Bottom)];
+    for (dir, what) in both_kinds("change_keeps_copper", &poses) {
+        let before = pcb(&dir);
+        let was: Vec<Vec<(String, String)>> = ["Q1", "Q2", "Q3"].iter().map(|r| copper_uuids(&before, r)).collect();
+        change(&dir, &["Q1", "Q2", "Q3"], "Lib:TDSON-8-1-B");
+        let changed = pcb(&dir);
+        assert!(block(&changed, "Q1").contains("TDSON-8-1-B"), "{what}: changed");
+        for (i, r) in ["Q1", "Q2", "Q3"].iter().enumerate() {
+            assert_eq!(copper_uuids(&changed, r), was[i], "{what} {r}: changed");
+        }
+        assert_unique_uuids(&changed, &format!("{what}: changed"));
+        change(&dir, &["Q1", "Q2", "Q3"], NAME);
+        let again = pcb(&dir);
+        for (i, r) in ["Q1", "Q2", "Q3"].iter().enumerate() {
+            assert_eq!(copper_uuids(&again, r), was[i], "{what} {r}: changed back");
+        }
+        assert_unique_uuids(&again, &format!("{what}: changed back"));
+    }
+}
+
+/// A DRC exclusion names a pad by its uuid (`DrcExclusion::items`). One saved before a flip and one saved after it both still match after the flip and after Update
+/// Footprint (which used to clear the uuids the record kept), front and back, made here and a board file's.
+#[test]
+fn an_exclusion_saved_before_or_after_a_flip_still_matches_after_update_footprint() {
+    let poses = [("Q1", 0, Side::Top), ("Q3", 0, Side::Bottom)];
+    let uuid_of = |t: &str, r: &str| pad_line(t, r, "1").split("(uuid \"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let exclusion = |u: &str, r: &str| eda_model::ir::DrcExclusion { check: "clearance".into(), items: vec![u.to_string()], ids: vec![format!("{r}.1")], positions_nm: vec![], comment: String::new() };
+    for (dir, what) in both_kinds("exclusion_flip_update", &poses) {
+        let before = pcb(&dir);
+        let saved_before: Vec<_> = ["Q1", "Q3"].iter().map(|r| exclusion(&uuid_of(&before, r), r)).collect();
+        for r in ["Q1", "Q3"] {
+            step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+        }
+        let flipped = pcb(&dir);
+        let saved_after: Vec<_> = ["Q1", "Q3"].iter().map(|r| exclusion(&uuid_of(&flipped, r), r)).collect();
+        update(&dir, &["Q1", "Q3"]);
+        let updated = pcb(&dir);
+        for (i, r) in ["Q1", "Q3"].iter().enumerate() {
+            let now = uuid_of(&updated, r);
+            assert!(saved_before[i].matches("clearance", &[now.clone()]), "{what} {r}: saved before the flip, after the update");
+            assert!(saved_after[i].matches("clearance", &[now]), "{what} {r}: saved after the flip, after the update");
+            assert_eq!(copper_uuids(&updated, r), copper_uuids(&before, r), "{what} {r}: every pad");
+        }
+        assert_unique_uuids(&updated, &format!("{what}: updated"));
+    }
+}
+
+/// The board [`board_with`] makes with the schematic the studio shows for it stored (a rename is a symbol's).
+fn with_schematic(dir: &Path) {
+    let (_, mut design, model) = load(dir).unwrap();
+    let derived = super::derived_schematic(&design, &model).unwrap();
+    design.schematic = derived.schematic;
+    design.sheet_contents = derived.sheet_contents;
+    super::save(dir, &design).unwrap();
+}
+
+fn rename(dir: &Path, from: &str, to: &str) {
+    let (_, design, _) = load(dir).unwrap();
+    let root = design.schematic.as_ref().unwrap();
+    let cmd = Cmd::RenameSymbol { id: from.into(), new_id: to.into() };
+    let cmd = if root.symbols.iter().any(|s| s.id == from) {
+        cmd
+    } else {
+        let sheet = root.sheets.iter().find(|sh| design.sheet_contents.as_ref().is_some_and(|c| c.get(&sh.file).is_some_and(|s| s.symbols.iter().any(|x| x.id == from)))).unwrap_or_else(|| panic!("no sheet has {from}"));
+        Cmd::OnSheet { sheet: sheet.id.clone(), cmd: Box::new(cmd) }
+    };
+    step(dir, cmd, false, "test").unwrap_or_else(|e| panic!("rename {from} -> {to}: {}", super::reasons(&e)));
+}
+
+/// A footprint keeps its pads' uuids through a new reference (`FOOTPRINT::SetReference` touches no child), and none is written twice when a second part takes the
+/// reference the first had: flip Q1, rename Q1 to Q99, rename Q4 (the same footprint on the same side Q1 was) to Q1 -- the fifth review's mcu30 case.
+#[test]
+fn pad_uuids_survive_a_rename_and_none_is_written_twice_when_another_part_takes_the_old_reference() {
+    let dir = board_with("rename_uuids", &[("Q1", 0, Side::Top), ("Q4", 0, Side::Top)], &[]);
+    with_schematic(&dir);
+    let before = pcb(&dir);
+    let (q1, q4) = (copper_uuids(&before, "Q1"), copper_uuids(&before, "Q4"));
+    step(&dir, Cmd::Flip { part: "Q1".into() }, false, "test").unwrap();
+    rename(&dir, "Q1", "Q99");
+    let renamed = pcb(&dir);
+    assert_eq!(copper_uuids(&renamed, "Q99"), q1, "Q1 flipped and renamed Q99");
+    rename(&dir, "Q4", "Q1");
+    let text = pcb(&dir);
+    assert_eq!(copper_uuids(&text, "Q99"), q1, "Q99 after Q4 took Q1");
+    assert_eq!(copper_uuids(&text, "Q1"), q4, "Q4 renamed Q1");
+    assert_unique_uuids(&text, "after the renames");
+    // and Q99 flipped back, Q1 flipped: still none twice
+    step(&dir, Cmd::Flip { part: "Q99".into() }, false, "test").unwrap();
+    step(&dir, Cmd::Flip { part: "Q1".into() }, false, "test").unwrap();
+    let text = pcb(&dir);
+    assert_eq!((copper_uuids(&text, "Q99"), copper_uuids(&text, "Q1")), (q1, q4), "flipped again");
+    assert_unique_uuids(&text, "flipped again");
+}
+
+/// The writer never writes a pad uuid twice over the board: a uuid a footprint's record keeps for a pad (a board an earlier build saved, a part renamed) is that pad's,
+/// and another footprint's pad that would be made the same uuid from its place gets one of its own. Here Q2's record keeps, for its pad 1, the uuid Q1's pad 1 is
+/// made: Q2 keeps it, Q1's pad 1 gets another, and every other pad is as it was.
+#[test]
+fn a_pad_uuid_a_record_keeps_is_written_once_over_the_board() {
+    let dir = board_with("kept_uuid_once", &[("Q1", 0, Side::Top), ("Q2", 0, Side::Top)], &[]);
+    let before = pcb(&dir);
+    let q1_pad1 = copper_uuids(&before, "Q1")[0].1.clone();
+    let (_, mut design, _) = load(&dir).unwrap();
+    let dr = design.drawings.get_or_insert_with(Default::default);
+    let mut e = eda_model::ir::FootprintExtra { id: "Q2".into(), library_frame: true, ..Default::default() };
+    e.child_uuids.insert("pad:1#1".into(), q1_pad1.clone());
+    dr.footprint_extras.push(e);
+    super::save(&dir, &design).unwrap();
+    let text = pcb(&dir);
+    assert_unique_uuids(&text, "a kept uuid another pad is made");
+    assert_eq!(copper_uuids(&text, "Q2")[0].1, q1_pad1, "Q2 keeps the uuid its record names");
+    assert_ne!(copper_uuids(&text, "Q1")[0].1, q1_pad1);
+    assert_eq!(copper_uuids(&text, "Q1")[1..], copper_uuids(&before, "Q1")[1..], "Q1's other pads as they were");
+    assert_eq!(copper_uuids(&text, "Q2")[1..], copper_uuids(&before, "Q2")[1..], "Q2's other pads as they were");
+}
+
+/// The other ways a footprint goes to the other side keep its pads' uuids too: Flip of a selection (`FlipItems`, `EDIT_TOOL::Flip` -> `FOOTPRINT::Flip`) and a swap
+/// with a part on the other side (`SwapChain`, `EDIT_TOOL::Swap`); no uuid twice.
+#[test]
+fn flip_items_and_a_swap_across_sides_keep_the_pads_uuids() {
+    let dir = board_with("flip_items_uuids", &[("Q1", 0, Side::Top), ("Q2", 0, Side::Top), ("Q3", 0, Side::Bottom)], &[]);
+    let before = pcb(&dir);
+    let was: Vec<Vec<(String, String)>> = ["Q1", "Q2", "Q3"].iter().map(|r| copper_uuids(&before, r)).collect();
+    step(&dir, Cmd::FlipItems { ids: vec!["Q1".into()], pivot: Point { x: mm(10.0), y: mm(15.0) }, direction: eda_ops::FlipDirection::LeftRight }, false, "test").unwrap();
+    step(&dir, Cmd::SwapChain { parts: vec!["Q2".into(), "Q3".into()] }, false, "test").unwrap();
+    let text = pcb(&dir);
+    assert!(block(&text, "Q1").contains("(layer \"B.Cu\")") && block(&text, "Q2").contains("(layer \"B.Cu\")") && block(&text, "Q3").contains("(layer \"F.Cu\")"), "each on the other side");
+    for (i, r) in ["Q1", "Q2", "Q3"].iter().enumerate() {
+        assert_eq!(copper_uuids(&text, r), was[i], "{r}");
+    }
+    assert_unique_uuids(&text, "flipped and swapped");
 }

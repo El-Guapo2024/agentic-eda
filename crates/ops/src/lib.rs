@@ -95,6 +95,7 @@ pub use fp_exchange::{board_footprint, footprint_name_of, names_footprint_of, pe
 mod library_place;
 pub mod microwave;
 mod outline;
+mod pad_uuids;
 mod part_rename;
 mod reannotate;
 mod pcb_global_edit;
@@ -4523,11 +4524,14 @@ impl<'a> Board<'a> {
 
     fn flip(&mut self, part: &str) -> Result<(), Vec<CheckResult>> {
         self.require_placed(part)?;
+        // (`FOOTPRINT::Flip` keeps every pad's uuid, `pad_uuids`)
+        let pad_uuids = self.pad_uuids_now([part]);
         let fps = &mut self.design.placement.as_mut().unwrap().footprints;
         let i = fps.iter().position(|f| f.id == part).expect("caller checked the part is placed");
         fps[i].side = if fps[i].side == Side::Top { Side::Bottom } else { Side::Top };
         let copper = self.model.board.layers.len();
         self.flip_footprint_fields(part, copper);
+        self.keep_pad_uuids(pad_uuids);
         Ok(())
     }
 
@@ -5139,6 +5143,8 @@ impl<'a> Board<'a> {
             }
         }
         let poses: Vec<FootprintInstance> = parts.iter().map(|p| self.require_placed(p)).collect::<Result<_, _>>()?;
+        // (a part that changes side keeps its pads' uuids, `pad_uuids`)
+        let pad_uuids = self.pad_uuids_now(parts.iter().map(String::as_str));
         let n = parts.len();
         for (i, part) in parts.iter().enumerate() {
             let src = &poses[(i + 1) % n];
@@ -5148,6 +5154,7 @@ impl<'a> Board<'a> {
             let k = fps.iter().position(|f| f.id == *part).expect("caller checked the part is placed");
             fps[k].side = src.side;
         }
+        self.keep_pad_uuids(pad_uuids);
         Ok(())
     }
 

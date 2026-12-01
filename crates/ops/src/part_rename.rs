@@ -42,6 +42,8 @@ impl Board<'_> {
         let entries = self.design.drawings.as_ref().map(|d| d.renamed_parts.clone()).unwrap_or_default();
         let model = self.model;
         let renamed_parts = compose_renames(&entries, &map, |r| model.part(r).is_some() && !board_made.contains(r));
+        // (the pads keep their uuids under the new reference: `FOOTPRINT::SetReference` touches no child, `pad_uuids`)
+        let pad_uuids = self.pad_uuids_now(map.keys().map(String::as_str));
 
         if let Some(pl) = self.design.placement.as_mut() {
             for f in pl.footprints.iter_mut() {
@@ -141,5 +143,6 @@ impl Board<'_> {
         else if !renamed_parts.is_empty() {
             self.drawings_mut().renamed_parts = renamed_parts;
         }
+        self.keep_pad_uuids_renamed(pad_uuids, &map);
     }
 }

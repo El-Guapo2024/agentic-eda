@@ -1405,6 +1405,90 @@ pub(crate) fn library_aperture_uuid(own: Option<&eda_model::ir::FootprintExtra>,
     crate::note_child_place(reference, &place, &u);
     u
 }
+/// The pad uuids a footprint's record keeps (`FootprintExtra::child_uuids`, `pad:<n>#<k>`) over the whole board, each with the footprint it is kept by: the one of
+/// the lowest reference when two keep one (a board an earlier build saved with a copy's).
+fn kept_pad_uuids(design: &Design) -> std::collections::HashMap<&str, &str> {
+    let mut out: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for e in design.drawings.iter().flat_map(|d| d.footprint_extras.iter()) {
+        for (_, u) in e.child_uuids.iter().filter(|(p, _)| p.starts_with("pad:")) {
+            let owner = out.entry(u.as_str()).or_insert(e.id.as_str());
+            if e.id.as_str() < *owner {
+                *owner = e.id.as_str();
+            }
+        }
+    }
+    out
+}
+
+/// The uuid each copper pad of the footprint `fp` (`footprint`, both already in the frame the file has them in: see `write_footprint`'s `turn`) is written with, by
+/// the pad's index in `footprint`: its place (`pad:<n>#<k>`), the uuid, and whether the record keeps it.
+///
+/// A pad's uuid is the one its record keeps for its place (what Ctrl+E's save put back, `fixUuid`; what a flip, a new reference or an exchange kept: KiCad's
+/// `FOOTPRINT::Flip` and `SetReference` touch no child's uuid, `ExchangeFootprint` gives a matched pad the old one's), else one made from its place in that frame,
+/// as every earlier build made it. No uuid is written twice over the board (`KIID`s are unique): a kept uuid another footprint keeps too is the lower reference's
+/// (the other's pad is made its own from its place), and one made from a place that another footprint's record keeps is made again with a suffix.
+pub(crate) fn copper_pad_uuids_in_frame(design: &Design, fp: &FootprintInstance, footprint: &eda_model::Footprint, own: Option<&eda_model::ir::FootprintExtra>) -> Vec<(String, String, bool)> {
+    let kept_over_board = kept_pad_uuids(design);
+    let mut pads: Vec<(usize, &Pad)> = footprint.pads.iter().enumerate().collect();
+    pads.sort_by(|a, b| a.1.number.cmp(&b.1.number));
+    let mut out: Vec<(String, String, bool)> = vec![Default::default(); footprint.pads.len()];
+    let mut seen: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut pad_seeds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (pad_idx, pad) in pads {
+        let nth = {
+            let n = seen.entry(pad.number.as_str()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        // Pad numbers repeat by design (a connector's shield tab, several physical pads on one pin), so the number alone cannot make a unique uuid; the position
+        // can, since two pads of one footprint almost never coincide. The ones that do (a registration mark's crossed bars, all numbered "": `complex_hierarchy`'s
+        // MIRE has two rectangles on one point) would share one uuid, and KiCad would tell the second from the first by a uuid of its own making: the later
+        // pad's seed carries its index.
+        let mut seed = format!("pad:{}:{}:{}:{}", fp.id, pad.number, pad.at.0, pad.at.1);
+        if !pad_seeds.insert(seed.clone()) {
+            seed = format!("{seed}:{pad_idx}");
+            pad_seeds.insert(seed.clone());
+        }
+        let place = format!("pad:{}#{nth}", pad.number);
+        let kept = own.and_then(|e| e.child_uuids.get(&place)).filter(|u| kept_over_board.get(u.as_str()).is_none_or(|owner| *owner == fp.id));
+        out[pad_idx] = match kept {
+            Some(u) => (place, u.clone(), true),
+            None => {
+                let elsewhere = |u: &String| kept_over_board.get(u.as_str()).is_some_and(|owner| *owner != fp.id);
+                let mut u = crate::duid_raw(&seed);
+                let mut n = 0;
+                while elsewhere(&u) {
+                    n += 1;
+                    u = crate::duid_raw(&format!("{seed}:kept-elsewhere:{n}"));
+                }
+                (place, u, false)
+            }
+        };
+    }
+    out
+}
+
+/// The uuid each copper pad of the footprint `reference` is written with, by the pad's index in its footprint (`ConstraintModel::footprint_of`): its place
+/// (`pad:<n>#<k>`) and its uuid. Empty for a part that is not placed or has no footprint.
+pub fn copper_pad_uuids(design: &Design, model: &ConstraintModel, reference: &str) -> Vec<(String, String)> {
+    let Some(fp) = design.placement.as_ref().and_then(|p| p.footprints.iter().find(|f| f.id == reference)) else { return Vec::new() };
+    let Some(footprint) = model.part(reference).and_then(|p| model.footprint_of(p)) else { return Vec::new() };
+    copper_pad_uuids_on(design, fp, &footprint)
+}
+
+/// [`copper_pad_uuids`] of the footprint placed at `fp` on `footprint` (an exchange's new footprint, a part under its new reference before the model has it).
+pub fn copper_pad_uuids_on(design: &Design, fp: &FootprintInstance, footprint: &eda_model::Footprint) -> Vec<(String, String)> {
+    let own = design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == fp.id));
+    let turned;
+    let footprint = if written_half_turned(design, fp) {
+        turned = half_turned(footprint);
+        &turned
+    } else {
+        footprint
+    };
+    copper_pad_uuids_in_frame(design, fp, footprint, own).into_iter().map(|(p, u, _)| (p, u)).collect()
+}
+
 
 /// One footprint; returns the uuid it was written with (a group's `(members ..)` names it).
 #[allow(clippy::too_many_arguments)]
@@ -1687,7 +1771,8 @@ pub(crate) fn write_footprint(
 
     // The k-th pad that carries a number is the one the studio and a `PadEdit` name `NUM#k`.
     let mut seen: BTreeMap<&str, u32> = BTreeMap::new();
-    let mut pad_seeds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // the uuid each pad is written with, by its index in the footprint
+    let pad_uuid_list = copper_pad_uuids_in_frame(design, fp, footprint, own_extra);
     // The uuid each pad is written with, by `NUM#k`: a group of the footprint names its pads so.
     let mut pad_uuids: BTreeMap<String, String> = BTreeMap::new();
     for &(pad_idx, pad) in &pads {
@@ -1746,27 +1831,17 @@ pub(crate) fn write_footprint(
             stack: Default::default(),
         };
         let shape_text = crate::pad_shape::write_pad_shape(file_main.shape, file_main.roundrect_ratio, &main_ext, fp.side);
-        // Pad numbers repeat by design (a connector's shield tab, several
-        // physical pads on one pin), so the number alone cannot make a
-        // unique uuid; the position can, since two pads of one footprint
-        // almost never coincide. The ones that do (a registration mark's crossed bars, all numbered "": `complex_hierarchy`'s MIRE has two
-        // rectangles on one point) would share one uuid, and KiCad would tell the second from the first by a uuid of its own making: the later
-        // pad's seed carries its index.
-        let mut seed = format!("pad:{}:{}:{}:{}", fp.id, pad.number, pad.at.0, pad.at.1);
-        if !pad_seeds.insert(seed.clone()) {
-            seed = format!("{seed}:{pad_idx}");
-            pad_seeds.insert(seed.clone());
+        // (made from its place, or the one the record keeps for it: [`copper_pad_uuids_in_frame`])
+        let (place, uuid, kept) = pad_uuid_list[pad_idx].clone();
+        if kept {
+            crate::note_uuid(&uuid, &fp.id);
+            crate::note_item_uuid(&fp.id, &uuid);
+        } else {
+            let our_id = format!("{}.{}", fp.id, pad.number);
+            crate::note_uuid(&uuid, &our_id);
+            crate::note_item_uuid(&our_id, &uuid);
         }
-        let place = format!("pad:{}#{nth}", pad.number);
-        let uuid = match own_extra.and_then(|e| e.child_uuids.get(&place)) {
-            // the uuid Update Footprint on Board put back (`FootprintExtra::child_uuids`)
-            Some(_) => crate::child_uuid(own_extra, &fp.id, &place, &seed),
-            None => {
-                let u = crate::duid_for(&seed, &format!("{}.{}", fp.id, pad.number));
-                crate::note_child_place(&fp.id, &place, &u);
-                u
-            }
-        };
+        crate::note_child_place(&fp.id, &place, &uuid);
         pad_uuids.insert(format!("pad:{}#{nth}", pad.number), uuid.clone());
         // KiCad stores a pad's orientation as its footprint's own angle
         // plus the pad's own (0 for the overwhelming majority of pads) --

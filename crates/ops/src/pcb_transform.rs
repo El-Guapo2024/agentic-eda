@@ -381,6 +381,8 @@ impl Board<'_> {
         let copper = self.model.board.layers.len();
         let outer = (self.model.board.layers.first().cloned(), self.model.board.layers.last().cloned());
 
+        // (a footprint turned over keeps its pads' uuids, `FOOTPRINT::Flip`: `pad_uuids`)
+        let pad_uuids = if matches!(x, Xform::Flip { .. }) { self.pad_uuids_now(targets.parts.iter().map(String::as_str)) } else { Vec::new() };
         // Footprints first: `set_pose` takes `&mut self`, and the collections below borrow the design.
         for r in &targets.parts {
             let fp = self.require_placed(r)?;
@@ -398,6 +400,7 @@ impl Board<'_> {
                 self.flip_footprint_user_layers(r);
             }
         }
+        self.keep_pad_uuids(pad_uuids);
         // A field of a footprint that is itself being transformed goes with the footprint, not on its own.
         let own_fields: BTreeSet<String> = targets.fields.iter().filter(|f| !parse_field_id(f).is_some_and(|(r, _)| targets.parts.contains(r))).cloned().collect();
         self.transform_fields(&own_fields, x, copper)?;

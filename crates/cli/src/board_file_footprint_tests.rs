@@ -218,7 +218,7 @@ fn copper_pad_uuids(text: &str, reference: &str) -> Vec<(String, String)> {
 }
 
 /// D (as far as `fixUuid` reaches): a board file's footprint keeps its pads' uuids, pad by pad, through Ctrl+E and Update Footprint on Board and a flip after it (the
-/// save put them in the record, `child_uuids`), on the front and the back; and the board written twice is the same. (A flip alone is a known gap, dog-board-todo.)
+/// save put them in the record, `child_uuids`), on the front and the back; and the board written twice is the same. (A flip alone keeps them too since task-pad-uuids, `aperture_pads_tests`.)
 #[test]
 fn a_board_files_pads_keep_their_uuids_through_ctrl_e_a_save_and_a_flip() {
     let Some(dir) = imported_kicad("qa/data/pcbnew/issue11814.kicad_pcb", "pad_uuids") else { return };
