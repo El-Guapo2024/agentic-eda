@@ -177,8 +177,9 @@ fn form_tag(token: &str) -> Option<&str> {
 }
 
 /// The forms of [`LIBRARY_FORM_TAGS`] of the copy `fp`, as `format( const FOOTPRINT* )` writes them: `(descr ..)`, `(tags ..)`, `(private_layers ..)`,
-/// `(duplicate_pad_numbers_are_jumpers yes)` (written when on), `(jumper_pad_groups ..)`.
-fn library_forms(fp: &LibraryFootprint) -> Vec<String> {
+/// `(duplicate_pad_numbers_are_jumpers yes)` (written when on; off, `(duplicate_pad_numbers_are_jumpers no)` when `kept` -- the record's forms -- wrote the flag, as
+/// KiCad's `FormatBool` writes it either way), `(jumper_pad_groups ..)`.
+fn library_forms(fp: &LibraryFootprint, kept: &[String]) -> Vec<String> {
     let q = eda_kicad::sexpr_str;
     let st = &fp.settings;
     let mut out = Vec::new();
@@ -193,6 +194,8 @@ fn library_forms(fp: &LibraryFootprint) -> Vec<String> {
     }
     if st.duplicate_pad_numbers_are_jumpers {
         out.push("(duplicate_pad_numbers_are_jumpers yes)".to_string());
+    } else if kept.iter().any(|t| form_tag(t) == Some("duplicate_pad_numbers_are_jumpers")) {
+        out.push("(duplicate_pad_numbers_are_jumpers no)".to_string());
     }
     if !st.jumper_pad_groups.is_empty() {
         let groups: Vec<String> = st.jumper_pad_groups.iter().map(|g| format!("({})", g.iter().map(|n| q(n)).collect::<Vec<_>>().join(" "))).collect();
@@ -302,19 +305,52 @@ fn board_groups(fp: &LibraryFootprint, courtyard_member: &dyn Fn(usize, &str) ->
         .collect()
 }
 
-/// The uuid of the copy's child `id` on the board: the board item's it was cloned from (`m_boardFootprintUuids`), else a new one made from the reference and its id.
-fn copy_child_uuid(copy: &BoardFootprintCopy, id: &str) -> String {
-    copy.board_uuids.get(id).cloned().unwrap_or_else(|| eda_kicad::uuid_from_seed(&format!("footprint:{}:new:{id}", copy.reference)))
+/// The uuids Update Footprint on Board gives the copy's children (`fixUuid`): a child cloned from a board item has that item's (`m_boardFootprintUuids`), a new one a
+/// new uuid (`KIID()`), made here from the reference and the child's id and never one the board has already (`taken`: every uuid of the board as written before
+/// the save, so a child added in this session is not given the uuid of one added identical in an earlier one, whose id -- a hash of its content -- was the same).
+/// The same child always gets the same one.
+struct CopyUuids<'a> {
+    copy: &'a BoardFootprintCopy,
+    taken: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    made: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+}
+
+impl<'a> CopyUuids<'a> {
+    fn new(copy: &'a BoardFootprintCopy, taken: std::collections::BTreeSet<String>) -> Self {
+        CopyUuids { copy, taken: std::cell::RefCell::new(taken), made: Default::default() }
+    }
+
+    /// The uuid of the copy's child `id` on the board.
+    fn of(&self, id: &str) -> String {
+        if let Some(u) = self.copy.board_uuids.get(id) {
+            return u.clone();
+        }
+        if let Some(u) = self.made.borrow().get(id) {
+            return u.clone();
+        }
+        let mut taken = self.taken.borrow_mut();
+        let seed = format!("footprint:{}:new:{id}", self.copy.reference);
+        let u = (0..).map(|n| eda_kicad::uuid_from_seed(&if n == 0 { seed.clone() } else { format!("{seed}:{n}") })).find(|u| !taken.contains(u)).unwrap();
+        taken.insert(u.clone());
+        self.made.borrow_mut().insert(id.to_string(), u.clone());
+        u
+    }
+}
+
+/// Every uuid the board file of `design` has, as it is written now (empty when it cannot be written).
+fn board_file_uuids(design: &eda_model::ir::Design, model: &ConstraintModel) -> std::collections::BTreeSet<String> {
+    let text = eda_kicad::export_kicad_pcb(design, model, &eda_kicad::ExportMeta { date: "2000-01-01", title: "" }).unwrap_or_default();
+    text.split("(uuid \"").skip(1).filter_map(|r| r.split('"').next()).map(str::to_string).collect()
 }
 
 /// `SaveFootprintToBoard`'s `fixUuid` over the copy's children: each by its place in the footprint the copy becomes (the places of [`board_groups`]), with the uuid of the
 /// board item it was cloned from (`BoardFootprintCopy::board_uuids`), else a new one (`KIID()`, made from the reference and the child's id here). A group's place
 /// counts the groups the board keeps (those with a member).
-fn child_uuids_of(copy: &BoardFootprintCopy, courtyard_member: &dyn Fn(usize, &str) -> String) -> std::collections::BTreeMap<String, String> {
-    let fp = &copy.footprint;
+fn child_uuids_of(uuids: &CopyUuids, courtyard_member: &dyn Fn(usize, &str) -> String) -> std::collections::BTreeMap<String, String> {
+    let fp = &uuids.copy.footprint;
     let mut out = std::collections::BTreeMap::new();
     let mut put = |place: String, id: &str| {
-        out.insert(place, copy_child_uuid(copy, id));
+        out.insert(place, uuids.of(id));
     };
     for (i, g) in fp.graphics.iter().filter(|g| eda_model::fp_art::is_art_layer(g.layer())).enumerate() {
         put(format!("art:{i}"), g.id());
@@ -643,6 +679,8 @@ impl Board<'_> {
         if copy.footprint.pad_edit.is_some() {
             return Err(fail("ops_pad_edit", key, "a pad is being edited as graphic shapes: finish the pad edit first"));
         }
+        // (the uuids the board has before the save, which a new child of the copy is not given)
+        let uuids = CopyUuids::new(&copy, board_file_uuids(&self.design, self.model));
         // the name the copy came from; a built-in package's is the installed footprint the board names (`Resistor_SMD:R_0603_1608Metric` for a `0603`: the clone's
         // `GetFPID()`), so that the part is not left on a footprint named `0603`, which no library has
         let fpid = if part.footprint.is_none() && part.package.as_deref() == Some(copy.fpid.as_str()) { eda_model::footprint::footprint_lib_id(&part) } else { copy.fpid.clone() };
@@ -666,10 +704,10 @@ impl Board<'_> {
         // the board file's record of the footprint as it stands, and whether its file form is the footprint's (the writer writes its tokens)
         let old_record = self.design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == reference)).cloned();
         let written = eda_model::fp_items_place::written_name(self.model, &part);
-        // the pads on no copper the board wrote for it, as the copy was given them (`open_footprint_from_board`), with their nets
-        let opened_apertures: Vec<(Option<eda_model::ir::LibraryPad>, String)> = eda_kicad::aperture_pads::board_aperture_pads(&self.design, &old, &reference, &written)
+        // the pads on no copper the board wrote for it, as the copy was given them (`open_footprint_from_board`)
+        let opened_apertures: Vec<Option<eda_model::ir::LibraryPad>> = eda_kicad::aperture_pads::board_aperture_pads(&self.design, &old, &reference, &written)
             .into_iter()
-            .map(|bp| (eda_kicad::aperture_pads::aperture_library_pad(&bp.pad).map(|p| eda_model::ir::LibraryPad { id: String::new(), ..p }), bp.net))
+            .map(|bp| eda_kicad::aperture_pads::aperture_library_pad(&bp.pad).map(|p| eda_model::ir::LibraryPad { id: String::new(), ..p }))
             .collect();
         let live = old_record.as_ref().is_some_and(|e| e.holds_file_form() && e.source_name == written);
         let items = eda_model::fp_items_place::placed_kinds(&copy.footprint.items);
@@ -813,7 +851,7 @@ impl Board<'_> {
         }
         // `fixUuid`: each child of the copy takes the uuid of the board item it was cloned from (`m_boardFootprintUuids`), a child the copy added a new one
         if !copy.board_uuids.is_empty() {
-            extra.child_uuids = child_uuids_of(&copy, &courtyard_member);
+            extra.child_uuids = child_uuids_of(&uuids, &courtyard_member);
         }
         // the footprint's mask margin, solder mask bridges, net ties, clearance and zone connection (a footprint with no pad writes its own) are the board file's facts
         extra.solder_mask_margin = fp.settings.solder_mask_margin;
@@ -828,44 +866,45 @@ impl Board<'_> {
         }
         // the copy's description, keywords, private layers and jumper settings (UI-LEFT FF4), in place of the record's own forms of them, while the record's forms are the
         // footprint's (`source_name`): a record of a footprint made here becomes a library's (`from_library`, its fields still the symbol's and the edit's)
-        let forms = library_forms(fp);
+        let live_forms: &[String] = if extra.source_name == written { &extra.tokens } else { &[] };
+        let forms = library_forms(fp, live_forms);
         if extra.source_name.is_empty() && (!forms.is_empty() || !extra.groups.is_empty()) {
             extra.source_name = written.clone();
             extra.from_library = true;
         }
         if extra.source_name == written {
-            extra.tokens.retain(|t| !form_tag(t).is_some_and(|t| LIBRARY_FORM_TAGS.contains(&t)));
-            for (i, f) in forms.into_iter().enumerate() {
-                extra.tokens.insert(i.min(extra.tokens.len()), f);
+            // each in the place the record's form of the same tag had (the file's order), a new one at the front; a form the copy no longer has goes
+            let mut tokens: Vec<(String, bool)> = extra.tokens.drain(..).map(|t| (t, false)).collect();
+            let mut front = Vec::new();
+            for f in forms {
+                match tokens.iter().position(|(t, made)| !made && form_tag(t).is_some() && form_tag(t) == form_tag(&f)) {
+                    Some(i) => tokens[i] = (f, true),
+                    None => front.push(f),
+                }
             }
+            tokens.retain(|(t, made)| *made || !form_tag(t).is_some_and(|t| LIBRARY_FORM_TAGS.contains(&t)));
+            extra.tokens = front.into_iter().chain(tokens.into_iter().map(|(t, _)| t)).collect();
         }
         // its pads on no copper, while the record holds the footprint's own (`source_name`: else they are the facts of `new` above, which the writer then writes): the
-        // copy's, each with the net of the board's pad it was copied from and the uuid it had (`fixUuid`) -- the record's text as it was while the copy left them as they
-        // were and the record's frame is the one that text is in
+        // copy's, each with the uuid it had (`fixUuid`) -- the record's text as it was while the copy left them as they were and the record's frame is the one that text
+        // is in -- and on no net: `SaveFootprintToBoard`'s `ExchangeFootprint` gives a new pad that is on no copper layer `NETINFO_LIST::UNCONNECTED`, matched or not
+        // (pcb_edit_frame.cpp: `if( newPad->IsOnCopperLayer() ) newPad->SetNetCode( oldPad->GetNetCode() ) else newPad->SetNetCode( UNCONNECTED )`)
         if extra.source_name == written {
             let copied: Vec<&eda_model::ir::LibraryPad> = fp.pads.iter().filter(|p| !is_copper_pad(p)).collect();
             let plain = |p: &eda_model::ir::LibraryPad| eda_model::ir::LibraryPad { id: String::new(), ..p.clone() };
-            let unchanged = copied.len() == opened_apertures.len() && copied.iter().zip(&opened_apertures).all(|(c, (o, _))| o.as_ref() == Some(&plain(c)));
+            let unchanged = copied.len() == opened_apertures.len() && copied.iter().zip(&opened_apertures).all(|(c, o)| o.as_ref() == Some(&plain(c)));
             let frame = |e: &FootprintExtra| (e.courtyard_bottom, e.aux_pads_rot, e.library_frame);
             let kept = unchanged && old_record.as_ref().is_some_and(|o| o.source_name == written && frame(o) == frame(&extra));
             if !kept {
-                let mut taken = vec![false; opened_apertures.len()];
-                let pads: Vec<eda_kicad::aperture_pads::BoardAperturePad> = copied
-                    .iter()
-                    .zip(&aperture)
-                    .map(|(c, ap)| {
-                        let j = opened_apertures.iter().enumerate().position(|(j, (o, _))| !taken[j] && o.as_ref() == Some(&plain(c)));
-                        let net = j.map(|j| {
-                            taken[j] = true;
-                            opened_apertures[j].1.clone()
-                        });
-                        eda_kicad::aperture_pads::BoardAperturePad { pad: ap.clone(), net: net.unwrap_or_default(), uuid: Some(copy_child_uuid(&copy, &c.id)) }
-                    })
-                    .collect();
+                let pads: Vec<eda_kicad::aperture_pads::BoardAperturePad> =
+                    copied.iter().zip(&aperture).map(|(c, ap)| eda_kicad::aperture_pads::BoardAperturePad { pad: ap.clone(), net: String::new(), uuid: Some(uuids.of(&c.id)) }).collect();
                 // (a pad of the record this reader cannot place was not in the copy: it stays as the file had it)
                 let unplaced = old_record.as_ref().filter(|o| o.source_name == written).map(eda_kicad::aperture_pads::record_unplaced_aux_pads).unwrap_or_default();
                 extra.aux_pads = eda_kicad::aperture_pads::record_aux_pads(&extra, &pads);
                 extra.aux_pads.extend(unplaced);
+            }
+            for aux in extra.aux_pads.iter_mut() {
+                aux.net.clear();
             }
         }
         let dr = self.drawings_mut();
