@@ -286,7 +286,8 @@
     if (!lib || lib.writable) return t(true, `no read-only Resistor_SMD here (${JSON.stringify(lib)}): skipped`);
     const search = document.querySelector('[data-library-tree-search="footprint"]');
     await type(search, "R_0603_1608Metric");
-    const row = await until(() => document.querySelector(`[role=treeitem][data-name="${CSS.escape(ro)}"]`), 8000);
+    const row = await until(() => document.querySelector(`[role=treeitem][data-name="${CSS.escape(ro)}"]`), 20000);
+    // (20 s: the first search reads the installed libraries; under -j 3 it passed 8 s in two gates)
     if (!t(row, "the tree finds the installed footprint")) return;
     row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     const bar = await until(() => tid("fp-read-only-banner"), 8000);

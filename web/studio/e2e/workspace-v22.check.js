@@ -121,7 +121,9 @@
     A.tid("open-project-ok").click();
     t(await A.reloaded(), "the page loads again");
     t(A.doc().title === `${home} — PCB Editor`, `its title: ${A.doc().title}`);
-    t(A.w().__eda.state().counts.footprints === placed, `its placed footprints are shown: ${A.w().__eda.state().counts.footprints} of ${placed}`);
+    // (as in the second-page scenario: the board arrives with its own fetch after the title, later under load)
+    const fps = await until(() => A.w()?.__eda.state().counts.footprints === placed, 20000);
+    t(fps, `its placed footprints are shown: ${A.w()?.__eda.state().counts.footprints} of ${placed}`);
     const badOpen = await post("/api/workspace/open", { name: "../board" });
     t(badOpen.ok === false, `a path is not opened: ${badOpen.message}`);
   });
