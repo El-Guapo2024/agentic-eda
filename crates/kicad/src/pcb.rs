@@ -1751,7 +1751,10 @@ pub(crate) fn write_footprint(
         // almost never coincide. The ones that do (a registration mark's crossed bars, all numbered "": `complex_hierarchy`'s MIRE has two
         // rectangles on one point) would share one uuid, and KiCad would tell the second from the first by a uuid of its own making: the later
         // pad's seed carries its index.
-        let mut seed = format!("pad:{}:{}:{}:{}", fp.id, pad.number, pad.at.0, pad.at.1);
+        // (the place in the footprint's own frame, not the one it is written in: a back footprint is written half a turn round, `turn`, and a flip must not
+        // change the pad's uuid, `FOOTPRINT::Flip` keeps it)
+        let own_at = footprint_as_placed.pads.get(pad_idx).map_or(pad.at, |p| p.at);
+        let mut seed = format!("pad:{}:{}:{}:{}", fp.id, pad.number, own_at.0, own_at.1);
         if !pad_seeds.insert(seed.clone()) {
             seed = format!("{seed}:{pad_idx}");
             pad_seeds.insert(seed.clone());
