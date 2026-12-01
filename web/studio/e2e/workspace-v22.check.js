@@ -152,7 +152,9 @@
     t(r.ok === true && r.active === home, `the switch: ${JSON.stringify(r)}`);
     t(await B.reloaded(), "the second page loads again by itself");
     t(B.doc().title === `${home} — PCB Editor`, `on ${home}: ${B.doc().title}`);
-    t(B.w().__eda.state().counts.footprints === placed, "with its board");
+    // (the title is set when the project is known; its board arrives with its own fetch, later under load: wait for it, and say what was there)
+    const fps = await until(() => B.w()?.__eda.state().counts.footprints === placed, 20000);
+    t(fps, `with its board: ${B.w()?.__eda.state().counts.footprints} footprints of ${placed}`);
     await B.w().__eda.run("pcbnew.EditorControl.showEeschema").catch(() => null);
     await until(() => B.doc().title === `${home} — Schematic Editor`, 8000);
     t(B.doc().title === `${home} — Schematic Editor`, `the schematic editor's title: ${B.doc().title}`);
