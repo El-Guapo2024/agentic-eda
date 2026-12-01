@@ -21,9 +21,11 @@ use eda_model::ir::Design;
 use eda_model::ConstraintModel;
 
 /// Whether the design's nets came from a KiCad file (a `.kicad_pcb`, whose footprints keep what the file said; a `.kicad_sch` read whole), which named
-/// them already.
+/// them already. A footprint's record says so only when it is a board file's -- the uuid the file gave the footprint (kept through an exchange), or the file's
+/// own forms -- not when the board made it here (Update Footprint on Board, Update / Change Footprint, Place Footprint give a footprint made here a record
+/// with neither): a footprint saved or exchanged does not rename the board's nets.
 fn named_by_a_kicad_file(design: &Design) -> bool {
-    design.drawings.as_ref().is_some_and(|d| !d.footprint_extras.is_empty())
+    design.drawings.as_ref().is_some_and(|d| d.footprint_extras.iter().any(|e| e.uuid.is_some() || e.holds_file_form()))
         || design.schematic.as_ref().is_some_and(|s| s.imported_from_kicad)
         || design.sheet_contents.iter().flat_map(|c| c.values()).any(|s| s.imported_from_kicad)
 }
