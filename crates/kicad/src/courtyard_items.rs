@@ -70,6 +70,49 @@ pub fn match_courtyard_shapes(old: &[eda_model::fp_art::FpShape], new: &[eda_mod
     out
 }
 
+/// A courtyard item's text as a board file of this version may hold it: an arc of a file from before KiCad 6's arc format (`LEGACY_ARC_FORMATTING`, `(fp_arc (start
+/// <centre>) (end <first point>) (angle <degrees>))`) as KiCad's reader makes it (`PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE`: `SetCenter`, `SetStart`,
+/// `SetArcAngleAndEnd( angle, true )` -- the end the start turned by `-angle` about the centre, `RotatePoint`, and the two swapped for a negative angle) and writes it,
+/// `(start ..) (mid ..) (end ..)`; every other token as it was. The record keeps the file's text; written as it was into a file of this version, kicad-cli refuses it
+/// ("Expecting 'mid'"). Any other text is returned as it is.
+pub fn modern_courtyard_item(item: &str) -> String {
+    if !item.trim_start().starts_with("(fp_arc") || !item.contains("(angle ") {
+        return item.to_string();
+    }
+    let Ok(Sexpr::List(l)) = sexpr::parse(item) else { return item.to_string() };
+    let xy = |name: &str| sexpr::find(&l, name).and_then(|x| Some((sexpr::num(x, 1)?, sexpr::num(x, 2)?)));
+    let (Some(c), Some(p), Some(a)) = (xy("start"), xy("end"), sexpr::find(&l, "angle").and_then(|x| sexpr::num(x, 1))) else { return item.to_string() };
+    // `RotatePoint( p, c, -angle )`: x' = x cos a - y sin a, y' = y cos a + x sin a about the centre
+    let turn = |deg: f64| {
+        let (sin, cos) = deg.to_radians().sin_cos();
+        let (x, y) = (p.0 - c.0, p.1 - c.1);
+        (c.0 + x * cos - y * sin, c.1 + y * cos + x * sin)
+    };
+    let (mut start, mid, mut end) = (p, turn(a / 2.0), turn(a));
+    if a < 0.0 {
+        std::mem::swap(&mut start, &mut end);
+    }
+    let num = |v: f64| {
+        let s = format!("{:.6}", (v * 1e6).round() / 1e6);
+        let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+        if s == "-0" || s.is_empty() { "0".to_string() } else { s }
+    };
+    let point = |tag: &str, (x, y): (f64, f64)| Sexpr::List(vec![Sexpr::Atom(tag.into()), Sexpr::Atom(num(x)), Sexpr::Atom(num(y))]);
+    let mut out: Vec<Sexpr> = Vec::with_capacity(l.len());
+    for x in l {
+        match x.as_list().and_then(sexpr::tag) {
+            Some("start") => {
+                out.push(point("start", start));
+                out.push(point("mid", mid));
+            }
+            Some("end") => out.push(point("end", end)),
+            Some("angle") => {}
+            _ => out.push(x),
+        }
+    }
+    sexpr::to_text(&Sexpr::List(out))
+}
+
 /// A courtyard item's text (`FootprintExtra::courtyard_items`, as its file wrote it for the side it was read on) for the footprint on the other side: what
 /// `FOOTPRINT::Flip` makes of the child (`PCB_SHAPE::Flip`, footprint.cpp ~3006 at KiCad 8303b2ad), whatever its layer -- each point (`start`, `mid`, `end`, `center`,
 /// every `xy`) mirrored in the footprint's frame, an older arc's `(angle ..)` negated, every layer name flipped (`FlipLayer`), and every other token -- its stroke,
@@ -180,6 +223,33 @@ pub fn restyle_courtyard_item(item: &str, layer: Option<&str>, width: Option<Nm>
 mod tests {
     use super::*;
     use eda_model::units::mm;
+
+    /// The flip of a courtyard item's text: mirrored in x (a record in the file's frame) or in y (one in the library's frame, read half a turn round), its layer flipped,
+    /// every other token kept; an older arc's angle negated; a second flip is the text again.
+    #[test]
+    fn a_courtyard_item_is_flipped_in_its_text() {
+        let line = r#"(fp_line (start -3 -2) (end 4 0) (stroke (width 0.05) (type solid)) (locked yes) (layer "F.CrtYd") (uuid "a"))"#;
+        let x = flipped_courtyard_item(line, false).unwrap();
+        assert_eq!(x, r#"(fp_line (start 3 -2) (end -4 0) (stroke (width 0.05) (type solid)) (locked yes) (layer "B.CrtYd") (uuid "a"))"#);
+        let y = flipped_courtyard_item(line, true).unwrap();
+        assert_eq!(y, r#"(fp_line (start -3 2) (end 4 0) (stroke (width 0.05) (type solid)) (locked yes) (layer "B.CrtYd") (uuid "a"))"#);
+        assert_eq!(flipped_courtyard_item(&x, false).unwrap(), line);
+        assert_eq!(flipped_courtyard_item(&y, true).unwrap(), line);
+        let old_arc = "(fp_arc (start 1 0) (end 2 0) (angle 90) (layer B.CrtYd) (width 0.05))";
+        assert_eq!(flipped_courtyard_item(old_arc, false).unwrap(), "(fp_arc (start -1 0) (end -2 0) (angle -90) (layer F.CrtYd) (width 0.05))");
+    }
+
+    /// An arc in the form of a file from before KiCad 6 (`(start <centre>) (end <first point>) (angle ..)`) as KiCad's reader makes it: the end is the first point turned by
+    /// `-angle` about the centre (`SetArcAngleAndEnd`, `RotatePoint`), the two swapped for a negative angle; written `(start) (mid) (end)`.
+    #[test]
+    fn an_arc_of_an_older_file_is_written_with_its_mid() {
+        let arc = "(fp_arc (start 0 0) (end 1 0) (angle 90) (layer F.CrtYd) (width 0.05))";
+        assert_eq!(modern_courtyard_item(arc), "(fp_arc (start 1 0) (mid 0.707107 0.707107) (end 0 1) (layer F.CrtYd) (width 0.05))");
+        let back = "(fp_arc (start 0 0) (end 1 0) (angle -90) (layer F.CrtYd) (width 0.05))";
+        assert_eq!(modern_courtyard_item(back), "(fp_arc (start 0 -1) (mid 0.707107 -0.707107) (end 1 0) (layer F.CrtYd) (width 0.05))");
+        let modern = r#"(fp_arc (start 1 0) (mid 0 1) (end -1 0) (stroke (width 0.05) (type solid)) (layer "F.CrtYd") (uuid "a"))"#;
+        assert_eq!(modern_courtyard_item(modern), modern);
+    }
 
     #[test]
     fn the_layer_and_the_stroke_width_are_set_in_the_text() {

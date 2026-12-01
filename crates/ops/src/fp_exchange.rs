@@ -411,13 +411,18 @@ fn keep_matched_courtyard_uuids(record: &mut Option<FootprintExtra>, reference: 
         return;
     }
     let old_shapes: Vec<eda_model::fp_art::FpShape> = old.iter().map(|(s, _)| s.clone()).collect();
+    let old_uuids: Vec<String> = old.iter().map(|(_, u)| u.clone()).collect();
     // (record items written on the other side than they were read for go by their `crtyd:<k>` child uuid: `courtyard_items::courtyard_item_uuid`)
     if let Some(e) = record.as_mut().filter(|e| !e.courtyard_items.is_empty() && e.source_name == written_name && e.courtyard_bottom != (side == Side::Bottom)) {
         let each = eda_kicad::courtyard_items::courtyard_item_shapes_each(e);
         let readable: Vec<usize> = (0..each.len()).filter(|&k| each[k].is_some()).collect();
         let shapes: Vec<eda_model::fp_art::FpShape> = each.into_iter().flatten().map(|(s, _)| s).collect();
-        for (i, j) in eda_kicad::courtyard_items::match_courtyard_shapes(&old_shapes, &shapes) {
-            e.child_uuids.insert(format!("crtyd:{}", readable[j]), old[i].1.clone());
+        let matches: Vec<(usize, usize)> = eda_kicad::courtyard_items::match_courtyard_shapes(&old_shapes, &shapes).into_iter().map(|(i, j)| (i, readable[j])).collect();
+        let current: Vec<String> = (0..e.courtyard_items.len()).map(|k| eda_kicad::courtyard_graphic_uuid(Some(e), reference, k)).collect();
+        for (k, u) in courtyard_uuids_after_exchange(reference, &current, &matches, &old_uuids).into_iter().enumerate() {
+            if u != current[k] {
+                e.child_uuids.insert(format!("crtyd:{k}"), u);
+            }
         }
         return;
     }
@@ -426,22 +431,58 @@ fn keep_matched_courtyard_uuids(record: &mut Option<FootprintExtra>, reference: 
         let each = eda_kicad::courtyard_items::courtyard_item_shapes_each(e);
         let readable: Vec<usize> = (0..each.len()).filter(|&k| each[k].is_some()).collect();
         let shapes: Vec<eda_model::fp_art::FpShape> = each.into_iter().flatten().map(|(s, _)| s).collect();
-        for (i, j) in eda_kicad::courtyard_items::match_courtyard_shapes(&old_shapes, &shapes) {
-            let k = readable[j];
-            let was = eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[k]);
-            e.courtyard_items[k] = eda_kicad::aperture_pads::with_text_uuid(&e.courtyard_items[k], &old[i].1);
-            if let Some(was) = was {
-                for m in e.groups.iter_mut().flat_map(|g| g.members.iter_mut()).filter(|m| m.strip_prefix("uuid:") == Some(was.as_str())) {
-                    *m = format!("uuid:{}", old[i].1);
+        let matches: Vec<(usize, usize)> = eda_kicad::courtyard_items::match_courtyard_shapes(&old_shapes, &shapes).into_iter().map(|(i, j)| (i, readable[j])).collect();
+        // (an item with no uuid of its own is written with none: it keeps none unless matched)
+        let current: Vec<String> = e.courtyard_items.iter().map(|t| eda_kicad::aperture_pads::text_uuid(t).unwrap_or_default()).collect();
+        for (k, u) in courtyard_uuids_after_exchange(reference, &current, &matches, &old_uuids).into_iter().enumerate() {
+            if u == current[k] || (current[k].is_empty() && !matches.iter().any(|(_, m)| *m == k)) {
+                continue;
+            }
+            e.courtyard_items[k] = eda_kicad::aperture_pads::with_text_uuid(&e.courtyard_items[k], &u);
+            if !current[k].is_empty() {
+                for m in e.groups.iter_mut().flat_map(|g| g.members.iter_mut()).filter(|m| m.strip_prefix("uuid:") == Some(current[k].as_str())) {
+                    *m = format!("uuid:{u}");
                 }
             }
         }
         return;
     }
-    for (i, j) in eda_kicad::courtyard_items::match_courtyard_shapes(&old_shapes, &new.art.courtyard) {
-        let e = record.get_or_insert_with(|| FootprintExtra { id: reference.to_string(), library_frame: true, ..Default::default() });
-        e.child_uuids.insert(format!("crtyd:{j}"), old[i].1.clone());
+    let matches = eda_kicad::courtyard_items::match_courtyard_shapes(&old_shapes, &new.art.courtyard);
+    let current: Vec<String> = (0..new.art.courtyard.len()).map(|j| eda_kicad::courtyard_graphic_uuid(record.as_ref(), reference, j)).collect();
+    for (j, u) in courtyard_uuids_after_exchange(reference, &current, &matches, &old_uuids).into_iter().enumerate() {
+        if u != current[j] {
+            let e = record.get_or_insert_with(|| FootprintExtra { id: reference.to_string(), library_frame: true, ..Default::default() });
+            e.child_uuids.insert(format!("crtyd:{j}"), u);
+        }
     }
+}
+
+/// The uuid each of the new footprint's courtyard graphics is written with after `ExchangeFootprint`: a graphic matched to an old one (`matches`, `(old, new)`) takes the
+/// old one's (`newItem->SetUuid( oldItem->m_Uuid )`); every other keeps the one it has (`current`) unless that is one of the old footprint's (`old`) or already given --
+/// then it gets a new one (`newItem->ResetUuid()`, a fresh `KIID`), made from the reference and its place, that none of these is. So no uuid is written twice when the
+/// match is not place for place (a graphic inserted, removed or reordered).
+fn courtyard_uuids_after_exchange(reference: &str, current: &[String], matches: &[(usize, usize)], old: &[String]) -> Vec<String> {
+    let mut out: Vec<Option<String>> = vec![None; current.len()];
+    let mut taken: BTreeSet<String> = old.iter().cloned().collect();
+    for &(i, k) in matches {
+        out[k] = Some(old[i].clone());
+    }
+    for (k, u) in current.iter().enumerate() {
+        if out[k].is_none() && !u.is_empty() && !taken.contains(u) && !current[..k].contains(u) {
+            out[k] = Some(u.clone());
+        }
+        if let Some(u) = &out[k] {
+            taken.insert(u.clone());
+        }
+    }
+    for k in 0..current.len() {
+        if out[k].is_none() {
+            let u = (0..).map(|n| eda_kicad::uuid_from_seed(&format!("footprint:{reference}:crtyd:fresh:{k}:{n}"))).find(|u| !taken.contains(u)).unwrap();
+            taken.insert(u.clone());
+            out[k] = Some(u);
+        }
+    }
+    out.into_iter().map(Option::unwrap).collect()
 }
 
 /// The name of the field a record's token is (`(property "Name" ..)`), `None` for another token.

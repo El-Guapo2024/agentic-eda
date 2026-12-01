@@ -853,8 +853,16 @@ impl Board<'_> {
         let old_art = LibraryFootprint::from_engine_footprint(&old).to_engine_footprint().art;
         // (a courtyard graphic of a group: by the uuid of its kept text while the board writes those, else by its place among the courtyard's graphics)
         let kept_text = courtyard_kept && !extra.courtyard_items.is_empty();
+        // (by the item's own text uuid, which goes with it to a copy (`renew_record_uuids`), not the place uuid it is written with on the other side, which names the
+        // original's place: `courtyard_items::courtyard_item_uuid`)
+        let text_uuid_of = |u: &str| -> String {
+            old_record
+                .as_ref()
+                .and_then(|e| (0..e.courtyard_items.len()).find(|&k| eda_kicad::courtyard_items::courtyard_item_uuid(e, &reference, k, pose.side).as_deref() == Some(u)).and_then(|k| eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[k])))
+                .unwrap_or_else(|| u.to_string())
+        };
         let courtyard_member = |j: usize, id: &str| match copy.board_uuids.get(id).filter(|_| kept_text) {
-            Some(u) => format!("uuid:{u}"),
+            Some(u) => format!("uuid:{}", text_uuid_of(u)),
             None => format!("crtyd:{j}"),
         };
         if !fp.items.groups.is_empty() {

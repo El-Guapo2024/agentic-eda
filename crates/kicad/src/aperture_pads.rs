@@ -95,6 +95,21 @@ pub fn with_text_uuid(text: &str, uuid: &str) -> String {
     format!("{} (uuid \"{uuid}\"){}", &text[..at], &text[at..])
 }
 
+/// The record `e`'s group members that name a courtyard item by the uuid it is written with on the other side than it was read for (its place's,
+/// [`crate::courtyard_items::courtyard_item_uuid`]: a Ctrl+E save of a flipped footprint, or of a back part an earlier Update left the library's items for the front,
+/// stored those) named by the item's own text uuid instead, which goes with the item -- through [`renew_record_uuids`] to a copy's item, where the place uuid is the
+/// original footprint's (`FOOTPRINT::Duplicate` clones the group with every member). `e.id` is the footprint the record is of.
+pub fn courtyard_members_by_text_uuid(e: &mut FootprintExtra) {
+    let by_place: Vec<(String, String)> = (0..e.courtyard_items.len())
+        .filter_map(|k| Some((crate::courtyard_graphic_uuid(Some(e), &e.id, k), text_uuid(&e.courtyard_items[k])?)))
+        .collect();
+    for m in e.groups.iter_mut().flat_map(|g| g.members.iter_mut()) {
+        if let Some((_, t)) = m.strip_prefix("uuid:").and_then(|u| by_place.iter().find(|(p, _)| p == u)) {
+            *m = format!("uuid:{t}");
+        }
+    }
+}
+
 /// `e`'s children kept as the file's text given uuids of their own: its pads with no copper (each by its place, `footprint:<ref>:aperture:<i>`), its courtyard
 /// items and its other forms (the Datasheet and Description fields, ..), each made from the footprint's reference and the uuid it had, and the groups' members that
 /// named a courtyard item by its uuid (`uuid:<u>`) following it. A library footprint's record put on a part (Place Footprint, Update / Change Footprint) holds the

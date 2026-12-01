@@ -839,7 +839,10 @@ impl Board<'_> {
             // clipboard's `PAD`s as they are)
             let model_footprint = if definition.is_none() { self.model.footprint_of(&probe) } else { None };
             new_extras.extend(f.extra.iter().map(|e| {
-                let mut copy = FootprintExtra { id: reference.clone(), uuid: None, child_uuids: Default::default(), ..e.clone() };
+                // (a group member naming a courtyard item by the original's place uuid names it by its text first, which the copy's item takes a new one of)
+                let mut original = e.clone();
+                eda_kicad::aperture_pads::courtyard_members_by_text_uuid(&mut original);
+                let mut copy = FootprintExtra { id: reference.clone(), uuid: None, child_uuids: Default::default(), ..original };
                 eda_kicad::aperture_pads::renew_record_uuids(&mut copy);
                 if let (Some(known), Some(def)) = (model_footprint.as_ref(), f.definition.as_ref()) {
                     copy.pads = pads_in_order_of(&copy.pads, def, known);

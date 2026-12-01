@@ -650,6 +650,131 @@ fn a_flip_takes_every_courtyard_item_whole_and_global_edit_of_one_keeps_it() {
     assert_groups_resolve(&text, fp, "both on B.SilkS");
 }
 
+/// A board file's footprint whose courtyard items' points are its pads' places (pads 1..6), on `side` at `at` turned `rot`.
+fn pinned_courtyard_footprint(reference: &str, side: char, at: (f64, f64), rot: u32, n: u32) -> String {
+    let p = [(-1.0, -0.5), (2.0, -1.5), (1.5, 2.0), (3.0, 0.0), (0.0, 3.0), (2.12132, 2.12132)];
+    let pt = |k: usize| format!("{} {}", p[k - 1].0, p[k - 1].1);
+    let u = |k: u32| format!("00000000-0000-0000-0000-{:012x}", n * 100 + k);
+    let mut s = format!("  (footprint \"Lib:Pinned\" (layer \"{side}.Cu\") (uuid \"{}\") (at {} {} {rot})\n", u(1), at.0, at.1);
+    s += &format!("    (property \"Reference\" \"{reference}\" (at 0 -4 {rot}) (layer \"{side}.SilkS\") (uuid \"{}\") (effects (font (size 1 1) (thickness 0.15))))\n", u(2));
+    s += &format!("    (property \"Value\" \"P\" (at 0 4 {rot}) (layer \"{side}.Fab\") (uuid \"{}\") (effects (font (size 1 1) (thickness 0.15))))\n    (attr smd)\n", u(3));
+    for k in 1..=6 {
+        s += &format!("    (pad \"{k}\" smd rect (at {} {rot}) (size 0.3 0.3) (layers \"{side}.Cu\" \"{side}.Paste\" \"{side}.Mask\") (uuid \"{}\"))\n", pt(k), u(10 + k as u32));
+    }
+    let l = format!("(layer \"{side}.CrtYd\")");
+    s += &format!("    (fp_poly (pts (xy {}) (xy {}) (xy {})) (stroke (width 0.05) (type solid)) (fill none) {l} (uuid \"{}\"))\n", pt(1), pt(2), pt(3), u(20));
+    s += &format!("    (fp_arc (start {}) (mid {}) (end {}) (stroke (width 0.05) (type solid)) {l} (uuid \"{}\"))\n", pt(4), pt(6), pt(5), u(21));
+    s += &format!("    (fp_curve (pts (xy {}) (xy {}) (xy {}) (xy {})) (stroke (width 0.05) (type solid)) {l} (uuid \"{}\"))\n", pt(1), pt(2), pt(3), pt(4), u(22));
+    s += &format!("    (fp_circle (center {}) (end {}) (stroke (width 0.05) (type solid)) (fill none) {l} (uuid \"{}\"))\n", pt(2), pt(4), u(23));
+    s += &format!("    (fp_line (start {}) (end {}) (stroke (width 0.05) (type solid)) (locked yes) {l} (uuid \"{}\"))\n", pt(1), pt(4), u(24));
+    s += &format!("    (fp_rect (start {}) (end {}) (stroke (width 0.05) (type solid)) (fill none) {l} (uuid \"{}\"))\n  )\n", pt(1), pt(3), u(25));
+    s
+}
+
+/// Each courtyard item's points, in the footprint block `fp`, are the places of the pads they were drawn on (poly 1 2 3, arc 4 6 5, curve 1 2 3 4, circle 2 4,
+/// line 1 4, rect 1 3), on the courtyard of the footprint's side, the line still locked.
+fn assert_courtyard_on_its_pads(fp: &str, side: char, what: &str) {
+    let num = |t: &str| t.parse::<f64>().unwrap();
+    let pads: std::collections::BTreeMap<String, (f64, f64)> = fp
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("(pad \""))
+        .map(|l| {
+            let n = l.split('"').nth(1).unwrap().to_string();
+            let at: Vec<&str> = l[l.find("(at ").unwrap() + 4..].split(')').next().unwrap().split_whitespace().collect();
+            (n, (num(at[0]), num(at[1])))
+        })
+        .collect();
+    let want: [(&str, &[u32]); 6] = [("(fp_poly", &[1, 2, 3]), ("(fp_arc", &[4, 6, 5]), ("(fp_curve", &[1, 2, 3, 4]), ("(fp_circle", &[2, 4]), ("(fp_line", &[1, 4]), ("(fp_rect", &[1, 3])];
+    let items: Vec<&str> = fp.lines().map(str::trim).filter(|l| l.contains("CrtYd\"")).collect();
+    assert_eq!(items.len(), 6, "{what}: {fp}");
+    for (tag, ks) in want {
+        let item = items.iter().find(|l| l.starts_with(tag)).unwrap_or_else(|| panic!("{what}: {tag} in {fp}"));
+        assert!(item.contains(&format!("(layer \"{side}.CrtYd\")")), "{what}: {item}");
+        let mut pts = Vec::new();
+        for part in item.split('(').skip(1) {
+            let mut w = part.split_whitespace();
+            if matches!(w.next(), Some("start" | "mid" | "end" | "center" | "xy")) {
+                pts.push((num(w.next().unwrap()), num(w.next().unwrap().trim_end_matches(')'))));
+            }
+        }
+        let at: Vec<(f64, f64)> = ks.iter().map(|k| pads[&k.to_string()]).collect();
+        assert!(pts.len() == at.len() && pts.iter().zip(&at).all(|(a, b)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4), "{what}: {item} on pads {at:?}");
+    }
+    assert!(items.iter().any(|l| l.starts_with("(fp_line") && l.contains("(locked yes)")), "{what}: the line stays locked");
+}
+
+/// `FOOTPRINT::Flip` flips the courtyard items with the pads: on parts turned and not, read on the front and on the back (the back ones held in the library's frame,
+/// whose items flip in y), every courtyard point is on the pad it was drawn on after a flip, and after a flip back the footprint is the file's again.
+#[test]
+fn a_flipped_courtyard_stays_on_its_pads() {
+    let dir = scratch("fpedit_courtyard_pinned");
+    let fps = [("U1", 'F', (30.0, 40.0), 30), ("U2", 'B', (50.0, 40.0), 45), ("U3", 'F', (70.0, 40.0), 0), ("U4", 'B', (90.0, 40.0), 0)];
+    let body: String = fps.iter().enumerate().map(|(i, (r, side, at, rot))| pinned_courtyard_footprint(r, *side, *at, *rot, i as u32 + 1)).collect();
+    let text = format!("{}{body})\n", &ODD_COURTYARD_BOARD[..ODD_COURTYARD_BOARD.find("  (footprint ").unwrap()]);
+    let file = dir.join("p.kicad_pcb");
+    std::fs::write(&file, text).unwrap();
+    let out = dir.join("board");
+    crate::import_kicad::run(&[file.display().to_string(), "-o".into(), out.display().to_string()]).unwrap();
+    let before = pcb(&out);
+    for (r, side, _, _) in &fps {
+        assert_courtyard_on_its_pads(footprint_of(&before, r), *side, &format!("{r} read"));
+        step(&out, Cmd::Flip { part: (*r).into() }, false, "test").unwrap();
+    }
+    let flipped = pcb(&out);
+    for (r, side, _, _) in &fps {
+        assert_courtyard_on_its_pads(footprint_of(&flipped, r), if *side == 'F' { 'B' } else { 'F' }, &format!("{r} flipped"));
+        step(&out, Cmd::Flip { part: (*r).into() }, false, "test").unwrap();
+    }
+    let back = pcb(&out);
+    for (r, _, _, _) in &fps {
+        assert_eq!(footprint_of(&back, r), footprint_of(&before, r), "{r} flipped back");
+    }
+}
+
+/// A board of KiCad 5 whose footprint's courtyard has an arc in the form of its day (`(fp_arc (start <centre>) (end <first point>) (angle ..))`, no uuid) is written with
+/// that arc as a file of this version has it (`(start) (mid) (end)`): written as it was, kicad-cli refused the file ("Expecting 'mid'"). kicad-cli reads the written
+/// board when the slow tests run.
+#[test]
+fn a_kicad_5_boards_courtyard_arc_is_written_in_this_versions_form() {
+    let dir = scratch("fpedit_courtyard_kicad5");
+    let board = r#"(kicad_pcb (version 20171130) (host pcbnew 5.1.9)
+  (general (thickness 1.6))
+  (page A4)
+  (layers (0 F.Cu signal) (31 B.Cu signal) (36 B.SilkS user) (37 F.SilkS user) (38 B.Mask user) (39 F.Mask user) (44 Edge.Cuts user) (46 B.CrtYd user) (47 F.CrtYd user) (48 B.Fab user) (49 F.Fab user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (module Lib:Round (layer F.Cu) (tedit 5F000000) (tstamp 5F000001)
+    (at 50 40)
+    (fp_text reference J1 (at 0 -3) (layer F.SilkS) (effects (font (size 1 1) (thickness 0.15))))
+    (fp_text value Round (at 0 3) (layer F.Fab) (effects (font (size 1 1) (thickness 0.15))))
+    (fp_arc (start 0 0) (end 2 0) (angle 180) (layer F.CrtYd) (width 0.05))
+    (fp_arc (start 0 0) (end -2 0) (angle 180) (layer F.CrtYd) (width 0.05))
+    (pad 1 smd rect (at -1 0) (size 1 1) (layers F.Cu F.Paste F.Mask))
+    (pad 2 smd rect (at 1 0) (size 1 1) (layers F.Cu F.Paste F.Mask))
+  )
+  (gr_line (start 0 0) (end 100 0) (layer Edge.Cuts) (width 0.1))
+  (gr_line (start 100 0) (end 100 80) (layer Edge.Cuts) (width 0.1))
+  (gr_line (start 100 80) (end 0 80) (layer Edge.Cuts) (width 0.1))
+  (gr_line (start 0 80) (end 0 0) (layer Edge.Cuts) (width 0.1))
+)"#;
+    let file = dir.join("k5.kicad_pcb");
+    std::fs::write(&file, board).unwrap();
+    let out = dir.join("board");
+    crate::import_kicad::run(&[file.display().to_string(), "-o".into(), out.display().to_string()]).unwrap();
+    let text = pcb(&out);
+    let fp = footprint_of(&text, "J1");
+    let arcs: Vec<&str> = fp.lines().map(str::trim).filter(|l| l.starts_with("(fp_arc") && l.contains("CrtYd")).collect();
+    assert_eq!(arcs, ["(fp_arc (start 2 0) (mid 0 2) (end -2 0) (layer F.CrtYd) (width 0.05))", "(fp_arc (start -2 0) (mid 0 -2) (end 2 0) (layer F.CrtYd) (width 0.05))"], "{fp}");
+    // flipped, the same arcs flipped
+    step(&out, Cmd::Flip { part: "J1".into() }, false, "test").unwrap();
+    let flipped = pcb(&out);
+    assert!(footprint_of(&flipped, "J1").lines().filter(|l| l.contains("(fp_arc") && l.contains("(mid ") && l.contains("B.CrtYd")).count() == 2, "{}", footprint_of(&flipped, "J1"));
+    if let Some(theirs) = kicad_cli_rewrite(&out, "kicad5_arc") {
+        assert!(footprint_of(&theirs, "J1").contains("(mid "), "kicad-cli read it");
+    }
+}
+
 /// UI-LEFT-3 P3-31: a library footprint's own groups come onto the board with it (KiCad's board footprint is the library's clone, `GetGroups()` with the rest): placed,
 /// the board file's footprint has the group with its line and its pad; Update Footprint from Library keeps it.
 #[test]

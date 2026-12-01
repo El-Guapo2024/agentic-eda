@@ -828,6 +828,7 @@ fn update_and_change_footprint_keep_the_courtyard_and_the_fields_uuids() {
             let footprint = (options != ExchangeOptions::update()).then(|| NAME.to_string());
             step(dir, Cmd::ExchangeFootprints { references: vec!["Q1".into(), "Q2".into(), "Q3".into()], footprint, options, library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
             let after = pcb(dir);
+            assert_unique_uuids(&after, &format!("{what} ({options:?})"));
             for r in ["Q1", "Q2", "Q3"] {
                 let (was, now) = (courtyard_and_field_uuids(&before, r), courtyard_and_field_uuids(&after, r));
                 assert!(!was.0.is_empty() && was.1.iter().any(|(n, _)| n == "Datasheet"), "{what} {r}: {was:?}\n{}", block(&before, r));
@@ -947,4 +948,163 @@ fn change_footprint_keeps_the_uuid_of_a_field_the_footprint_properties_gave() {
     step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into()], footprint: Some(NAME.into()), options: ExchangeOptions::replace(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
     let after = pcb(&dir);
     assert_eq!(field(&after), Some(was), "{}", block(&after, "Q1"));
+}
+
+/// No uuid is written twice in the board file `text` (KiCad gives each item a `KIID` of its own).
+fn assert_unique_uuids(text: &str, what: &str) {
+    let mut seen = std::collections::BTreeMap::new();
+    for u in text.split("(uuid \"").skip(1).map(|r| r[..r.find('"').unwrap()].to_string()) {
+        *seen.entry(u).or_insert(0) += 1;
+    }
+    let twice: Vec<(&String, &i32)> = seen.iter().filter(|(_, n)| **n > 1).collect();
+    assert!(twice.is_empty(), "{what}: uuids written twice: {twice:?}");
+}
+
+/// TDSON-8-1's file with its four courtyard lines changed: `insert` a line before them, `remove` the second, `reorder` the first and the last.
+fn tdson_with_courtyard(change: &str) -> String {
+    let lines: Vec<(usize, usize)> = {
+        let mut out = Vec::new();
+        let mut from = 0;
+        while let Some(i) = TDSON[from..].find("\t(fp_line\n") {
+            let at = from + i;
+            let end = at + TDSON[at..].find("\n\t)\n").unwrap() + 4;
+            if TDSON[at..end].contains("\"F.CrtYd\"") {
+                out.push((at, end));
+            }
+            from = end;
+        }
+        out
+    };
+    assert_eq!(lines.len(), 4);
+    let text = |k: usize| &TDSON[lines[k].0..lines[k].1];
+    let body = match change {
+        "insert" => format!("\t(fp_line (start -3.58 2.83) (end -3.58 0) (stroke (width 0.05) (type solid)) (layer \"F.CrtYd\") (uuid \"0e0e0e0e-0000-4000-8000-000000000001\"))\n{}{}{}{}", text(0), text(1), text(2), text(3)),
+        "remove" => format!("{}{}{}", text(0), text(2), text(3)),
+        "reorder" => format!("{}{}{}{}", text(3), text(1), text(2), text(0)),
+        other => panic!("{other}"),
+    };
+    format!("{}{}{}", &TDSON[..lines[0].0], body, &TDSON[lines[3].1..])
+}
+
+/// `ExchangeFootprint` gives the old uuid to each new courtyard graphic it matches and a new `KIID` to every other (`ResetUuid`): when the library's courtyard has a
+/// line more, one less or its lines in another order, Update Footprint never writes one uuid twice (an unmatched line used to take its place's uuid, which a matched
+/// one had taken: a footprint flipped since it was read), and a board file's lines that still are in the library keep theirs -- for parts flipped and not, read from a
+/// board file and placed here.
+#[test]
+fn update_footprint_with_courtyard_lines_inserted_removed_or_reordered_writes_no_uuid_twice() {
+    for kind in ["file", "here"] {
+        for change in ["insert", "remove", "reorder"] {
+            let what = format!("{kind}, {change}");
+            let dir = match kind {
+                "file" => {
+                    let dir = imported(&pcb(&board(&format!("crtyd_{change}_src"))), &format!("crtyd_{change}"));
+                    std::fs::create_dir_all(dir.join("libs").join("Lib.pretty")).unwrap();
+                    assert_eq!(crate::library_tables::add_library(&dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/Lib.pretty"}"#)["ok"], true);
+                    dir
+                }
+                _ => board(&format!("crtyd_{change}_here")),
+            };
+            let lib = dir.join("libs").join("Lib.pretty").join("TDSON-8-1.kicad_mod");
+            std::fs::write(&lib, TDSON).unwrap();
+            // Q1 flipped to the back, Q3 to the front; Q2 stays on the back
+            for r in ["Q1", "Q3"] {
+                step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+            }
+            let before = pcb(&dir);
+            assert_unique_uuids(&before, &format!("{what}: flipped"));
+            std::fs::write(&lib, tdson_with_courtyard(change)).unwrap();
+            step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into(), "Q2".into(), "Q3".into()], footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+            let after = pcb(&dir);
+            assert_unique_uuids(&after, &format!("{what}: updated"));
+            let lines = match change { "insert" => 5, "remove" => 3, _ => 4 };
+            for r in ["Q1", "Q2", "Q3"] {
+                let (was, now) = (courtyard_and_field_uuids(&before, r).0, courtyard_and_field_uuids(&after, r).0);
+                assert_eq!(now.len(), lines, "{what} {r}: {}", block(&after, r));
+                // (a part placed here follows its library's file before any Update: its old courtyard is the new one already)
+                if kind == "file" {
+                    let kept = was.iter().filter(|u| now.contains(u)).count();
+                    assert_eq!(kept, if change == "remove" { 3 } else { 4 }, "{what} {r}: the matched lines keep their uuids: {was:?} -> {now:?}");
+                }
+            }
+            // and Change Footprint to it, the same
+            step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into(), "Q2".into(), "Q3".into()], footprint: Some(NAME.into()), options: ExchangeOptions::replace(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+            assert_unique_uuids(&pcb(&dir), &format!("{what}: changed"));
+        }
+    }
+}
+
+/// `FOOTPRINT::Duplicate` clones a footprint's groups with every member. Q3, on the back with the record Update Footprint leaves (the library's courtyard items, held
+/// for the front, written flipped with their places' uuids), has its first courtyard line grouped with pad 1 in Ctrl+E and saved; duplicated and pasted, each copy has a
+/// group of its own courtyard line and pad -- also flipped to the front -- never the original's (the group used to keep the original's place uuid: the copy lost the line,
+/// and on the front named Q3's). Also for a record an earlier build left, whose group names the line by that place uuid.
+#[test]
+fn duplicate_and_paste_of_a_flipped_part_keep_its_grouped_courtyard_item_their_own() {
+    let dir = board("dup_group");
+    step(&dir, Cmd::ExchangeFootprints { references: vec!["Q3".into()], footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    // Ctrl+E: the first courtyard line and pad 1 in a group, saved
+    step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "Q3".into() }), false, "test").unwrap();
+    let key = BoardFootprintCopy::key_of("Q3");
+    let (_, design, _) = load(&dir).unwrap();
+    let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+    let line = copy.graphics.iter().find(|g| g.layer() == "F.CrtYd").unwrap().id().to_string();
+    let pad = copy.pads.iter().find(|p| p.number == "1").unwrap().id.clone();
+    let group: Cmd = serde_json::from_value(serde_json::json!({ "op": "fp_item", "verb": "group", "footprint": key, "ids": [line, pad] })).unwrap();
+    step(&dir, group, false, "test").unwrap();
+    step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+    let (_, design, _) = load(&dir).unwrap();
+    let e = design.drawings.as_ref().unwrap().footprint_extras.iter().find(|e| e.id == "Q3").unwrap().clone();
+    assert!(!e.courtyard_items.is_empty() && !e.courtyard_bottom, "the library's items, held for the front: {e:?}");
+    assert!(e.groups.len() == 1 && e.groups[0].members.iter().any(|m| m.starts_with("uuid:")), "the courtyard line is a member by uuid: {:?}", e.groups);
+    let originals = ["Q1", "Q2", "Q3"];
+    let check = |what: &str| {
+        let text = pcb(&dir);
+        assert_unique_uuids(&text, what);
+        for r in references_of(&text) {
+            let b = block(&text, &r);
+            let groups: Vec<&str> = b.lines().map(str::trim).filter(|l| l.starts_with("(group ")).collect();
+            assert_eq!(groups.len(), if r == "Q1" || r == "Q2" { 0 } else { 1 }, "{what} {r}: its group: {b}");
+            for g in groups {
+                let members: Vec<&str> = g[g.find("(members").unwrap()..].split('"').skip(1).step_by(2).collect();
+                assert_eq!(members.len(), 2, "{what} {r}: the courtyard line and the pad: {g}");
+                for m in members {
+                    assert_eq!(b.lines().filter(|l| !l.trim_start().starts_with("(group ") && l.contains(&format!("(uuid \"{m}\")"))).count(), 1, "{what} {r}: {m} is an item of {r}: {b}");
+                }
+            }
+        }
+    };
+    check("saved");
+    step(&dir, Cmd::Duplicate { ids: vec!["Q3".into()] }, false, "test").unwrap();
+    let reply = crate::clipboard_api::copy(&dir, serde_json::json!({ "ids": ["Q3"], "reference": { "x": 0, "y": 0 } }).to_string().as_bytes());
+    assert_eq!(reply["ok"], true, "{reply}");
+    step(&dir, Cmd::PasteClipboard { text: reply["text"].as_str().unwrap().to_string(), at: Point { x: mm(30.0), y: mm(25.0) } }, false, "test").unwrap();
+    check("duplicated and pasted");
+    let refs = references_of(&pcb(&dir));
+    assert_eq!(refs.len(), 5, "{refs:?}");
+    for r in refs.iter().filter(|r| !originals.contains(&r.as_str())) {
+        step(&dir, Cmd::Flip { part: r.clone() }, false, "test").unwrap();
+    }
+    check("the copies flipped to the front");
+    // a record an earlier build left: the group names the courtyard line by its place uuid
+    let (_, mut design, _) = load(&dir).unwrap();
+    let e = design.drawings.as_mut().unwrap().footprint_extras.iter_mut().find(|e| e.id == "Q3").unwrap();
+    let texts: Vec<String> = e.courtyard_items.iter().filter_map(|t| eda_kicad::aperture_pads::text_uuid(t)).collect();
+    let places: Vec<String> = (0..e.courtyard_items.len()).map(|k| eda_kicad::courtyard_graphic_uuid(Some(e), "Q3", k)).collect();
+    for m in e.groups.iter_mut().flat_map(|g| g.members.iter_mut()) {
+        if let Some(k) = m.strip_prefix("uuid:").and_then(|u| texts.iter().position(|t| t == u)) {
+            *m = format!("uuid:{}", places[k]);
+        }
+    }
+    assert!(e.groups[0].members.iter().any(|m| places.iter().any(|p| *m == format!("uuid:{p}"))), "{:?}", e.groups);
+    super::save(&dir, &design).unwrap();
+    check("an earlier build's record");
+    step(&dir, Cmd::Duplicate { ids: vec!["Q3".into()] }, false, "test").unwrap();
+    let newest = references_of(&pcb(&dir)).into_iter().find(|r| !refs.contains(r)).unwrap();
+    check("an earlier build's record, duplicated");
+    step(&dir, Cmd::Flip { part: newest }, false, "test").unwrap();
+    check("an earlier build's record, duplicated and the copy flipped");
+}
+
+/// The references of the board file `text`, in file order.
+fn references_of(text: &str) -> Vec<String> {
+    text.split("\n\t(footprint ").skip(1).filter_map(|b| b.split("(property \"Reference\" \"").nth(1)).map(|r| r.split('"').next().unwrap().to_string()).collect()
 }

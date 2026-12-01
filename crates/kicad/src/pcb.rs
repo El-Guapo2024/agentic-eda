@@ -2084,13 +2084,15 @@ pub(crate) fn write_footprint(
         })
         .unwrap_or_default();
     let courtyard_member = |u: &str| courtyard_uuids.iter().find(|(names, _)| names.iter().any(|n| n.as_deref() == Some(u))).and_then(|(_, w)| w.clone());
+    // (an arc of a file from before KiCad 6 in the form a file of this version has: `courtyard_items::modern_courtyard_item`)
     if let Some(e) = own_courtyard {
         for item in &e.courtyard_items {
-            writeln!(out, "\t\t{item}").unwrap();
+            writeln!(out, "\t\t{}", crate::courtyard_items::modern_courtyard_item(item)).unwrap();
         }
     } else if let Some(e) = flipped_courtyard {
         for (k, item) in e.courtyard_items.iter().enumerate() {
-            let flipped = crate::courtyard_items::flipped_courtyard_item(item, e.library_frame).unwrap_or_else(|| item.clone());
+            let item = crate::courtyard_items::modern_courtyard_item(item);
+            let flipped = crate::courtyard_items::flipped_courtyard_item(&item, e.library_frame).unwrap_or_else(|| item.clone());
             let uuid = crate::child_uuid(own_extra, &fp.id, &format!("crtyd:{k}"), &format!("footprint:{}:crtyd:{k}", fp.id));
             writeln!(out, "\t\t{}", crate::aperture_pads::with_text_uuid(&flipped, &uuid)).unwrap();
         }
