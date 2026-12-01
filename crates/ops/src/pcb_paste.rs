@@ -836,7 +836,7 @@ impl Board<'_> {
             // uuids Update Footprint on Board kept and the ones its pads with no copper had in their file are the original's)
             new_extras.extend(f.extra.iter().map(|e| {
                 let mut copy = FootprintExtra { id: reference.clone(), uuid: None, child_uuids: Default::default(), ..e.clone() };
-                eda_kicad::aperture_pads::renew_aux_uuids(&mut copy);
+                eda_kicad::aperture_pads::renew_record_uuids(&mut copy);
                 copy
             }));
             new_parts.push((BoardPart { reference: reference.clone(), value: f.value.clone(), footprint: f.footprint.clone(), definition, pad_nets }, pose));

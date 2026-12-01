@@ -53,22 +53,151 @@ fn placed(aux: &FootprintAuxPad, side: Side, rot: u32, turn: bool) -> Option<Boa
     Some(BoardAperturePad { pad: ap, net: aux.net.clone(), uuid })
 }
 
-/// `e`'s pads with no copper given uuids of their own, made from the footprint's reference and each one's place: a library footprint's record put on a part
-/// (Place Footprint, Update / Change Footprint) holds the library file's uuids, which every part put on that footprint would share. KiCad's board footprint gets new
-/// ones (`PCB_BASE_FRAME::loadFootprint`: `keepUUID` false, `FOOTPRINT::Duplicate`).
-pub fn renew_aux_uuids(e: &mut FootprintExtra) {
+/// The order of the record's pads with no copper ([`FootprintExtra::aux_pads`]) by their places `aperture:<k>` (a group's member, Update Footprint on Board's
+/// `FootprintExtra::child_uuids`): the ones this reader can place first, in record order -- as Ctrl+E's copy holds them ([`record_aperture_pads`]) and Update
+/// Footprint on Board writes them back ([`record_aux_pads`]) -- then the ones it cannot ([`record_unplaced_aux_pads`]), in record order. The writer, the reader of a
+/// file's groups and the editor's copy number them alike.
+pub fn record_aperture_order(e: &FootprintExtra) -> Vec<usize> {
+    let (side, rot, turn) = aux_frame(e);
+    let placeable: Vec<bool> = e.aux_pads.iter().map(|aux| placed(aux, side, rot, turn).is_some()).collect();
+    (0..e.aux_pads.len()).filter(|&i| placeable[i]).chain((0..e.aux_pads.len()).filter(|&i| !placeable[i])).collect()
+}
+
+/// The uuid a record's pad text `text` has (`(uuid ..)`, or the `(tstamp ..)` of an older file).
+pub fn text_uuid(text: &str) -> Option<String> {
+    let tree = sexpr::parse(text).ok()?;
+    let l = tree.as_list()?;
+    sexpr::find(l, "uuid").or_else(|| sexpr::find(l, "tstamp")).and_then(|u| sexpr::txt(u, 1)).map(str::to_string)
+}
+
+/// `text` (one form a record keeps as the file had it, or several) with each `(uuid ..)` and `(tstamp ..)` in it given the uuid `new` makes of the old one.
+pub fn replace_text_uuids(text: &str, mut new: impl FnMut(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((k, n)) = ["(uuid ", "(tstamp "].iter().filter_map(|t| rest.find(t).map(|k| (k, t.len()))).min() {
+        let body = &rest[k + n..];
+        let end = body.find(')').unwrap_or(body.len());
+        let old = body[..end].trim().trim_matches('"');
+        out.push_str(&rest[..k + n]);
+        out.push_str(&format!("\"{}\"", new(old)));
+        rest = &body[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` (a record's pad) with the uuid `uuid` (its own replaced, or one added).
+pub fn with_text_uuid(text: &str, uuid: &str) -> String {
+    if text.contains("(uuid ") || text.contains("(tstamp ") {
+        return replace_text_uuids(text, |_| uuid.to_string());
+    }
+    let at = text.trim_end().len().saturating_sub(1);
+    format!("{} (uuid \"{uuid}\"){}", &text[..at], &text[at..])
+}
+
+/// `e`'s children kept as the file's text given uuids of their own: its pads with no copper (each by its place, `footprint:<ref>:aperture:<i>`), its courtyard
+/// items and its other forms (the Datasheet and Description fields, ..), each made from the footprint's reference and the uuid it had, and the groups' members that
+/// named a courtyard item by its uuid (`uuid:<u>`) following it. A library footprint's record put on a part (Place Footprint, Update / Change Footprint) holds the
+/// library file's uuids, which every part put on that footprint would share, and a copy of a footprint (Duplicate, Paste) the original's: KiCad's board footprint
+/// gets new ones (`PCB_BASE_FRAME::loadFootprint`: `keepUUID` false; `FOOTPRINT::Duplicate` resets every child's, `ResetUuidDirect`).
+pub fn renew_record_uuids(e: &mut FootprintExtra) {
+    let id = e.id.clone();
     for (i, aux) in e.aux_pads.iter_mut().enumerate() {
-        let u = crate::uuid_from_seed(&format!("footprint:{}:aperture:{i}", e.id));
-        let text = &mut aux.text;
-        match ["(uuid ", "(tstamp "].iter().find_map(|t| text.find(t).map(|k| (k, t.len()))) {
-            Some((k, n)) => {
-                let end = k + text[k..].find(')').unwrap_or(text.len() - k);
-                text.replace_range(k + n..end, &format!("\"{u}\""));
+        aux.text = with_text_uuid(&aux.text, &crate::uuid_from_seed(&format!("footprint:{id}:aperture:{i}")));
+    }
+    let mut renamed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut fresh = |old: &str| -> String {
+        let u = crate::uuid_from_seed(&format!("footprint:{id}:renew:{old}"));
+        renamed.insert(old.to_string(), u.clone());
+        u
+    };
+    for t in e.courtyard_items.iter_mut().chain(e.tokens.iter_mut()) {
+        *t = replace_text_uuids(t, &mut fresh);
+    }
+    for m in e.groups.iter_mut().flat_map(|g| g.members.iter_mut()) {
+        if let Some(new) = m.strip_prefix("uuid:").and_then(|u| renamed.get(u)) {
+            *m = format!("uuid:{new}");
+        }
+    }
+}
+
+/// `matchItemsBySimilarity<PAD>` (pcb_edit_frame.cpp) of the old footprint's pads on no copper `old` with the new one's `new`: every pair scored by `PAD::Similarity`
+/// -- 1, times 0.9 for another place, another pad type and (`PADSTACK::Similarity`, as far as these pads differ) another shape, size or layer set -- plus 2 for the
+/// same number; the best pairs first (ties by the old pad's place, then the new one's), each pad in one pair at most. KiCad's score is never 0 for two pads of one
+/// footprint (`ExchangeFootprint` gives the new footprint the old one's uuid first), so every pad of the smaller set is matched. `(old, new)` indices.
+pub fn match_aperture_pads(old: &[AperturePad], new: &[AperturePad]) -> Vec<(usize, usize)> {
+    let score = |a: &AperturePad, b: &AperturePad| -> f64 {
+        let mut s = 1.0;
+        let (p, q) = (&a.pad, &b.pad);
+        for differs in [p.at != q.at, p.kind != q.kind, p.shape != q.shape || p.rot != q.rot || p.roundrect_ratio != q.roundrect_ratio || p.ext != q.ext, p.size != q.size || p.drill != q.drill, a.layers != b.layers] {
+            if differs {
+                s *= 0.9;
+            }
+        }
+        if p.number == q.number {
+            s += 2.0;
+        }
+        s
+    };
+    let mut pairs: Vec<(f64, usize, usize)> = old.iter().enumerate().flat_map(|(i, a)| new.iter().enumerate().map(move |(j, b)| (score(a, b), i, j))).collect();
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let (mut old_used, mut new_used) = (vec![false; old.len()], vec![false; new.len()]);
+    let mut out = Vec::new();
+    for (_, i, j) in pairs {
+        if !old_used[i] && !new_used[j] {
+            old_used[i] = true;
+            new_used[j] = true;
+            out.push((i, j));
+        }
+    }
+    out
+}
+
+/// What `ExchangeFootprint` keeps of the old footprint's pads on no copper (`old`, as the board wrote them: [`board_aperture_pads`]) on the new footprint `new` of the
+/// part `reference` (whose name in the file is `written_name`), whose record is `record`: each new pad matched to an old one ([`match_aperture_pads`]) takes the old
+/// pad's uuid (`newPad->SetUuid( oldPad->m_Uuid )`), the others keep the new ones they have (`ResetUuid`), none of them one a matched pad took. A pad the record holds
+/// gets it in its text; a library footprint's (the writer's `library_aperture_uuid`) by its place, `child_uuids` `aperture:<k>` (a record made for it if need be).
+pub fn keep_matched_aperture_uuids(record: &mut Option<FootprintExtra>, reference: &str, new: &Footprint, written_name: &str, old: &[BoardAperturePad]) {
+    let on_record = record.as_ref().filter(|e| !e.aux_pads.is_empty() && e.source_name == written_name);
+    let (pads, uuids): (Vec<AperturePad>, Vec<String>) = match on_record {
+        Some(e) => record_aperture_pads(e).into_iter().enumerate().map(|(j, bp)| (bp.pad, bp.uuid.unwrap_or_else(|| format!("missing:{j}")))).unzip(),
+        None => new.library.as_deref().map(|l| l.aperture_pads.as_slice()).unwrap_or_default().iter().enumerate().map(|(i, ap)| (ap.clone(), crate::pcb::library_aperture_uuid(None, reference, i, ap))).unzip(),
+    };
+    let old_pads: Vec<AperturePad> = old.iter().map(|bp| bp.pad.clone()).collect();
+    let mut want: Vec<Option<String>> = vec![None; pads.len()];
+    for (i, j) in match_aperture_pads(&old_pads, &pads) {
+        want[j] = old[i].uuid.clone();
+    }
+    let kept: std::collections::BTreeSet<String> = want.iter().flatten().cloned().collect();
+    let mut taken = kept.clone();
+    let mut fin: Vec<String> = Vec::with_capacity(pads.len());
+    for (j, u) in uuids.iter().enumerate() {
+        fin.push(match &want[j] {
+            Some(w) => w.clone(),
+            None if !taken.contains(u) && !u.starts_with("missing:") => {
+                taken.insert(u.clone());
+                u.clone()
             }
             None => {
-                let at = text.len().saturating_sub(1);
-                text.insert_str(at, &format!(" (uuid \"{u}\")"));
+                let u = (0..).map(|n| crate::uuid_from_seed(&format!("footprint:{reference}:aperture:fresh:{j}:{n}"))).find(|u| !taken.contains(u)).unwrap();
+                taken.insert(u.clone());
+                u
             }
+        });
+    }
+    if on_record.is_some() {
+        let e = record.as_mut().unwrap();
+        let order = record_aperture_order(e);
+        for (j, u) in fin.iter().enumerate() {
+            if *u != uuids[j] {
+                let i = order[j];
+                e.aux_pads[i].text = with_text_uuid(&e.aux_pads[i].text, u);
+            }
+        }
+    } else {
+        for (j, u) in fin.iter().enumerate().filter(|(j, u)| **u != uuids[*j]) {
+            let e = record.get_or_insert_with(|| FootprintExtra { id: reference.to_string(), library_frame: true, ..Default::default() });
+            e.child_uuids.insert(format!("aperture:{j}"), u.clone());
         }
     }
 }

@@ -335,7 +335,7 @@ pub(crate) fn exchanged_record(old: Option<&FootprintExtra>, live: bool, referen
         None => FootprintExtra { id: reference.to_string(), library_frame: true, ..Default::default() },
     };
     // (the library's pads with no copper get uuids of the part's own: `loadFootprint` does not keep the library's)
-    eda_kicad::aperture_pads::renew_aux_uuids(&mut ex);
+    eda_kicad::aperture_pads::renew_record_uuids(&mut ex);
     // (a footprint with no record keeps its edit's paste margins with "update/reset clearance overrides" off: the exchange leaves the edit's)
     let reset = options.reset_clearance_overrides;
     let (mut paste_margin, mut paste_ratio) = (library.and_then(|l| l.paste_margin).filter(|_| reset), library.and_then(|l| l.paste_ratio).filter(|_| reset));
@@ -596,7 +596,10 @@ impl Board<'_> {
             _ => false,
         };
         let written = self.model.part(reference).map(|p| eda_model::fp_items_place::written_name(self.model, &Part { footprint: Some(name.to_string()), package: None, ..p.clone() })).unwrap_or_else(|| name.to_string());
-        let exchanged = exchanged_record(old_record.as_ref(), live, reference, options, library.as_ref(), change, &written);
+        let mut exchanged = exchanged_record(old_record.as_ref(), live, reference, options, library.as_ref(), change, &written);
+        // the old footprint's pads on no copper as the board wrote them: a new one matched to one of them keeps its uuid (`matchItemsBySimilarity<PAD>`)
+        let old_written = self.model.part(reference).map(|p| eda_model::fp_items_place::written_name(self.model, p)).unwrap_or_default();
+        let old_apertures = eda_kicad::aperture_pads::board_aperture_pads(&self.design, old, reference, &old_written);
         if exchanged.paste_margin.is_some() || exchanged.paste_ratio.is_some() {
             edit.solder_paste_margin = exchanged.paste_margin;
             edit.solder_paste_ratio = exchanged.paste_ratio;
@@ -618,13 +621,18 @@ impl Board<'_> {
         }
         dr.zone_overrides.retain(|z| z.footprint.is_some() || !z.pads.is_empty());
         dr.footprint_extras.retain(|e| e.id != reference);
-        if let Some(mut record) = exchanged.record {
+        if let Some(record) = exchanged.record.as_mut() {
             // the old pads' own nets were the old pads' (`carry_pad_nets` gives the new ones theirs)
             for p in record.pads.iter_mut() {
                 p.net = None;
             }
             // the uuids Update Footprint on Board kept were the old children's (the new footprint's are new; Update Footprint on Board puts its own back after)
             record.child_uuids.clear();
+        }
+        // (the new pads on no copper matched to old ones take their uuids, `ExchangeFootprint`; the others keep new ones)
+        eda_kicad::aperture_pads::keep_matched_aperture_uuids(&mut exchanged.record, reference, &new, &written, &old_apertures);
+        let dr = self.drawings_mut();
+        if let Some(record) = exchanged.record {
             dr.footprint_extras.push(record);
             dr.footprint_extras.sort_by(|a, b| a.id.cmp(&b.id));
         }

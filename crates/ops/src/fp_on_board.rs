@@ -197,7 +197,7 @@ impl Board<'_> {
         let probe = eda_model::Part { reference: reference.to_string(), mpn: None, lcsc: None, value: None, package: None, footprint: Some(name.to_string()), symbol: None, datasheet: None, pins: vec![], body_nm: None, edge: None };
         let written = eda_model::fp_items_place::written_name(self.model, &probe);
         let mut record = FootprintExtra { id: reference.to_string(), source_name: written, ..library.record.clone() };
-        eda_kicad::aperture_pads::renew_aux_uuids(&mut record);
+        eda_kicad::aperture_pads::renew_record_uuids(&mut record);
         let (dnp, no_bom) = self.design.symbol_bom_flags(reference);
         let attrs = library.attrs.filter(|a| *a != FootprintAttrs::derived(target, dnp, no_bom));
         let dr = self.drawings_mut();

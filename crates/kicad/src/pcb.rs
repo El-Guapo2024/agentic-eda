@@ -1985,9 +1985,50 @@ pub(crate) fn write_footprint(
     };
     if let (Some(e), Some(aux_pads)) = (own_aux, as_read) {
         let turned = if flipped.is_some() { 0.0 } else { fp.rot as f64 - e.aux_pads_rot as f64 };
+        // (each one's place among them, `aperture:<k>`: the placed ones first, `record_aperture_order`; the text is written in the record's order)
+        let mut read_uuids: Vec<Option<String>> = Vec::new();
         for aux in &aux_pads {
-            let Ok(crate::sexpr::Sexpr::List(mut items)) = crate::sexpr::parse(&aux.text) else { continue };
-            aperture_uuids.extend(crate::sexpr::find(&items, "uuid").or_else(|| crate::sexpr::find(&items, "tstamp")).and_then(|u| crate::sexpr::txt(u, 1)).map(str::to_string));
+            let Ok(crate::sexpr::Sexpr::List(mut items)) = crate::sexpr::parse(&aux.text) else {
+                read_uuids.push(None);
+                continue;
+            };
+            read_uuids.push(crate::sexpr::find(&items, "uuid").or_else(|| crate::sexpr::find(&items, "tstamp")).and_then(|u| crate::sexpr::txt(u, 1)).map(str::to_string));
+            if flipped.is_some() {
+                // a pad this reader cannot place, on the other side: what `PAD::Flip` does to the text it can read -- its layers on the other side, its place mirrored
+                // (x, the studio's flip: `footprint::to_board`) and its angle the one the same pad has on the footprint flipped (`pad_file_angle` of the pad's own)
+                let old_side = if e.courtyard_bottom { Side::Bottom } else { Side::Top };
+                for c in items.iter_mut() {
+                    let crate::sexpr::Sexpr::List(l) = c else { continue };
+                    match crate::sexpr::tag(l) {
+                        Some("layers") => {
+                            for a in l.iter_mut().skip(1) {
+                                if let Some(name) = a.text().map(eda_model::fp_art::flip_layer) {
+                                    crate::sexpr::set_text(a, &name);
+                                }
+                            }
+                        }
+                        Some("at") => {
+                            // (the place in the footprint's frame as the placed ones are read -- x mirrored back off the old side, half a turn for a record read
+                            // in the library's frame -- and written as they are: mirrored onto the new side, half a turn when the footprint is written so)
+                            if let (Some(x), Some(y)) = (crate::sexpr::num(l, 1), crate::sexpr::num(l, 2)) {
+                                let (mut x, mut y) = (if old_side == Side::Bottom { -x } else { x }, y);
+                                if (e.courtyard_bottom && e.library_frame) != turn {
+                                    (x, y) = (-x, -y);
+                                }
+                                let x = if fp.side == Side::Bottom { -x } else { x };
+                                crate::sexpr::set_text(&mut l[1], &fmt_mm_f(x));
+                                crate::sexpr::set_text(&mut l[2], &fmt_mm_f(y));
+                            }
+                            if let Some(a) = crate::sexpr::num(l, 3) {
+                                let own = crate::pad_rot_from_file(old_side, e.aux_pads_rot, a);
+                                l.truncate(3);
+                                l.push(crate::sexpr::Sexpr::Atom(crate::pad_file_angle(fp.side, fp.rot, own)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             if turned != 0.0 {
                 if let Some(at) = items.iter_mut().find_map(|c| match c {
                     crate::sexpr::Sexpr::List(l) if crate::sexpr::tag(l) == Some("at") => Some(l),
@@ -2009,6 +2050,8 @@ pub(crate) fn write_footprint(
             }
             writeln!(out, "\t\t{text}").unwrap();
         }
+        let order = if flipped.is_some() { (0..read_uuids.len()).collect() } else { crate::aperture_pads::record_aperture_order(e) };
+        aperture_uuids.extend(order.into_iter().filter_map(|i| read_uuids.get(i).cloned().flatten()));
     }
 
     // The courtyard, on the footprint's own side: what KiCad's DRC reads for

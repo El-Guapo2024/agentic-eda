@@ -2558,6 +2558,13 @@ fn import_footprints(
                 }
             }
         }
+        // Its pads with no copper by their places among those (`aperture:<k>`, `aperture_pads::record_aperture_order`: as the writer and Ctrl+E's copy number them), so
+        // that a group of the file that holds one keeps it.
+        for (k, i) in crate::aperture_pads::record_aperture_order(&extra).into_iter().enumerate() {
+            if let Some(u) = crate::aperture_pads::text_uuid(&extra.aux_pads[i].text) {
+                slots.insert(u, format!("aperture:{k}"));
+            }
+        }
         // Its text boxes, images, points, barcodes, dimensions and tables (`crate::fp_board_items_io`), in the frame its definition is held in: a footprint on the back is held in the library's frame,
         // half a turn from the file's orientation (below), and its items with it.
         {
