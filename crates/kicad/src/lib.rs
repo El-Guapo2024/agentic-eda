@@ -2309,6 +2309,15 @@ pub fn courtyard_graphic_uuid(own: Option<&eda_model::ir::FootprintExtra>, fp_id
     }
 }
 
+/// The uuid the writer gives the i-th field `name` of the footprint `fp_id`'s Footprint Properties edit (`fp_fields::write_fields`): the record's `field:<name>` child
+/// uuid, else the one made from its place -- read without writing the board.
+pub fn edit_field_uuid(own: Option<&eda_model::ir::FootprintExtra>, fp_id: &str, name: &str, i: usize) -> String {
+    match own.and_then(|e| e.child_uuids.get(&format!("field:{name}"))) {
+        Some(u) => u.clone(),
+        None => duid_raw(&format!("footprint:{fp_id}:field:{i}")),
+    }
+}
+
 /// The uuid the writer gives the symbol's field `name` it writes on the footprint `fp_id` (`updateFootprintParameters`' field added to a footprint made here), read without
 /// writing the board.
 pub fn symbol_field_uuid(fp_id: &str, name: &str) -> String {

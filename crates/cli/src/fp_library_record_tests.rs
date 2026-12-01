@@ -546,9 +546,12 @@ fn a_flip_keeps_a_courtyard_item_kept_as_text_and_its_group_membership() {
     let fp = footprint_of(&text, "U1");
     assert_eq!((fp.matches("F.CrtYd").count(), fp.matches("B.CrtYd").count()), (0, 1), "one courtyard item, on the back: {fp}");
     let rect = fp.lines().map(str::trim).find(|l| l.contains("B.CrtYd")).unwrap();
-    assert!(rect.starts_with("(fp_rect ") && rect.contains(&format!("(uuid \"{crtyd}\")")), "the item, with its uuid: {rect}");
+    // (written with the uuid the board wrote in its place before -- the footprint's own courtyard's, `courtyard_items::courtyard_item_uuid` -- as the flipped pads are,
+    // known gap D; the group names it by that one)
+    let written = rect.rsplit("(uuid \"").next().unwrap().split('"').next().unwrap().to_string();
+    assert!(rect.starts_with("(fp_rect ") && written != crtyd, "the item: {rect}");
     let group = &fp[fp.find("(group").unwrap()..];
-    assert!(group.contains(crtyd), "still a member of the group: {group}");
+    assert!(group.contains(&written), "still a member of the group: {group}");
     // along the silkscreen line, as in the file
     // (the line's own uuid is the flip's business: known gap D of dog-board-todo)
     let line = fp.lines().map(str::trim).find(|l| l.contains("(fp_line") && l.contains("B.SilkS")).unwrap_or_else(|| panic!("the line, flipped: {fp}"));
@@ -566,6 +569,85 @@ fn a_flip_keeps_a_courtyard_item_kept_as_text_and_its_group_membership() {
     // flipped back: as the file had it
     step(&out, Cmd::Flip { part: "U1".into() }, false, "test").unwrap();
     assert_eq!(footprint_of(&pcb(&out), "U1"), footprint_of(&before, "U1"), "flipped back");
+}
+
+const ODD_COURTYARD_BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (13 "F.Paste" user) (15 "B.Paste" user) (5 "F.SilkS" user) (7 "B.SilkS" user) (35 "F.Fab" user) (37 "B.Fab" user) (31 "F.CrtYd" user) (29 "B.CrtYd" user) (25 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (gr_rect (start 0 0) (end 100 80) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-0000000000e1"))
+  (footprint "Lib:Odd" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000031") (at 50 40 0)
+    (property "Reference" "J1" (at 0 -4 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-000000000032") (effects (font (size 1 1) (thickness 0.15))))
+    (property "Value" "Odd" (at 0 4 0) (layer "F.Fab") (uuid "00000000-0000-0000-0000-000000000033") (effects (font (size 1 1) (thickness 0.15))))
+    (attr smd)
+    (fp_poly (pts (xy -3 -2) (xy 4 -2) (xy 4 1) (xy -3 1)) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd") (uuid "00000000-0000-0000-0000-000000000034"))
+    (fp_arc (start -3 1) (mid 0.5 2.5) (end 4 1) (stroke (width 0.05) (type solid)) (locked yes) (layer "F.CrtYd") (uuid "00000000-0000-0000-0000-000000000035"))
+    (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask") (uuid "00000000-0000-0000-0000-000000000036"))
+    (pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask") (uuid "00000000-0000-0000-0000-000000000037"))
+    (group "G" (uuid "00000000-0000-0000-0000-000000000038") (members "00000000-0000-0000-0000-000000000034" "00000000-0000-0000-0000-000000000035" "00000000-0000-0000-0000-000000000036"))
+  )
+)"#;
+
+/// Every member of every group of the footprint block `fp` is a uuid the block has once, on an item that is not a group's line; and the board `text` has no uuid twice.
+fn assert_groups_resolve(text: &str, fp: &str, what: &str) {
+    let mut seen = std::collections::BTreeMap::new();
+    for u in text.split("(uuid \"").skip(1).map(|r| r[..r.find('"').unwrap()].to_string()) {
+        *seen.entry(u).or_insert(0) += 1;
+    }
+    let twice: Vec<&String> = seen.iter().filter(|(_, n)| **n > 1).map(|(u, _)| u).collect();
+    assert!(twice.is_empty(), "{what}: uuids written twice: {twice:?}");
+    for g in fp.lines().map(str::trim).filter(|l| l.starts_with("(group ")) {
+        let members = &g[g.find("(members").unwrap()..];
+        for m in members.split('"').skip(1).step_by(2) {
+            let items = fp.lines().map(str::trim).filter(|l| !l.starts_with("(group ") && l.contains(&format!("(uuid \"{m}\")"))).count();
+            assert_eq!(items, 1, "{what}: the member {m} is no item of the footprint: {fp}");
+        }
+    }
+}
+
+/// `FOOTPRINT::Flip` flips every child whatever its layer and keeps its lock and its groups: a board file's courtyard of a polygon and an arc (one locked) goes to the
+/// back whole, the lock kept, the group's members found; flipped back, the file's text. A courtyard item of the flipped footprint that Edit > Global edit moves to
+/// another layer stays on the board, on that layer (it used to be dropped: the flip re-read the items as courtyard shapes only), still locked and in its group.
+#[test]
+fn a_flip_takes_every_courtyard_item_whole_and_global_edit_of_one_keeps_it() {
+    let dir = scratch("fpedit_courtyard_odd");
+    let file = dir.join("o.kicad_pcb");
+    std::fs::write(&file, ODD_COURTYARD_BOARD).unwrap();
+    let out = dir.join("board");
+    crate::import_kicad::run(&[file.display().to_string(), "-o".into(), out.display().to_string()]).unwrap();
+    let before = pcb(&out);
+    assert_groups_resolve(&before, footprint_of(&before, "J1"), "read");
+    let flip = || step(&out, Cmd::Flip { part: "J1".into() }, false, "test").unwrap();
+    flip();
+    let text = pcb(&out);
+    let fp = footprint_of(&text, "J1");
+    let crtyd: Vec<&str> = fp.lines().map(str::trim).filter(|l| l.contains("CrtYd")).collect();
+    assert_eq!(crtyd.len(), 2, "{fp}");
+    assert!(crtyd[0].starts_with("(fp_poly ") && crtyd[0].contains("(layer \"B.CrtYd\")") && crtyd[0].contains("(xy 3 -2) (xy -4 -2) (xy -4 1) (xy 3 1)"), "the polygon mirrored: {}", crtyd[0]);
+    assert!(crtyd[1].starts_with("(fp_arc ") && crtyd[1].contains("(start 3 1) (mid -0.5 2.5) (end -4 1)") && crtyd[1].contains("(locked yes)") && crtyd[1].contains("(layer \"B.CrtYd\")"), "the arc mirrored, locked: {}", crtyd[1]);
+    assert_groups_resolve(&text, fp, "flipped");
+    flip();
+    assert_eq!(footprint_of(&pcb(&out), "J1"), footprint_of(&before, "J1"), "flipped back, as read");
+    // flipped, the arc moved to B.Fab (`edit_text_and_graphics`, the Global edit dialog), then both to B.SilkS
+    flip();
+    let edit = |ids: &[&str], layer: &str| {
+        let cmd: Cmd = serde_json::from_value(serde_json::json!({ "op": "edit_text_and_graphics", "footprint": { "shape_ids": ids }, "layer": layer })).unwrap();
+        step(&out, cmd, false, "test").unwrap();
+    };
+    edit(&["J1~c1"], "B.Fab");
+    let text = pcb(&out);
+    let fp = footprint_of(&text, "J1");
+    let arc = fp.lines().map(str::trim).find(|l| l.starts_with("(fp_arc ")).unwrap_or_else(|| panic!("the arc is still written: {fp}"));
+    assert!(arc.contains("(layer \"B.Fab\")") && arc.contains("(locked yes)"), "{arc}");
+    assert_eq!(fp.matches("B.CrtYd").count(), 1, "{fp}");
+    assert_groups_resolve(&text, fp, "the arc on B.Fab");
+    edit(&["J1~c0", "J1~c1"], "B.SilkS");
+    let text = pcb(&out);
+    let fp = footprint_of(&text, "J1");
+    assert!(fp.lines().map(str::trim).any(|l| l.starts_with("(fp_poly ") && l.contains("(layer \"B.SilkS\")")) && fp.lines().map(str::trim).any(|l| l.starts_with("(fp_arc ") && l.contains("(layer \"B.SilkS\")")), "both on B.SilkS: {fp}");
+    assert_groups_resolve(&text, fp, "both on B.SilkS");
 }
 
 /// UI-LEFT-3 P3-31: a library footprint's own groups come onto the board with it (KiCad's board footprint is the library's clone, `GetGroups()` with the rest): placed,

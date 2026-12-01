@@ -636,7 +636,14 @@ impl Board<'_> {
             let by_uuid = |m: &str| -> Option<String> {
                 let (kind, rest) = m.split_once(':')?;
                 match kind {
-                    "uuid" => crtyd.iter().find(|(_, id)| board_uuids.get(id).is_some_and(|u| u == rest)).map(|(_, id)| id.clone()),
+                    // (by the uuid it is written with, or -- written flipped, with its place's uuid -- by the one its text has: `courtyard_items::courtyard_item_uuid`)
+                    "uuid" => crtyd.iter().find(|(_, id)| board_uuids.get(id).is_some_and(|u| u == rest)).map(|(_, id)| id.clone()).or_else(|| {
+                        let each = eda_kicad::courtyard_items::courtyard_item_shapes_each(e);
+                        let k = e.courtyard_items.iter().position(|t| eda_kicad::aperture_pads::text_uuid(t).as_deref() == Some(rest))?;
+                        let j = each[..k].iter().filter(|x| x.is_some()).count();
+                        each[k].as_ref()?;
+                        crtyd.get(j).map(|(_, id)| id.clone())
+                    }),
                     _ => crtyd.iter().find(|(j, _)| rest.parse::<usize>().ok() == Some(*j)).map(|(_, id)| id.clone()),
                 }
             };
@@ -661,9 +668,15 @@ impl Board<'_> {
         let Some(part) = self.model.part(reference) else { return Vec::new() };
         let written = eda_model::fp_items_place::written_name(self.model, part);
         let extra = self.design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == reference));
-        // (on either side: a flip flips them with the footprint, `FOOTPRINT::Flip`, and their shapes in the definition's frame are the same)
+        // (on either side: a flip flips them with the footprint, `FOOTPRINT::Flip`, and their shapes in the definition's frame are the same; each with the uuid it is
+        // written with on the footprint's side, `courtyard_items::courtyard_item_uuid`)
         if let Some(e) = extra.filter(|e| !e.courtyard_items.is_empty() && e.source_name == written) {
-            return eda_kicad::courtyard_items::courtyard_item_shapes(e);
+            let side = self.pose_of(reference).map_or(Side::Top, |p| p.side);
+            return eda_kicad::courtyard_items::courtyard_item_shapes_each(e)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(k, item)| item.map(|(s, _)| (s, eda_kicad::courtyard_items::courtyard_item_uuid(e, reference, k, side))))
+                .collect();
         }
         self.model.footprint_of(part).map(|f| f.art.courtyard.into_iter().map(|s| (s, None)).collect()).unwrap_or_default()
     }

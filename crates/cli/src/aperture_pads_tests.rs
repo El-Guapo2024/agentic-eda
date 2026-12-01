@@ -870,9 +870,12 @@ fn update_footprint_does_not_keep_a_courtyard_uuid_another_footprint_has() {
 fn a_flip_of_a_back_board_file_footprint_writes_the_pad_uuids_it_always_wrote() {
     let dir = imported(&pcb(&board("flip_golden_src")), "flip_golden");
     let all = |t: &str| -> (Vec<(String, String)>, Vec<String>) { (copper_uuids(t, "Q3"), aperture_uuids(t, "Q3")) };
+    let crtyd = |t: &str| courtyard_and_field_uuids(t, "Q3").0;
+    let crtyd_read = crtyd(&pcb(&dir));
     let read = all(&pcb(&dir));
     step(&dir, Cmd::Flip { part: "Q3".into() }, false, "test").unwrap();
     let flipped = all(&pcb(&dir));
+    let crtyd_flipped = crtyd(&pcb(&dir));
     let golden = |copper: &[(&str, &str)], aperture: &[&str]| -> (Vec<(String, String)>, Vec<String>) {
         (copper.iter().map(|(p, u)| (p.to_string(), u.to_string())).collect(), aperture.iter().map(|u| u.to_string()).collect())
     };
@@ -887,4 +890,61 @@ fn a_flip_of_a_back_board_file_footprint_writes_the_pad_uuids_it_always_wrote() 
     );
     assert_eq!(read, want_read, "read: {read:#?}");
     assert_eq!(flipped, want_flipped, "flipped: {flipped:#?}");
+    // and the courtyard's: the file's items as read; flipped, the uuids the board wrote in their place before (the footprint's own courtyard's, `crtyd:<k>`)
+    assert_eq!(crtyd_read, ["a8b167da-f810-403f-b124-4ddc71e571c2", "a32c68a1-353f-47c2-86b7-c4a170ae679f", "95b4a3ea-853e-4e2a-97e3-11233098064b", "2baa0769-35a6-44fb-abeb-82f97473f179"], "courtyard read: {crtyd_read:?}");
+    // (the same here: this board file was written from one made here, whose courtyard is the footprint's own)
+    assert_eq!(crtyd_flipped, crtyd_read, "courtyard flipped: {crtyd_flipped:?}");
+}
+
+/// A board an earlier build saved after Update Footprint of a part on the back: the record holds the library's courtyard items in the library's frame for the front
+/// (`courtyard_bottom` false) and that build wrote the footprint's own courtyard in their place, with the `crtyd:<k>` uuids; a Ctrl+E save of it then named a courtyard
+/// graphic in a group by that uuid (`uuid:<u>`) or by its place (`crtyd:<k>`). Written now, the items flipped onto the back keep those uuids, so every group member is an
+/// item of the footprint and no uuid is written twice.
+#[test]
+fn a_back_parts_record_an_earlier_update_made_writes_the_uuids_it_had_and_no_dangling_member() {
+    let dir = board("earlier_update_back");
+    let before = pcb(&dir);
+    let had = courtyard_and_field_uuids(&before, "Q3").0;
+    step(&dir, Cmd::ExchangeFootprints { references: vec!["Q3".into()], footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    // the record as the earlier build left it: no `crtyd:<k>` child uuids (its Update cleared them), a group of its Ctrl+E save naming the courtyard by uuid and by place
+    let (_, mut design, _) = load(&dir).unwrap();
+    let e = design.drawings.as_mut().unwrap().footprint_extras.iter_mut().find(|e| e.id == "Q3").expect("Update made a record");
+    assert!(!e.courtyard_items.is_empty() && !e.courtyard_bottom && e.library_frame, "the library's items, for the front: {e:?}");
+    e.child_uuids.retain(|k, _| !k.starts_with("crtyd:"));
+    let first = eda_kicad::courtyard_graphic_uuid(Some(e), "Q3", 0);
+    e.groups = vec![eda_model::ir::FootprintGroup { name: "G".into(), locked: false, members: vec![format!("uuid:{first}"), "crtyd:1".into(), "pad:1#1".into()] }];
+    super::save(&dir, &design).unwrap();
+    let text = pcb(&dir);
+    let b = block(&text, "Q3");
+    assert_eq!(courtyard_and_field_uuids(&text, "Q3").0, had, "the uuids the earlier build wrote");
+    let mut seen = std::collections::BTreeMap::new();
+    for u in text.split("(uuid \"").skip(1).map(|r| r[..r.find('"').unwrap()].to_string()) {
+        *seen.entry(u).or_insert(0) += 1;
+    }
+    assert!(seen.values().all(|n| *n == 1), "a uuid written twice: {:?}", seen.iter().filter(|(_, n)| **n > 1).collect::<Vec<_>>());
+    let group = b.lines().map(str::trim).find(|l| l.starts_with("(group ")).unwrap_or_else(|| panic!("the group: {b}"));
+    let members: Vec<&str> = group[group.find("(members").unwrap()..].split('"').skip(1).step_by(2).collect();
+    assert_eq!(members.len(), 3, "{group}");
+    for m in members {
+        assert_eq!(b.lines().filter(|l| !l.trim_start().starts_with("(group ") && l.contains(&format!("(uuid \"{m}\")"))).count(), 1, "the member {m} is an item of Q3: {b}");
+    }
+}
+
+/// A Datasheet the Footprint Properties dialog gave the footprint (its edit's field) is the field the board writes; Change Footprint with "remove extra texts" on puts
+/// the library's Datasheet in its place, which keeps that field's uuid (`matchItemsBySimilarity<PCB_FIELD>`: the mandatory field matches the one of its id).
+#[test]
+fn change_footprint_keeps_the_uuid_of_a_field_the_footprint_properties_gave() {
+    let dir = board("edit_field_uuid");
+    let (_, mut design, _) = load(&dir).unwrap();
+    let mut edit = eda_model::fp_edit::FootprintEdit::new("Q1");
+    edit.fields = vec![eda_model::fp_edit::UserField { name: "Datasheet".into(), text: "https://example.com/q.pdf".into(), layout: eda_model::fp_edit::FieldLayout::new(Point { x: mm(0.0), y: mm(0.0) }, "F.Fab") }];
+    design.drawings.get_or_insert_with(Default::default).footprint_edits.push(edit);
+    super::save(&dir, &design).unwrap();
+    let field = |t: &str| courtyard_and_field_uuids(t, "Q1").1.into_iter().find(|(n, _)| n == "Datasheet").map(|(_, u)| u);
+    let before = pcb(&dir);
+    assert!(block(&before, "Q1").contains("https://example.com/q.pdf"), "{}", block(&before, "Q1"));
+    let was = field(&before).expect("a Datasheet");
+    step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into()], footprint: Some(NAME.into()), options: ExchangeOptions::replace(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    let after = pcb(&dir);
+    assert_eq!(field(&after), Some(was), "{}", block(&after, "Q1"));
 }

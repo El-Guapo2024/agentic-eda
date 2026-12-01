@@ -70,6 +70,77 @@ pub fn match_courtyard_shapes(old: &[eda_model::fp_art::FpShape], new: &[eda_mod
     out
 }
 
+/// A courtyard item's text (`FootprintExtra::courtyard_items`, as its file wrote it for the side it was read on) for the footprint on the other side: what
+/// `FOOTPRINT::Flip` makes of the child (`PCB_SHAPE::Flip`, footprint.cpp ~3006 at KiCad 8303b2ad), whatever its layer -- each point (`start`, `mid`, `end`, `center`,
+/// every `xy`) mirrored in the footprint's frame, an older arc's `(angle ..)` negated, every layer name flipped (`FlipLayer`), and every other token -- its stroke,
+/// fill, `(locked yes)`, uuid -- as it was. The mirror is in x, or in y when `library_frame`: the reader and the writer give a back footprint held in the library's frame
+/// half a turn (`courtyard_item_shapes`, `pcb::write_footprint`'s `turn`), and a mirror in x and a half turn are a mirror in y. A number is negated as text (its sign
+/// added or taken off), so a second flip gives the text back. `None` for a text that does not parse.
+pub fn flipped_courtyard_item(item: &str, library_frame: bool) -> Option<String> {
+    let Ok(Sexpr::List(mut l)) = sexpr::parse(item) else { return None };
+    let axis = if library_frame { 2 } else { 1 };
+    flip_in(&mut l, axis);
+    Some(sexpr::to_text(&Sexpr::List(l)))
+}
+
+fn negated(text: &str) -> String {
+    match text.strip_prefix('-') {
+        Some(rest) => rest.to_string(),
+        None if text.parse::<f64>().is_ok_and(|v| v == 0.0) => text.to_string(),
+        None => format!("-{text}"),
+    }
+}
+
+fn flip_in(list: &mut [Sexpr], axis: usize) {
+    match sexpr::tag(list) {
+        Some("start" | "mid" | "end" | "center" | "xy") => {
+            if let Some(a) = list.get_mut(axis) {
+                if let Some(t) = a.text().map(negated) {
+                    sexpr::set_text(a, &t);
+                }
+            }
+            return;
+        }
+        Some("angle") => {
+            if let Some(a) = list.get_mut(1) {
+                if let Some(t) = a.text().map(negated) {
+                    sexpr::set_text(a, &t);
+                }
+            }
+            return;
+        }
+        Some("layer" | "layers") => {
+            for a in list.iter_mut().skip(1) {
+                if let Some(t) = a.text().map(eda_model::fp_art::flip_layer) {
+                    sexpr::set_text(a, &t);
+                }
+            }
+            return;
+        }
+        // (a uuid, a stroke, a fill hold no place)
+        Some("uuid" | "tstamp" | "stroke" | "fill") => return,
+        _ => {}
+    }
+    for x in list.iter_mut() {
+        if let Sexpr::List(inner) = x {
+            flip_in(inner, axis);
+        }
+    }
+}
+
+/// The uuid the board writes the k-th courtyard item of the record `extra` of footprint `fp_id` with, the footprint on `side`: on the side the items were read for,
+/// its text's (the text is written as it is); on the other, the one the board wrote there before the items were written flipped (when it wrote the footprint's
+/// own courtyard in their place): the record's `crtyd:<k>` child uuid, else the one made from the place ([`crate::courtyard_graphic_uuid`]). So a board saved by an
+/// earlier build -- a part on the back whose record Update / Change / Place Footprint made in the library's frame, a footprint flipped since it was read -- is
+/// written with the uuids it was written with then, and a group member or a child uuid that named one still finds it.
+pub fn courtyard_item_uuid(extra: &eda_model::ir::FootprintExtra, fp_id: &str, k: usize, side: eda_model::ir::Side) -> Option<String> {
+    if extra.courtyard_bottom == (side == eda_model::ir::Side::Bottom) {
+        extra.courtyard_items.get(k).and_then(|t| crate::aperture_pads::text_uuid(t))
+    } else {
+        Some(crate::courtyard_graphic_uuid(Some(extra), fp_id, k))
+    }
+}
+
 /// The layer of a courtyard item (`(layer "F.CrtYd")`).
 pub fn courtyard_item_layer(item: &str) -> Option<String> {
     let Ok(Sexpr::List(l)) = sexpr::parse(item) else { return None };

@@ -2068,23 +2068,31 @@ pub(crate) fn write_footprint(
     // The courtyard graphics the file had, as it had them, while the part is on that footprint and that side: a courtyard of lines, arcs or a circle is not a polygon to
     // KiCad's comparison with the library's copy (`FOOTPRINT::FootprintNeedsUpdate`).
     let own_courtyard = own_extra.filter(|e| !e.courtyard_items.is_empty() && e.source_name == lib_name_written && e.courtyard_bottom == (fp.side == Side::Bottom));
-    // ... and on the other side after a flip: `FOOTPRINT::Flip` flips every child (`for( BOARD_ITEM* item : m_drawings ) item->Flip( .. )`, footprint.cpp ~3006), each
-    // keeping its uuid and its place in the footprint's groups. The items, in the footprint's definition frame (`courtyard_items::courtyard_item_shapes`, what Ctrl+E's
-    // copy holds of them), are written as the library footprint's courtyard is (below), each with the uuid its text has.
+    // ... and on the other side after a flip: `FOOTPRINT::Flip` flips every child whatever its layer (`for( BOARD_ITEM* item : m_drawings ) item->Flip( .. )`,
+    // footprint.cpp ~3006), keeping its lock and its groups: each item's own text flipped (`courtyard_items::flipped_courtyard_item`). Each is written with the uuid
+    // the board wrote in its place before (`courtyard_items::courtyard_item_uuid`: the footprint's own courtyard's `crtyd:<k>`), so that a board an earlier build
+    // saved -- a back part whose record Update / Change / Place Footprint made, a footprint flipped then -- keeps its uuids; a flip back gives the text's own again.
     let flipped_courtyard = own_extra.filter(|e| own_courtyard.is_none() && !e.courtyard_items.is_empty() && e.source_name == lib_name_written);
+    // (the uuids each record item goes by -- its text's, and the one it is written with on the other side -- and the one it is written with now: a group member that
+    // names any of them is the item written)
+    let courtyard_uuids: Vec<([Option<String>; 2], Option<String>)> = own_courtyard
+        .or(flipped_courtyard)
+        .map(|e| {
+            (0..e.courtyard_items.len())
+                .map(|k| ([crate::aperture_pads::text_uuid(&e.courtyard_items[k]), Some(crate::courtyard_graphic_uuid(Some(e), &fp.id, k))], crate::courtyard_items::courtyard_item_uuid(e, &fp.id, k, fp.side)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let courtyard_member = |u: &str| courtyard_uuids.iter().find(|(names, _)| names.iter().any(|n| n.as_deref() == Some(u))).and_then(|(_, w)| w.clone());
     if let Some(e) = own_courtyard {
         for item in &e.courtyard_items {
             writeln!(out, "\t\t{item}").unwrap();
         }
     } else if let Some(e) = flipped_courtyard {
-        let shapes = crate::courtyard_items::courtyard_item_shapes(e);
-        let art = eda_model::fp_art::FpArt { courtyard: shapes.iter().map(|(s, _)| s.clone()).collect(), ..Default::default() };
-        // (the half turn `half_turned` gives the library's courtyard of a footprint written turned)
-        let half_turn = FootprintInstance { id: String::new(), at: eda_model::ir::Point { x: Nm::ZERO, y: Nm::ZERO }, rot: 180_000, side: Side::Top, label: Default::default() };
-        let courtyard = if turn { art.moved(&half_turn).courtyard } else { art.courtyard };
-        for (i, (s, (_, u))) in courtyard.iter().zip(&shapes).enumerate() {
-            let uuid = u.clone().unwrap_or_else(|| crate::child_uuid(own_extra, &fp.id, &format!("crtyd:{i}"), &format!("footprint:{}:crtyd:{i}", fp.id)));
-            crate::fp_art_io::write_shape(out, s, fp, &uuid);
+        for (k, item) in e.courtyard_items.iter().enumerate() {
+            let flipped = crate::courtyard_items::flipped_courtyard_item(item, e.library_frame).unwrap_or_else(|| item.clone());
+            let uuid = crate::child_uuid(own_extra, &fp.id, &format!("crtyd:{k}"), &format!("footprint:{}:crtyd:{k}", fp.id));
+            writeln!(out, "\t\t{}", crate::aperture_pads::with_text_uuid(&flipped, &uuid)).unwrap();
         }
     } else if !footprint.art.courtyard.is_empty() {
         // a library footprint's courtyard, item for item as the library draws it
@@ -2166,7 +2174,12 @@ pub(crate) fn write_footprint(
                         "aperture" => rest.parse::<usize>().ok().and_then(|k| aperture_uuids.get(k)).cloned(),
                         // a group of the footprint's groups (B-9): by the uuid that group is written with below
                         "group" => rest.parse::<usize>().ok().filter(|i| *i < e.groups.len() && *i != gi).map(|i| crate::child_uuid(own_extra, &fp.id, &format!("group:{i}"), &format!("footprint:{}:group:{i}", fp.id))),
-                        "uuid" => (own_courtyard.is_some() || flipped_courtyard.is_some()).then(|| rest.to_string()),
+                        // a courtyard item of the record, by the uuid its text has or the one it is written with on the other side (an earlier build's save of a
+                        // flipped footprint named it so); on its own side a uuid neither names is written as it was
+                        "uuid" if flipped_courtyard.is_some() => courtyard_member(rest),
+                        "uuid" => own_courtyard.is_some().then(|| courtyard_member(rest).unwrap_or_else(|| rest.to_string())),
+                        // the record's k-th courtyard item written flipped, in the place of the footprint's own k-th courtyard graphic an earlier build wrote
+                        "crtyd" if flipped_courtyard.is_some() => rest.parse::<usize>().ok().and_then(|k| courtyard_uuids.get(k)).and_then(|(_, w)| w.clone()),
                         // a courtyard graphic of the footprint's own (`FpArt::courtyard`, as Update Footprint on Board puts one there), while it is written
                         "crtyd" => (own_courtyard.is_none() && flipped_courtyard.is_none() && rest.parse::<usize>().is_ok_and(|i| i < footprint.art.courtyard.len())).then(|| crate::child_uuid(own_extra, &fp.id, m, &format!("footprint:{}:crtyd:{rest}", fp.id))),
                         "field" => match rest {
@@ -4962,8 +4975,9 @@ mod tests {
         let mut flipped = design.clone();
         flipped.placement.as_mut().unwrap().footprints.iter_mut().find(|f| f.id == "U2").unwrap().side = Side::Bottom;
         let on_back = export_kicad_pcb(&flipped, &model, &meta()).unwrap();
-        let circle: Vec<&str> = on_back.lines().filter(|l| l.contains("b0000000-0000-0000-0000-000000000005")).collect();
-        assert!(circle.len() == 1 && circle[0].trim_start().starts_with("(fp_circle ") && circle[0].contains("(layer \"B.CrtYd\")"), "{on_back}");
+        // (with the uuid the board wrote in its place before, the footprint's own courtyard's: `courtyard_items::courtyard_item_uuid`)
+        let circle: Vec<&str> = on_back.lines().filter(|l| l.trim_start().starts_with("(fp_circle ")).collect();
+        assert!(circle.len() == 1 && circle[0].contains("(layer \"B.CrtYd\")") && circle[0].contains(&crate::courtyard_graphic_uuid(None, "U2", 0)), "{on_back}");
         // And so is a part exchanged for another footprint.
         model.parts.iter_mut().find(|p| p.reference == "U1").unwrap().footprint = Some("SOT-23".into());
         let swapped = export_kicad_pcb(&design, &model, &meta()).unwrap();
