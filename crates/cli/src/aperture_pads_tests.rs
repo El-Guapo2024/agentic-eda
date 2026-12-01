@@ -456,8 +456,9 @@ fn with_net_on_a_window(text: &str, reference: &str) -> (String, String, String)
     (text.replacen(window, &netted, 1), uuid, name)
 }
 
-/// A board file's pads on no copper keep their uuids and nets through a flip (`FOOTPRINT::Flip` keeps both) and through Ctrl+E and Update Footprint on Board
-/// (`fixUuid`; `ExchangeFootprint` gives the new pad the net of the old pad it matches), on the front and the back; no two pads share a uuid.
+/// A board file's pads on no copper keep their uuids and nets through a flip (`FOOTPRINT::Flip` keeps both), and their uuids through Ctrl+E and Update Footprint on
+/// Board (`fixUuid`), where they lose their nets (F: `ExchangeFootprint` gives a new pad on no copper layer `NETINFO_LIST::UNCONNECTED`), on the front and the back;
+/// no two pads share a uuid.
 #[test]
 fn a_board_files_aperture_pads_keep_their_uuids_and_nets_through_a_flip_and_ctrl_e() {
     let (text, u1, n1) = with_net_on_a_window(&pcb(&board("netted_src")), "Q1");
@@ -493,13 +494,189 @@ fn a_board_files_aperture_pads_keep_their_uuids_and_nets_through_a_flip_and_ctrl
         let now = aperture_uuids(&saved, r);
         assert_eq!((now.len(), now.iter().filter(|u| k.contains(u)).count()), (8, 8), "{r}: the other eight keep their uuids: {now:?}");
     }
-    assert!(has_net(&saved, &u1, &n1) && has_net(&saved, &u2, &n2), "saved, the windows keep their nets:\n{}", block(&saved, "Q1"));
+    // `SaveFootprintToBoard`'s `ExchangeFootprint` puts every new pad on no copper on no net (`NETINFO_LIST::UNCONNECTED`), matched or not
+    assert!(!has_net(&saved, &u1, &n1) && !has_net(&saved, &u2, &n2), "saved, the windows are on no net:\n{}", block(&saved, "Q1"));
+    assert!(aperture_lines(&saved, "Q1").iter().chain(aperture_lines(&saved, "Q2").iter()).all(|l| !l.contains("(net ")), "no pad on no copper has a net:\n{}", block(&saved, "Q1"));
     // and read back, the same
     let back = pcb(&imported(&saved, "netted_back"));
     for (r, _) in &kept {
         assert_eq!(aperture_uuids(&back, r), aperture_uuids(&saved, r), "{r}: read back");
     }
-    assert!(has_net(&back, &u1, &n1) && has_net(&back, &u2, &n2), "read back, the nets");
+    assert!(!has_net(&back, &u1, &n1) && !has_net(&back, &u2, &n2), "read back, no nets");
+}
+
+/// The `(pad "" ..)` lines on no copper of `reference`, in file order.
+fn aperture_lines<'a>(text: &'a str, reference: &str) -> Vec<&'a str> {
+    block(text, reference).lines().map(str::trim).filter(|l| is_aperture_line(l)).collect()
+}
+
+/// The uuid of each copper pad of `reference`, in file order.
+fn copper_uuids(text: &str, reference: &str) -> Vec<String> {
+    block(text, reference).lines().map(str::trim).filter(|l| l.starts_with("(pad ") && !is_aperture_line(l)).filter_map(|l| l.split("(uuid \"").nth(1)).map(|u| u.split('"').next().unwrap().to_string()).collect()
+}
+
+/// D: a board file's footprint keeps every copper pad's uuid through Ctrl+E and Update Footprint on Board and a flip after it (`fixUuid`; `FOOTPRINT::Flip` keeps each
+/// child's uuid), on the front and the back, and the board written twice is the same.
+#[test]
+fn a_board_files_copper_pads_keep_their_uuids_through_ctrl_e_a_save_and_a_flip() {
+    let dir = imported(&pcb(&board("copper_uuids_src")), "copper_uuids");
+    let before = pcb(&dir);
+    let was: Vec<(&str, Vec<String>)> = ["Q1", "Q2"].iter().map(|r| (*r, copper_uuids(&before, r))).collect();
+    for (r, _) in &was {
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: (*r).into() }), false, "test").unwrap();
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: BoardFootprintCopy::key_of(r) }), false, "test").unwrap();
+    }
+    let saved = pcb(&dir);
+    for (r, u) in &was {
+        assert_eq!(&copper_uuids(&saved, r), u, "{r}: saved");
+    }
+    for (r, _) in &was {
+        step(&dir, Cmd::Flip { part: (*r).into() }, false, "test").unwrap();
+    }
+    let flipped = pcb(&dir);
+    assert_eq!(pcb(&dir), flipped, "written again, the same");
+    for (r, u) in &was {
+        let (mut a, mut b) = (copper_uuids(&flipped, r), u.clone());
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "{r}: saved and flipped");
+    }
+    assert_unique_pad_uuids(&flipped, "saved and flipped");
+}
+
+/// G: Update Footprint from Library (pads matched as `matchItemsBySimilarity<PAD>` matches them) leaves a board file's pads on no copper their uuids, front and back,
+/// and gives none twice; a pad the library has that the board's footprint did not gets a new one.
+#[test]
+fn update_footprint_keeps_the_matched_aperture_pads_uuids() {
+    let dir = imported(&pcb(&board("update_uuids_src")), "update_uuids");
+    // (the board's project library, which the update reads TDSON-8-1 from)
+    let lib = dir.join("libs").join("Lib.pretty");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("TDSON-8-1.kicad_mod"), TDSON).unwrap();
+    assert_eq!(crate::library_tables::add_library(&dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/Lib.pretty"}"#)["ok"], true);
+    let before = pcb(&dir);
+    let update = |dir: &Path, refs: &[&str]| {
+        step(dir, Cmd::ExchangeFootprints { references: refs.iter().map(|r| r.to_string()).collect(), footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    };
+    update(&dir, &["Q1", "Q2", "Q3"]);
+    let after = pcb(&dir);
+    assert_unique_pad_uuids(&after, "updated");
+    for r in ["Q1", "Q2", "Q3"] {
+        assert_eq!(aperture_uuids(&after, r), aperture_uuids(&before, r), "{r}: the matched pads keep their uuids");
+        assert_eq!(aperture_pads(&after, r), aperture_pads(&before, r), "{r}: where they were");
+    }
+    // a board whose Q1 lost a window in Ctrl+E: updated, the eight keep theirs and the ninth is new
+    step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "Q1".into() }), false, "test").unwrap();
+    let key = BoardFootprintCopy::key_of("Q1");
+    let (_, design, _) = load(&dir).unwrap();
+    let window = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().pads.iter().find(|p| p.layers == ["F.Paste"]).unwrap().id.clone();
+    step(&dir, Cmd::DeletePad { footprint: key.clone(), id: window }, false, "test").unwrap();
+    step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+    let eight = aperture_uuids(&pcb(&dir), "Q1");
+    assert_eq!(eight.len(), 8);
+    update(&dir, &["Q1"]);
+    let nine = aperture_uuids(&pcb(&dir), "Q1");
+    assert_eq!((nine.len(), nine.iter().filter(|u| eight.contains(u)).count()), (9, 8), "{nine:?} vs {eight:?}");
+    assert_unique_pad_uuids(&pcb(&dir), "updated after a window was taken off");
+    // and on a board made here (the library's pads): the same uuids before and after
+    let dir = board("update_uuids_library");
+    let before = pcb(&dir);
+    update(&dir, &["Q1", "Q2"]);
+    let after = pcb(&dir);
+    for r in ["Q1", "Q2"] {
+        assert_eq!(aperture_uuids(&after, r), aperture_uuids(&before, r), "{r}: made here, updated");
+    }
+}
+
+/// `text` with `pad` put into `reference`'s footprint before its first pad on no copper.
+fn with_pad_before_the_windows(text: &str, reference: &str, pad: &str) -> String {
+    let b = block(text, reference);
+    let first = b.lines().find(|l| is_aperture_line(l.trim())).unwrap();
+    let indent = &first[..first.len() - first.trim_start().len()];
+    let new_block = b.replacen(first, &format!("{indent}{pad}\n{first}"), 1);
+    text.replacen(b, &new_block, 1)
+}
+
+/// H: a pad on no copper this reader cannot place (here: no `(size ..)`), on a board file's footprint flipped: written on the other side -- its layers flipped and its
+/// x mirrored -- and back as it was when flipped back.
+#[test]
+fn a_pad_that_cannot_be_placed_goes_to_the_other_side_with_a_flip() {
+    let odd = "(pad \"\" smd rect (at 1.5 2 0) (layers \"F.Paste\") (uuid \"00000000-0000-0000-0000-0000000000aa\"))";
+    let dir = imported(&with_pad_before_the_windows(&pcb(&board("unplaced_flip_src")), "Q1", odd), "unplaced_flip");
+    let line = |t: &str| block(t, "Q1").lines().map(str::trim).find(|l| l.contains("0000000000aa")).unwrap_or_else(|| panic!("{}", block(t, "Q1"))).to_string();
+    let before = pcb(&dir);
+    assert!(line(&before).contains("(layers \"F.Paste\")") && line(&before).contains("(at 1.5 2"), "{}", line(&before));
+    step(&dir, Cmd::Flip { part: "Q1".into() }, false, "test").unwrap();
+    let flipped = pcb(&dir);
+    assert!(line(&flipped).contains("(layers \"B.Paste\")"), "flipped, on the back: {}", line(&flipped));
+    assert!(line(&flipped).contains("(at -1.5 2"), "flipped, mirrored: {}", line(&flipped));
+    step(&dir, Cmd::Flip { part: "Q1".into() }, false, "test").unwrap();
+    assert_eq!(line(&pcb(&dir)), line(&before), "flipped back");
+}
+
+/// I and J: a board file's footprint group that holds a pad on no copper keeps it (the reader names it by its place `aperture:<k>`), and the writer and Ctrl+E's copy
+/// number those places alike when a pad the reader cannot place comes first: the group still names the same window when written, and after Ctrl+E and Update
+/// Footprint on Board.
+#[test]
+fn a_footprint_group_keeps_its_aperture_pad_through_the_reader_the_writer_and_ctrl_e() {
+    let odd = "(pad \"\" smd rect (at 1.5 2 0) (layers \"F.Paste\") (uuid \"00000000-0000-0000-0000-0000000000aa\"))";
+    let src = with_pad_before_the_windows(&pcb(&board("group_aperture_src")), "Q1", odd);
+    // a group of the footprint: pad 1 and its third paste window
+    let b = block(&src, "Q1");
+    let uuid_of = |l: &str| l.split("(uuid \"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let pin1 = uuid_of(b.lines().map(str::trim).find(|l| l.starts_with("(pad \"1\" ")).unwrap());
+    let window = uuid_of(b.lines().map(str::trim).filter(|l| is_aperture_line(l) && l.contains("F.Paste") && !l.contains("0000000000aa")).nth(2).unwrap());
+    let last = b.trim_end().rfind('\n').unwrap();
+    let grouped = format!("{}\n\t\t(group \"g\" (uuid \"00000000-0000-0000-0000-0000000000bb\") (members \"{pin1}\" \"{window}\")){}", &b[..last], &b[last..]);
+    let dir = imported(&src.replacen(b, &grouped, 1), "group_aperture");
+    let members = |t: &str| -> Vec<String> {
+        let g = block(t, "Q1").lines().map(str::trim).find(|l| l.starts_with("(group ")).unwrap_or_else(|| panic!("no group:\n{}", block(t, "Q1"))).to_string();
+        let mut m: Vec<String> = g[g.find("(members").unwrap()..].split('"').skip(1).step_by(2).map(str::to_string).collect();
+        m.sort();
+        m
+    };
+    let mut want = vec![pin1.clone(), window.clone()];
+    want.sort();
+    assert_eq!(members(&pcb(&dir)), want, "read and written: the group holds pin 1 and that window");
+    step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "Q1".into() }), false, "test").unwrap();
+    let key = BoardFootprintCopy::key_of("Q1");
+    let (_, design, _) = load(&dir).unwrap();
+    let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+    let g = copy.items.groups.first().expect("the copy has the group");
+    assert_eq!(g.member_ids.len(), 2, "the copy's group: {g:?}");
+    step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+    assert_eq!(members(&pcb(&dir)), want, "Ctrl+E and saved: the same members");
+}
+
+/// K: a pad added in Ctrl+E's copy identical to one added in an earlier session (and moved since) gets a uuid of its own, not that pad's (its id, a hash of its
+/// content, is the same, so the uuid made from it was).
+#[test]
+fn a_pad_added_like_one_added_before_gets_a_uuid_of_its_own() {
+    let dir = board("new_pad_uuids");
+    let key = BoardFootprintCopy::key_of("Q1");
+    let copy = |dir: &Path| {
+        step(dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "Q1".into() }), false, "test").unwrap();
+        let (_, design, _) = load(dir).unwrap();
+        design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone()
+    };
+    let save = |dir: &Path| step(dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key.clone() }), false, "test").unwrap();
+    let mut pad = copy(&dir).pads.iter().find(|p| p.number == "1").unwrap().clone();
+    pad.id = String::new();
+    pad.number = "6".into();
+    pad.at = Point { x: mm(0.0), y: mm(4.0) };
+    step(&dir, Cmd::AddPad { footprint: key.clone(), pad: pad.clone() }, false, "test").unwrap();
+    save(&dir);
+    // moved in a later session
+    let moved = copy(&dir).pads.iter().find(|p| p.number == "6").unwrap().id.clone();
+    step(&dir, Cmd::MovePad { footprint: key.clone(), id: moved, x: mm(0.0), y: mm(5.0) }, false, "test").unwrap();
+    save(&dir);
+    // and one like the first added in another
+    copy(&dir);
+    step(&dir, Cmd::AddPad { footprint: key.clone(), pad }, false, "test").unwrap();
+    save(&dir);
+    let text = pcb(&dir);
+    assert_eq!(block(&text, "Q1").matches("(pad \"6\" ").count(), 2);
+    assert_unique_pad_uuids(&text, "a pad added like one added before");
 }
 
 /// Every way a footprint's pads on no copper get a uuid gives each its own: three parts updated from one library footprint (the library file's uuids are no part's,

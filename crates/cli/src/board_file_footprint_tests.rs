@@ -1,0 +1,256 @@
+//! A footprint read from a KiCad board file keeps what the file said of it through Edit Footprint (Ctrl+E) and Update Footprint on Board, a flip, Duplicate and Paste
+//! (dog-board-todo, the "four predating studio bugs" and the third review of the aperture-pad fix): its pads' sides, its own settings, its nets' names, and a uuid of its
+//! own for every child -- the same one each time the board is written, and no other item's.
+
+use super::{load, step};
+use eda_model::ir::BoardFootprintCopy;
+use eda_ops::fp_editor::FpEditorCmd;
+use eda_ops::Cmd;
+use std::path::{Path, PathBuf};
+
+/// The file `rel` of KiCad's source tree: under `KICAD_SRC_DIR`, else under a `~/src/kicad-src-*` that has it (a tree checked out without its demos has no
+/// `demos/`), when one is there.
+fn kicad_file(rel: &str) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = std::env::var_os("KICAD_SRC_DIR").map(PathBuf::from).into_iter().collect();
+    let src = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("src");
+    roots.push(src.join("kicad-src-8303b2ad"));
+    let mut others: Vec<PathBuf> = std::fs::read_dir(&src).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("kicad-src-"))).collect();
+    others.sort();
+    roots.extend(others);
+    roots.into_iter().map(|r| r.join(rel)).find(|p| p.is_file())
+}
+
+/// A board directory read from KiCad's file `rel` (under its source tree), as File > Open of a KiCad board makes it; `None` (the test skipped) without the tree.
+fn imported_kicad(rel: &str, name: &str) -> Option<PathBuf> {
+    let Some(src) = kicad_file(rel) else {
+        eprintln!("skipped: {rel} not found (set KICAD_SRC_DIR)");
+        return None;
+    };
+    let dir = super::tests::scratch(&format!("board_file_fp_{name}"));
+    let file = dir.join("board.kicad_pcb");
+    std::fs::copy(&src, &file).unwrap();
+    let out = dir.join("board");
+    crate::import_kicad::run(&[file.display().to_string(), "-o".into(), out.display().to_string()]).unwrap();
+    Some(out)
+}
+
+/// The board as written.
+fn pcb(dir: &Path) -> String {
+    let (_, design, model) = load(dir).unwrap();
+    eda_kicad::export_kicad_pcb(&design, &model, &eda_kicad::ExportMeta { date: "2026-12-01", title: "board" }).unwrap()
+}
+
+/// The `(footprint ..)` of `reference` in the board file `text`.
+fn block<'a>(text: &'a str, reference: &str) -> &'a str {
+    let at = text.find(&format!("(property \"Reference\" \"{reference}\"")).unwrap_or_else(|| panic!("footprint {reference}"));
+    let begin = text[..at].rfind("\t(footprint ").unwrap();
+    let end = text[at..].find("\n\t(footprint ").map_or(text.len(), |i| at + i);
+    &text[begin..end]
+}
+
+/// The references of every footprint of the board file `text`, in file order.
+fn references(text: &str) -> Vec<String> {
+    text.split("\n\t(footprint ").skip(1).filter_map(|b| b.split("(property \"Reference\" \"").nth(1)).map(|r| r.split('"').next().unwrap().to_string()).collect()
+}
+
+/// The pads of a footprint block, one line each (`(pad .. )` as written, its uuid and net left out), in file order.
+fn pad_lines(block: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur: Option<String> = None;
+    for l in block.lines() {
+        let t = l.trim();
+        if l.starts_with("\t\t(pad ") {
+            if let Some(c) = cur.take() {
+                out.push(c);
+            }
+            cur = Some(t.to_string());
+        } else if l.starts_with("\t\t(") || l.starts_with("\t)") {
+            if let Some(c) = cur.take() {
+                out.push(c);
+            }
+        } else if let Some(c) = cur.as_mut() {
+            c.push(' ');
+            c.push_str(t);
+        }
+    }
+    out.extend(cur);
+    out
+}
+
+fn ctrl_e_and_save(dir: &Path, reference: &str) {
+    step(dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: reference.into() }), false, "test").unwrap();
+    step(dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: BoardFootprintCopy::key_of(reference) }), false, "test").unwrap();
+}
+
+/// A: Ctrl+E then Update Footprint on Board leaves a top-side footprint's pads on the back copper on the back (issue11814's J1: two of its four pads "2" are on
+/// `B.Cu`; the editor's copy holds them so, `LibraryPad::layers`, and the board's footprint is the copy).
+#[test]
+fn ctrl_e_and_save_keep_a_pad_on_the_other_side_on_the_other_side() {
+    let Some(dir) = imported_kicad("qa/data/pcbnew/issue11814.kicad_pcb", "opposite_side") else { return };
+    let before = pcb(&dir);
+    let back = |t: &str| pad_lines(block(t, "J1")).iter().filter(|l| l.contains("(layers \"B.Cu\" ")).count();
+    assert_eq!(back(&before), 2, "J1 as read: {}", block(&before, "J1"));
+    ctrl_e_and_save(&dir, "J1");
+    let after = pcb(&dir);
+    assert_eq!(back(&after), 2, "J1's two pads on B.Cu stay there: {}", block(&after, "J1"));
+    assert_eq!(block(&after, "J1"), block(&before, "J1"), "nothing edited: J1 as it was");
+    // the same footprint on the back: its pads on F.Cu stay there
+    step(&dir, Cmd::Flip { part: "J1".into() }, false, "test").unwrap();
+    let flipped = pcb(&dir);
+    let front = |t: &str| pad_lines(block(t, "J1")).iter().filter(|l| l.contains("(layers \"F.Cu\" ")).count();
+    assert_eq!(front(&flipped), 2, "J1 flipped: {}", block(&flipped, "J1"));
+    ctrl_e_and_save(&dir, "J1");
+    let after = pcb(&dir);
+    assert_eq!(front(&after), 2, "J1 on the back, Ctrl+E and saved: {}", block(&after, "J1"));
+    assert_eq!(pad_lines(block(&after, "J1")), pad_lines(block(&flipped, "J1")), "nothing edited: J1's pads as they were");
+}
+
+/// B: Ctrl+E then Update Footprint on Board with no edit leaves every footprint of issue11814 as the file had it -- its `(duplicate_pad_numbers_are_jumpers no)`, and
+/// every other footprint-level token.
+#[test]
+fn ctrl_e_and_save_with_no_edit_leave_every_footprint_as_it_was() {
+    let Some(dir) = imported_kicad("qa/data/pcbnew/issue11814.kicad_pcb", "no_edit") else { return };
+    let before = pcb(&dir);
+    // one footprint of each library footprint (a Ctrl+E and a save each is slow over all 134), J1 among them
+    let mut seen = std::collections::BTreeSet::new();
+    let refs: Vec<String> = references(&before).into_iter().filter(|r| r != "REF**" && seen.insert(block(&before, r).lines().next().unwrap().to_string())).collect();
+    assert!(refs.len() > 15 && refs.iter().any(|r| r == "J1"), "{refs:?}");
+    for r in &refs {
+        ctrl_e_and_save(&dir, r);
+    }
+    let after = pcb(&dir);
+    let mut differ = Vec::new();
+    for r in &refs {
+        if block(&after, r) != block(&before, r) {
+            differ.push(r.clone());
+        }
+    }
+    let first: String = differ.iter().take(3).map(|r| format!("{r}:\n{}", diff(block(&before, r), block(&after, r)))).collect();
+    assert!(differ.is_empty(), "{} footprints differ after Ctrl+E and a save with no edit: {differ:?}\nfirst:\n{first}", differ.len());
+    for flag in ["no", "yes"] {
+        let form = format!("(duplicate_pad_numbers_are_jumpers {flag})");
+        assert_eq!(after.matches(&form).count(), before.matches(&form).count(), "{form}");
+    }
+}
+
+/// A board made here from the intent `yaml` (`eda board new --origin 0,0`) with `parts` placed at their places (mm), as tools/run-all-checks.sh makes its boards.
+pub(crate) fn new_board(yaml: &Path, name: &str, parts: &[(&str, &str)]) -> PathBuf {
+    let dir = super::tests::scratch(&format!("board_file_fp_new_{name}"));
+    let out = dir.join("board");
+    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    crate::board::run(&s(&["new", yaml.to_str().unwrap(), "-o", out.to_str().unwrap(), "--origin", "0,0"]), |model| crate::seed_outline(&crate::workspace::empty_design(), model)).unwrap();
+    for (r, at) in parts {
+        crate::board::run(&s(&["place", r, "--at", at, "-C", out.to_str().unwrap()]), |_| unreachable!()).unwrap();
+    }
+    out
+}
+
+/// The `(net ..)` names the board file `text` declares, in file order.
+fn net_names(text: &str) -> Vec<String> {
+    text.lines().filter(|l| l.starts_with("\t(net ")).filter_map(|l| l.split('"').nth(1)).map(str::to_string).collect()
+}
+
+/// C: a footprint saved from Ctrl+E's copy on a board made here does not rename the board's nets (KiCad never renames a net on a footprint save): `/DRAIN` and
+/// `/WSON-12 part (U1)/N10`, KiCad's names of the schematic's nets, stay so (the run-all-checks board `aperture-pads`).
+#[test]
+fn ctrl_e_and_save_on_a_board_made_here_keep_the_nets_names() {
+    let yaml = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/studio/e2e/aperture-pads-board.yaml");
+    let dir = new_board(&yaml, "net_names", &[("Q1", "10,10"), ("U1", "20,10")]);
+    let before = net_names(&pcb(&dir));
+    assert!(before.iter().any(|n| n == "/DRAIN") && before.iter().any(|n| n == "/WSON-12 part (U1)/N10"), "KiCad's names: {before:?}");
+    for r in ["U1", "Q1"] {
+        ctrl_e_and_save(&dir, r);
+        assert_eq!(net_names(&pcb(&dir)), before, "{r} saved: the nets keep their names");
+    }
+    // and an Update Footprint from Library, which gives the part the library's record
+    step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into()], footprint: None, options: eda_ops::ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    assert_eq!(net_names(&pcb(&dir)), before, "Q1 updated from its library: the nets keep their names");
+}
+
+/// The lines of `a` and `b` that differ (a short line diff for a failure message).
+fn diff(a: &str, b: &str) -> String {
+    let (al, bl): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    let mut out = String::new();
+    for l in al.iter().filter(|l| !bl.contains(l)) {
+        out.push_str(&format!("- {l}\n"));
+    }
+    for l in bl.iter().filter(|l| !al.contains(l)) {
+        out.push_str(&format!("+ {l}\n"));
+    }
+    out
+}
+
+/// Every `(uuid ..)` of the board file `text` that more than one item has, with how many have it.
+fn repeated_uuids(text: &str) -> Vec<(String, usize)> {
+    let mut count: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for part in text.split("(uuid \"").skip(1) {
+        *count.entry(part.split('"').next().unwrap()).or_default() += 1;
+    }
+    count.into_iter().filter(|(_, n)| *n > 1).map(|(u, n)| (u.to_string(), n)).collect()
+}
+
+/// Every uuid of the footprint `reference`'s copper pads, in file order.
+fn copper_pad_uuids(text: &str, reference: &str) -> Vec<String> {
+    pad_lines(block(text, reference)).iter().filter(|l| l.contains(".Cu\"")).filter_map(|l| l.split("(uuid \"").nth(1)).map(|u| u.split('"').next().unwrap().to_string()).collect()
+}
+
+/// D: a board file's footprint keeps its pads' uuids through Ctrl+E and Update Footprint on Board and a flip after it (`fixUuid`, and `FOOTPRINT::Flip` keeps every
+/// child's uuid), on the front and the back; and the board written twice is the same.
+#[test]
+fn a_board_files_pads_keep_their_uuids_through_ctrl_e_a_save_and_a_flip() {
+    let Some(dir) = imported_kicad("qa/data/pcbnew/issue11814.kicad_pcb", "pad_uuids") else { return };
+    let before = pcb(&dir);
+    let refs = ["J1", "U1", "Q1", "C1"];
+    let was: Vec<Vec<String>> = refs.iter().map(|r| copper_pad_uuids(&before, r)).collect();
+    for r in refs {
+        ctrl_e_and_save(&dir, r);
+    }
+    let saved = pcb(&dir);
+    for (r, u) in refs.iter().zip(&was) {
+        assert_eq!(&copper_pad_uuids(&saved, r), u, "{r}: Ctrl+E and saved");
+    }
+    for r in refs {
+        step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+    }
+    let flipped = pcb(&dir);
+    assert_eq!(pcb(&dir), flipped, "written twice, the same");
+    for (r, u) in refs.iter().zip(&was) {
+        let mut a = copper_pad_uuids(&flipped, r);
+        let mut b = u.clone();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "{r}: Ctrl+E, saved and flipped: the same pads' uuids");
+    }
+    // and Ctrl+E and saved again on the back, flipped back
+    for r in refs {
+        ctrl_e_and_save(&dir, r);
+        step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+    }
+    let back = pcb(&dir);
+    for (r, u) in refs.iter().zip(&was) {
+        assert_eq!(&copper_pad_uuids(&back, r), u, "{r}: on the front again");
+    }
+    assert_eq!(repeated_uuids(&back), repeated_uuids(&before), "no uuid repeated that the file did not repeat");
+}
+
+/// E: Duplicate and Paste of a board file's footprint give the copy a uuid of its own for every child (`FOOTPRINT::Duplicate` -> `ResetUuidDirect` on all of
+/// them): no uuid of the written board is had by two items (KiCad's ecc83 demo, C1, whose courtyard is a circle and whose Datasheet and Description are fields
+/// of the file).
+#[test]
+fn duplicate_and_paste_of_a_board_files_footprint_repeat_no_uuid() {
+    let Some(dir) = imported_kicad("demos/ecc83/ecc83-pp.kicad_pcb", "ecc83_uuids") else { return };
+    let before = pcb(&dir);
+    let repeated = repeated_uuids(&before);
+    assert!(repeated.is_empty(), "the file's own: {repeated:?}");
+    step(&dir, Cmd::Duplicate { ids: vec!["C1".into()] }, false, "test").unwrap();
+    let duplicated = pcb(&dir);
+    assert_eq!(references(&duplicated).len(), references(&before).len() + 1);
+    assert_eq!(repeated_uuids(&duplicated), [], "C1 duplicated");
+    let reply = crate::clipboard_api::copy(&dir, serde_json::json!({ "ids": ["C1", "R1"], "reference": { "x": 0, "y": 0 } }).to_string().as_bytes());
+    assert_eq!(reply["ok"], true, "{reply}");
+    let text = reply["text"].as_str().unwrap().to_string();
+    step(&dir, Cmd::PasteClipboard { text, at: eda_model::ir::Point { x: eda_model::units::mm(20.0), y: eda_model::units::mm(20.0) } }, false, "test").unwrap();
+    let pasted = pcb(&dir);
+    assert_eq!(references(&pasted).len(), references(&before).len() + 3);
+    assert_eq!(repeated_uuids(&pasted), [], "C1 and R1 pasted");
+}
