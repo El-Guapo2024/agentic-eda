@@ -53,6 +53,34 @@
       const file = await fetch(`/api/footprint/export?name=${encodeURIComponent(key)}`, { cache: "no-store" }).then((r) => r.text());
       return { key, copy, file };
     };
+    // the written board: each footprint's pads on no copper (`(pad "" ` on no `.Cu` layer), and every pad's uuid once
+    const boardFile = async () => fetch("/api/board.kicad_pcb", { cache: "no-store" }).then((r) => r.text());
+    const footprintText = (text, ref) => {
+      const at = text.indexOf(`(property "Reference" "${ref}"`);
+      if (at < 0) return "";
+      const begin = text.lastIndexOf("\t(footprint ", at);
+      const next = text.indexOf("\n\t(footprint ", at);
+      return text.slice(begin, next < 0 ? text.length : next);
+    };
+    const padLines = (text) => text.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("(pad "));
+    const apertureCount = (text, ref) => padLines(footprintText(text, ref)).filter((l) => l.startsWith('(pad "" ') && !/\(layers [^)]*\.Cu"/.test(l)).length;
+    const uniqueUuids = (text, what) => {
+      const seen = new Set(), dup = [];
+      for (const l of padLines(text)) {
+        const u = /\(uuid "([^"]+)"\)/.exec(l)?.[1];
+        if (u && seen.has(u)) dup.push(u);
+        if (u) seen.add(u);
+      }
+      dup.length ? editor.fail(`${what}: pads sharing a uuid: ${dup.join(" ")}`) : editor.ok(`${what}: ${seen.size} pad uuids, each once`);
+    };
+    const written = await boardFile();
+    uniqueUuids(written, "the board file before");
+    for (const p of parts) {
+      const want = apertures[p.footprint];
+      if (want === undefined) continue;
+      const n = apertureCount(written, p.ref);
+      n === want ? editor.ok(`${p.ref}: the board file has its ${want} pads on no copper`) : editor.fail(`${p.ref}: the board file has ${n} pads on no copper, want ${want}`);
+    }
     for (const p of parts) {
       const want = apertures[p.footprint];
       if (want === undefined) continue;
@@ -71,6 +99,10 @@
       const again = await copyOf(p.ref);
       if (again.error) { editor.fail(`${p.ref}: Ctrl+E again: ${again.error}`); continue; }
       bare(again.copy).length === want ? editor.ok(`${p.ref}: the board still has them (Ctrl+E again)`) : editor.fail(`${p.ref}: after the save the board has ${bare(again.copy).length} pads on no copper, want ${want}`);
+      const after = await boardFile();
+      const m = apertureCount(after, p.ref);
+      m === want ? editor.ok(`${p.ref}: after the save the board file has its ${want} pads on no copper`) : editor.fail(`${p.ref}: after the save the board file has ${m} pads on no copper, want ${want}`);
+      uniqueUuids(after, `the board file after ${p.ref}'s save`);
     }
   } catch (e) {
     results.push({ name: "error", ok: false, notes: [`FAIL: ${e?.stack ?? e}`] });
