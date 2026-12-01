@@ -3603,6 +3603,13 @@ impl FootprintExtra {
         !self.source_name.is_empty() && !self.from_library
     }
 
+    /// Whether the record is a board file's: it keeps the uuid the file gave the footprint (an exchange keeps it too) or the file's own forms
+    /// ([`Self::holds_file_form`]). A record the board made for a footprint made here (Update Footprint on Board, Update / Change / Place Footprint, the uuids a
+    /// flip keeps) is not: such a footprint is still the schematic's, its nets named by it and a pin on no net on a net of its own (`unconnected-(..)`).
+    pub fn is_board_files(&self) -> bool {
+        self.uuid.is_some() || self.holds_file_form()
+    }
+
     /// Whether the item `id` of [`Self::items`] is locked ([`Self::locked_items`]).
     pub fn item_locked(&self, id: &str) -> bool {
         self.locked_items.iter().any(|l| l == id)

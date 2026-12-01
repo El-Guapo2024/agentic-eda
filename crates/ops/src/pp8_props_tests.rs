@@ -87,11 +87,12 @@ fn a_pad_renamed_to_another_pads_number_keeps_its_own_net_on_the_board_and_in_th
     pad_nets.sort();
     pad_nets.dedup();
     assert_eq!(pad_nets, vec![("U1.2".to_string(), "GND".to_string()), ("U1.2".to_string(), "VCC".to_string()), ("U1.3".to_string(), String::new())]);
-    // The board file writes each pad's own net.
+    // The board file writes each pad's own net; pin 3, on no net of the schematic's, keeps the net of its own the board gave it (`unconnected-(U1-Pad3)`): the
+    // record the renumber made is the board's, not a board file's (`FootprintExtra::is_board_files`)
     let pcb = eda_kicad::export_kicad_pcb(&d, &m2, &eda_kicad::ExportMeta { date: "2026-01-01", title: "t" }).unwrap();
     let u1 = &pcb[pcb.find("\"U1\"").unwrap()..];
-    let pad_nets: Vec<&str> = u1.split("(pad ").skip(1).take(3).map(|p| p.split("(net ").nth(1).map_or("", |n| n.split(')').next().unwrap())).collect();
-    assert!(pad_nets[0].contains("GND") && pad_nets[1].contains("VCC") && pad_nets[2].is_empty(), "{pad_nets:?}");
+    let pad_nets: Vec<&str> = u1.split("(pad ").skip(1).take(3).map(|p| p.split("(net ").nth(1).map_or("", |n| n.split("\")").next().unwrap())).collect();
+    assert!(pad_nets[0].contains("GND") && pad_nets[1].contains("VCC") && pad_nets[2].contains("unconnected-(U1-Pad3)"), "{pad_nets:?}");
     // A pad renamed to a number nobody has: its pin joins the net it was on (the pads of a shared number keep theirs).
     b.apply(&Cmd::SetPadNumber { pad: "U1.3".into(), number: "9".into() }).unwrap();
     assert_eq!(net_of(&nets_of(&b), "U1.9"), None);

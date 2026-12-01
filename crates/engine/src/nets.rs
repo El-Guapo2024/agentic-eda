@@ -2166,7 +2166,11 @@ pub fn unconnected_pad_nets(design: &eda_model::ir::Design, model: &eda_model::C
 pub fn unconnected_pin_nets(design: &eda_model::ir::Design, model: &eda_model::ConstraintModel, footprints: &[&eda_model::ir::FootprintInstance]) -> BTreeMap<String, String> {
     let parts: BTreeMap<&str, &eda_model::Part> = model.parts.iter().map(|p| (p.reference.as_str(), p)).collect();
     let on_a_net: BTreeSet<&str> = model.nets.iter().flat_map(|n| n.pins.iter().map(String::as_str)).collect();
-    let read_from_a_file: BTreeSet<&str> = design.drawings.iter().flat_map(|d| d.footprint_extras.iter().map(|e| e.id.as_str())).collect();
+    // (a footprint a board file had, or one only the board has with a record of its own -- a microwave shape, a copy of such one: no symbol, no netlist; a
+    // footprint of the schematic made here keeps its unconnected pins' nets whatever record the board made for it: `FootprintExtra::is_board_files`)
+    let board_only: BTreeSet<&str> = design.drawings.iter().flat_map(|d| d.board_parts.iter().map(|b| b.reference.as_str())).collect();
+    let read_from_a_file: BTreeSet<&str> =
+        design.drawings.iter().flat_map(|d| d.footprint_extras.iter().filter(|e| e.is_board_files() || board_only.contains(e.id.as_str())).map(|e| e.id.as_str())).collect();
     let mut out = BTreeMap::new();
     for fp in footprints {
         let Some(part) = parts.get(fp.id.as_str()) else { continue };
