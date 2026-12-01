@@ -4,7 +4,7 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 
 ## Open
 
-### BLOCKER: footprints lose their unnumbered pads (paste/mask apertures) on the board (found by review 2, 2026-12-01) -- FIXED on `task-aperture-pads`
+### BLOCKER: footprints lose their unnumbered pads (paste/mask apertures) on the board (found by review 2, 2026-12-01) -- FIXED, merged to main 2026-12-01 (gate `merge-aperture-pads` in HANDOFF)
 - **Fix:** a library footprint's pads on no copper (`PAD::IsAperturePad`) are read into `LibraryFootprintFacts::aperture_pads` and written after its copper pads (new uuids, no net), and each pad's own `solder_paste_margin` / `_ratio` / `solder_mask_margin` (`PadMaskInfo`) is written for it. Dog board: Q1-Q6 14 pads (9 ""), U8 17 (4), U10 58 (10); F_Mask identical to the `fabpatch.py` board, F_Paste identical but U10's 10 library windows (the patch's 6 narrowed ones are a design choice); kicad-cli library parity finds TDSON-8-1 the library's. Left: the studio does not draw them (they are in no pad list), and the Footprint Editor's copy of such a board footprint drops them.
 - **What:** pads with an empty number (`(pad "" smd ...)`, paste-only or mask-only apertures) in a library footprint are missing from the board copy. Dog board: TDSON-8-1 (Q1-Q6) lost 9 each (8 paste windows + the drain mask opening, so the 4.55 x 4.41 mm drain pad is under solder mask with no paste: the MOSFETs would not be soldered); HTSSOP-28 ThermalVias (U10) lost 10 paste windows; WSON-12-1EP (U8) lost 4. Every other footprint (33) matches its library pad count.
 - **KiCad:** keeps every pad, numbered or not (`FOOTPRINT::Pads()`; `PAD::IsAperturePad`). Probably the footprint import keys pads by number and drops or merges "".
