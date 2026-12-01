@@ -104,6 +104,9 @@ mod fp_keep_tests;
 #[path = "fp_library_record_tests.rs"]
 mod fp_library_record_tests;
 #[cfg(test)]
+#[path = "aperture_pads_tests.rs"]
+mod aperture_pads_tests;
+#[cfg(test)]
 #[path = "microwave_tests.rs"]
 mod microwave_tests;
 #[cfg(test)]

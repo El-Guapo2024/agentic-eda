@@ -1,0 +1,333 @@
+//! A library footprint's pads on no copper layer (`PAD::IsAperturePad`: `Package_TO_SOT_SMD:TDSON-8-1`'s eight paste windows and its drain's mask opening) and its
+//! pads' own margins stay with the board's footprint through what KiCad keeps them through (dog-board-todo, the independent review of the aperture-pad fix):
+//!
+//! * Ctrl+E and Update Footprint on Board (`LoadFootprintFromBoard`, `SaveFootprintToBoard`): the editor's copy is a clone of the board footprint, every pad with it,
+//!   and the board's footprint is the copy again;
+//! * Update Footprint from Library of a part on the back (`ExchangeFootprint` flips the library's footprint onto the back);
+//! * a flip of a footprint read from a board file (`FOOTPRINT::Flip` flips every pad, its layers to the other side).
+//!
+//! Each written board has every pad once, on the footprint's side, where the same footprint put on that side from the library has it; and reads back the same.
+
+use super::tests::scratch;
+use super::{load, step};
+use eda_model::ir::{BoardFootprintCopy, Design, FootprintInstance, PlacementSection, Point, Provenance, Side};
+use eda_model::units::mm;
+use eda_model::{ConstraintModel, Net, Part, Pin, PinKind};
+use eda_ops::fp_editor::FpEditorCmd;
+use eda_ops::{Cmd, ExchangeOptions};
+use std::path::{Path, PathBuf};
+
+const TDSON: &str = include_str!("../../kicad/tests/fixtures/TDSON-8-1.kicad_mod");
+const NAME: &str = "Lib:TDSON-8-1";
+
+/// Q1 on the top, Q2 on the bottom turned a quarter, Q3 on the bottom: TDSON-8-1 from the board's project library `Lib`, put on the board from the intent (no record:
+/// the board writes the library footprint's own pads).
+fn board(name: &str) -> PathBuf {
+    let dir = scratch(&format!("aperture_{name}"));
+    let lib = dir.join("libs").join("Lib.pretty");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("TDSON-8-1.kicad_mod"), TDSON).unwrap();
+    assert_eq!(crate::library_tables::add_library(&dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/Lib.pretty"}"#)["ok"], true);
+    let poses = [("Q1", 0, Side::Top), ("Q2", 90_000, Side::Bottom), ("Q3", 0, Side::Bottom)];
+    let part = |r: &str| Part {
+        reference: r.into(),
+        mpn: None,
+        lcsc: None,
+        value: Some("BSC028N06LS3".into()),
+        package: None,
+        footprint: Some(NAME.into()),
+        pins: ["1", "2", "3", "4", "5"].iter().map(|n| Pin { number: (*n).into(), name: None, kind: PinKind::Passive }).collect(),
+        body_nm: None,
+        symbol: None,
+        datasheet: None,
+        edge: None,
+    };
+    let mut nets = vec![Net { name: "S".into(), pins: vec![] }, Net { name: "D".into(), pins: vec![] }];
+    for (r, _, _) in poses {
+        nets[0].pins.extend(["1", "2", "3"].iter().map(|n| format!("{r}.{n}")));
+        nets[1].pins.push(format!("{r}.5"));
+    }
+    let model = ConstraintModel { parts: poses.iter().map(|(r, _, _)| part(r)).collect(), nets, ..Default::default() };
+    let intent = dir.join("intent.yaml");
+    std::fs::write(&intent, serde_yaml::to_string(&model).unwrap()).unwrap();
+    let at = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
+    let design = Design {
+        schema: eda_model::ir::SCHEMA_VERSION,
+        provenance: Provenance { engine_version: "t".into(), intent_hash: "aperture".into(), seed: 0, stage_hashes: vec![] },
+        schematic: None,
+        nets: None,
+        placement: Some(PlacementSection {
+            outline: vec![at(0.0, 0.0), at(60.0, 0.0), at(60.0, 30.0), at(0.0, 30.0)],
+            footprints: poses.iter().enumerate().map(|(i, (r, rot, side))| FootprintInstance { id: (*r).into(), at: at(10.0 + 15.0 * i as f64, 15.0), rot: *rot, side: *side, label: Default::default() }).collect(),
+            modules: vec![],
+        }),
+        routing: None,
+        drawings: None,
+        footprint_library: None,
+        sheet_contents: None,
+        bus_aliases: vec![],
+        symbol_library: None,
+    };
+    super::save(&dir, &design).unwrap();
+    let meta = super::Meta { intent: intent.display().to_string(), snap_nm: mm(0.1), spacing_nm: mm(0.3) };
+    std::fs::write(dir.join("board.json"), serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+    dir
+}
+
+/// The board as written.
+fn pcb(dir: &Path) -> String {
+    let (_, design, model) = load(dir).unwrap();
+    eda_kicad::export_kicad_pcb(&design, &model, &eda_kicad::ExportMeta { date: "2026-12-01", title: "aperture" }).unwrap()
+}
+
+/// A board directory read from the board file `text`, as File > Open of a KiCad board makes it.
+fn imported(text: &str, name: &str) -> PathBuf {
+    let dir = scratch(&format!("aperture_import_{name}"));
+    let file = dir.join("board.kicad_pcb");
+    std::fs::write(&file, text).unwrap();
+    let out = dir.join("board");
+    crate::import_kicad::run(&[file.display().to_string(), "-o".into(), out.display().to_string()]).unwrap();
+    out
+}
+
+/// The `(footprint ..)` of `reference` in the board file `text`.
+fn block<'a>(text: &'a str, reference: &str) -> &'a str {
+    let at = text.find(&format!("(property \"Reference\" \"{reference}\"")).expect("footprint");
+    let begin = text[..at].rfind("\t(footprint ").unwrap();
+    let end = text[at..].find("\n\t(footprint ").map_or(text.len(), |i| at + i);
+    &text[begin..end]
+}
+
+/// The numbers after `(tag ` in `s`.
+fn nums(s: &str, tag: &str) -> Vec<f64> {
+    let Some(i) = s.find(&format!("({tag} ")) else { return Vec::new() };
+    s[i + tag.len() + 2..].split(')').next().unwrap().split_whitespace().filter_map(|t| t.parse().ok()).collect()
+}
+
+/// One pad of a footprint as the board has it: its place on the board (micrometres), its size, its layers. The same pad whichever frame the file writes its footprint
+/// in (a back footprint half a turn round in its own frame and back in its orientation, or not: the same board geometry).
+type Placed = (i64, i64, Vec<i64>, String);
+
+/// The pads numbered `""` of `reference` (the ones on no copper) and its pad `number`'s line.
+fn aperture_pads(text: &str, reference: &str) -> Vec<Placed> {
+    let b = block(text, reference);
+    let fp_at = nums(b.lines().map(str::trim).find(|l| l.starts_with("(at ")).expect("the footprint's place"), "at");
+    let (fx, fy, fa) = (fp_at[0], fp_at[1], fp_at.get(2).copied().unwrap_or(0.0).to_radians());
+    let mut out: Vec<Placed> = b
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("(pad \"\" "))
+        .map(|l| {
+            let at = nums(l, "at");
+            let (x, y) = (at[0], at[1]);
+            // KiCad's `RotatePoint` turns a pad's place by the footprint's angle (y down): any rotation, as long as both files are read alike
+            let (bx, by) = (fx + x * fa.cos() + y * fa.sin(), fy - x * fa.sin() + y * fa.cos());
+            let mut size: Vec<i64> = nums(l, "size").iter().map(|v| (v * 1000.0).round() as i64).collect();
+            size.sort();
+            let layers = l[l.find("(layers ").unwrap()..].split(')').next().unwrap().to_string();
+            ((bx * 1000.0).round() as i64, (by * 1000.0).round() as i64, size, layers)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn pad_line<'a>(text: &'a str, reference: &str, number: &str) -> &'a str {
+    block(text, reference).lines().map(str::trim).find(|l| l.starts_with(&format!("(pad \"{number}\" "))).unwrap_or_else(|| panic!("{reference}.{number}"))
+}
+
+/// What the board says of `reference` that the library footprint says: its nine pads on no copper on its side, pins 1-4's paste margin, the drain on copper alone.
+fn assert_library_pads(text: &str, reference: &str, side: Side, what: &str) {
+    let all = aperture_pads(text, reference);
+    let (paste, mask, cu) = if side == Side::Top { ("F.Paste", "F.Mask", "F.Cu") } else { ("B.Paste", "B.Mask", "B.Cu") };
+    assert_eq!(all.len(), 9, "{what}: {reference} has its nine pads on no copper, once each: {all:#?}\n{}", block(text, reference));
+    assert_eq!(all.iter().filter(|p| p.3 == format!("(layers \"{paste}\"")).count(), 8, "{what}: {reference}'s paste windows on {paste}: {all:#?}");
+    assert_eq!(all.iter().filter(|p| p.3 == format!("(layers \"{mask}\"")).count(), 1, "{what}: {reference}'s mask opening on {mask}: {all:#?}");
+    for n in ["1", "2", "3", "4"] {
+        assert!(pad_line(text, reference, n).contains("(solder_paste_margin -0.05)"), "{what}: {reference}.{n} keeps its paste margin: {}", pad_line(text, reference, n));
+    }
+    assert!(pad_line(text, reference, "5").contains(&format!("(layers \"{cu}\")")), "{what}: {reference}'s drain on copper alone: {}", pad_line(text, reference, "5"));
+}
+
+#[test]
+fn ctrl_e_and_update_footprint_on_board_keep_the_aperture_pads_and_the_pads_margins() {
+    let dir = board("editor");
+    let before = pcb(&dir);
+    for (r, side) in [("Q1", Side::Top), ("Q2", Side::Bottom)] {
+        assert_library_pads(&before, r, side, "placed");
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+        let key = BoardFootprintCopy::key_of(r);
+        let (_, design, _) = load(&dir).unwrap();
+        let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+        // the clone has every pad: the five on copper, the nine on none, the margins and the layer sets
+        let apertures: Vec<_> = copy.pads.iter().filter(|p| p.number.is_empty()).collect();
+        assert_eq!(apertures.len(), 9, "{r}: the copy's pads on no copper");
+        assert_eq!(apertures.iter().filter(|p| p.layers == ["F.Paste"]).count(), 8, "{r}: in the copy's frame, the front");
+        let pad = |n: &str| copy.pads.iter().find(|p| p.number == n).unwrap();
+        assert_eq!(pad("1").kicad.solder_paste_margin, Some(mm(-0.05)), "{r}: pin 1's paste margin");
+        assert_eq!(pad("5").layers, ["F.Cu"], "{r}: the drain on copper alone");
+        // saved to a library, the copy is the library's footprint (`FOOTPRINT_EDIT_FRAME::SaveFootprint`)
+        let file = eda_kicad::export_kicad_mod(&copy);
+        assert_eq!(file.matches("(pad \"\" ").count(), 9, "{r}: the copy as a .kicad_mod:\n{file}");
+        assert_eq!(file.matches("(solder_paste_margin -0.05)").count(), 4, "{r}: the copy as a .kicad_mod:\n{file}");
+        // nothing edited: Update Footprint on Board puts back the footprint it was
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+        let after = pcb(&dir);
+        assert_library_pads(&after, r, side, "Ctrl+E, Update Footprint on Board");
+        assert_eq!(aperture_pads(&after, r), aperture_pads(&before, r), "{r}: where they were");
+    }
+    // and again, after an edit of the copy that takes a paste window off: the board's footprint is the copy
+    step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "Q2".into() }), false, "test").unwrap();
+    let key = BoardFootprintCopy::key_of("Q2");
+    let (_, design, _) = load(&dir).unwrap();
+    let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+    let window = copy.pads.iter().find(|p| p.layers == ["F.Paste"]).unwrap().id.clone();
+    step(&dir, Cmd::DeletePad { footprint: key.clone(), id: window }, false, "test").unwrap();
+    step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+    let after = pcb(&dir);
+    assert_eq!(aperture_pads(&after, "Q2").len(), 8, "{}", block(&after, "Q2"));
+    assert!(aperture_pads(&before, "Q2").iter().filter(|p| aperture_pads(&after, "Q2").contains(p)).count() == 8, "the others where they were");
+}
+
+/// The same, for a footprint whose record holds its pads (a board file's): Ctrl+E shows them, an edit of the copy is the board's, on the back too.
+#[test]
+fn ctrl_e_of_a_board_files_footprint_shows_its_aperture_pads_and_update_on_board_writes_the_copys() {
+    let dir = imported(&pcb(&board("editor_record_src")), "editor_record");
+    let before = pcb(&dir);
+    for (r, side) in [("Q1", Side::Top), ("Q2", Side::Bottom)] {
+        assert_library_pads(&before, r, side, "read from the file");
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+        let key = BoardFootprintCopy::key_of(r);
+        let (_, design, _) = load(&dir).unwrap();
+        let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+        assert_eq!(copy.pads.iter().filter(|p| p.layers == ["F.Paste"]).count(), 8, "{r}: the copy's paste windows, at the front");
+        assert_eq!(copy.pads.iter().filter(|p| p.layers == ["F.Mask"]).count(), 1, "{r}");
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key.clone() }), false, "test").unwrap();
+        let after = pcb(&dir);
+        assert_eq!(block(&after, r), block(&before, r), "{r}: nothing edited, the footprint as it was");
+        // a paste window taken off in the copy
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+        let (_, design, _) = load(&dir).unwrap();
+        let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+        let window = copy.pads.iter().find(|p| p.layers == ["F.Paste"]).unwrap().id.clone();
+        step(&dir, Cmd::DeletePad { footprint: key.clone(), id: window }, false, "test").unwrap();
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+        let after = pcb(&dir);
+        let now = aperture_pads(&after, r);
+        assert_eq!(now.len(), 8, "{r}: {}", block(&after, r));
+        assert_eq!(now.iter().filter(|p| aperture_pads(&before, r).contains(p)).count(), 8, "{r}: the others where they were: {now:#?}");
+        // and it reads back so
+        let back = pcb(&imported(&after, &format!("editor_record_back_{r}")));
+        assert_eq!(aperture_pads(&back, r), now, "{r}: read back");
+    }
+}
+
+/// Update Footprint from Library on the back (and the front): the library's footprint flipped onto the back, every pad of it where the same footprint put there has it.
+#[test]
+fn update_footprint_from_library_keeps_the_aperture_pads_of_a_part_on_the_back() {
+    let dir = board("exchange");
+    let before = pcb(&dir);
+    step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into(), "Q2".into(), "Q3".into()], footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    let (_, design, _) = load(&dir).unwrap();
+    assert!(design.drawings.as_ref().unwrap().footprint_extras.iter().filter(|e| e.from_library).count() == 3, "the exchange gave each the library's record");
+    let after = pcb(&dir);
+    for (r, side) in [("Q1", Side::Top), ("Q2", Side::Bottom), ("Q3", Side::Bottom)] {
+        assert_library_pads(&after, r, side, "updated");
+        assert_eq!(aperture_pads(&after, r), aperture_pads(&before, r), "{r}: where the library footprint put there has them");
+        // read back and written again: the same
+        let back = pcb(&imported(&after, &format!("exchange_back_{r}")));
+        assert_eq!(aperture_pads(&back, r), aperture_pads(&after, r), "{r}: read back");
+    }
+}
+
+/// A board file's footprint flipped: its pads on no copper go to the other side with it, mirrored, as the library's footprint put on that side has them.
+#[test]
+fn a_flip_of_a_board_files_footprint_takes_its_aperture_pads_to_the_other_side() {
+    let fresh = board("flip_fresh");
+    let dir = imported(&pcb(&fresh), "flip");
+    for r in ["Q1", "Q2"] {
+        step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+        step(&fresh, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+    }
+    let (_, d1, _) = load(&dir).unwrap();
+    let (_, d2, _) = load(&fresh).unwrap();
+    let poses = |d: &Design| d.placement.as_ref().unwrap().footprints.iter().map(|f| (f.id.clone(), f.at, f.side)).collect::<Vec<_>>();
+    assert_eq!(poses(&d1), poses(&d2), "the same flips");
+    let (flipped, want) = (pcb(&dir), pcb(&fresh));
+    for (r, side) in [("Q1", Side::Bottom), ("Q2", Side::Top), ("Q3", Side::Bottom)] {
+        assert_library_pads(&flipped, r, side, "flipped");
+        assert_eq!(aperture_pads(&flipped, r), aperture_pads(&want, r), "{r}: where the library's footprint flipped has them");
+        // read back and written again: the same pads, once
+        let back = pcb(&imported(&flipped, &format!("flip_back_{r}")));
+        assert_eq!(aperture_pads(&back, r), aperture_pads(&flipped, r), "{r}: read back");
+    }
+    // and flipped back: as the file had them
+    let original = pcb(&imported(&pcb(&board("flip_original")), "flip_original"));
+    for r in ["Q1", "Q2"] {
+        step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+    }
+    let back = pcb(&dir);
+    for r in ["Q1", "Q2", "Q3"] {
+        assert_eq!(aperture_pads(&back, r), aperture_pads(&original, r), "{r}: flipped twice");
+    }
+}
+
+/// kicad-cli's library parity DRC (`FOOTPRINT::FootprintNeedsUpdate`, `lib_footprint_mismatch`) of the board in `dir` against its library `Lib`: the
+/// `lib_footprint_*` violations of the footprints `references`.
+fn library_differences(dir: &Path, references: &[&str]) -> Vec<String> {
+    let (_, _, model) = load(dir).unwrap();
+    let work = dir.join("library_parity");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(work.join("home")).unwrap();
+    std::fs::write(work.join("board.kicad_pcb"), pcb(dir)).unwrap();
+    let pro = eda_kicad::export_kicad_pro(&model).replace("\"lib_footprint_issues\": \"ignore\"", "\"lib_footprint_issues\": \"error\"").replace("\"lib_footprint_mismatch\": \"ignore\"", "\"lib_footprint_mismatch\": \"error\"");
+    std::fs::write(work.join("board.kicad_pro"), pro).unwrap();
+    let lib = std::fs::canonicalize(dir.join("libs").join("Lib.pretty")).unwrap();
+    std::fs::write(work.join("fp-lib-table"), format!("(fp_lib_table\n  (version 7)\n  (lib (name \"Lib\")(type \"KiCad\")(uri \"{}\")(options \"\")(descr \"\"))\n)\n", lib.display())).unwrap();
+    let report = work.join("drc.json");
+    let cli = std::env::var_os("EDA_KICAD_CLI").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("kicad-cli"));
+    std::process::Command::new(cli)
+        .env_remove("KICAD_PATH")
+        .env("HOME", work.join("home"))
+        .args(["pcb", "drc", "--format", "json", "--severity-all", "-o"])
+        .arg(&report)
+        .arg(work.join("board.kicad_pcb"))
+        .output()
+        .expect("kicad-cli runs");
+    let drc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&report).expect("kicad-cli wrote its DRC")).unwrap();
+    drc["violations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["type"].as_str().is_some_and(|t| t.starts_with("lib_footprint")))
+        .map(|v| format!("{}: {}", v["type"].as_str().unwrap_or("?"), v["items"][0]["description"].as_str().unwrap_or("?")))
+        .filter(|d| references.iter().any(|r| d.contains(&format!(" {r} ")) || d.ends_with(&format!(" {r}")) || d.contains(&format!("{r} ("))))
+        .collect()
+}
+
+/// Against kicad-cli (`EDA_SLOW_TESTS=1`): placed from the library on either side, after Ctrl+E and Update Footprint on Board, and after Update Footprint from
+/// Library on either side, KiCad finds every footprint its library's (`lib_footprint_mismatch`: every pad and margin of it there, on its side; the mask opening, a
+/// custom pad, flipped as `PAD::Flip` flips it). (A board file's footprint flipped is not its library's to kicad-cli whatever its pads -- its courtyard items and its
+/// 3D model's turn, dog-board-todo -- so its pads are held against the library's footprint flipped here, `a_flip_of_a_board_files_footprint_..`.)
+#[test]
+fn kicad_cli_finds_the_footprints_the_librarys_placed_after_ctrl_e_and_after_an_update() {
+    if std::env::var_os("EDA_SLOW_TESTS").is_none() {
+        eprintln!("skipped: slow test; set EDA_SLOW_TESTS=1 to run it");
+        return;
+    }
+    let all = ["Q1", "Q2", "Q3"];
+    let dir = board("parity_editor");
+    let probe = library_differences(&dir, &all);
+    assert!(probe.is_empty(), "as placed: {probe:#?}");
+    for r in ["Q1", "Q2"] {
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: BoardFootprintCopy::key_of(r) }), false, "test").unwrap();
+    }
+    let found = library_differences(&dir, &all);
+    assert!(found.is_empty(), "Ctrl+E, Update Footprint on Board: {found:#?}");
+
+    let dir = board("parity_exchange");
+    step(&dir, Cmd::ExchangeFootprints { references: all.iter().map(|r| r.to_string()).collect(), footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    let found = library_differences(&dir, &all);
+    assert!(found.is_empty(), "Update Footprint from Library: {found:#?}");
+}
