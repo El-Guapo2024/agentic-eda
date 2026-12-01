@@ -3427,7 +3427,10 @@ impl<'a> Board<'a> {
         let footprint_zone_poses = (!matches!(cmd, Cmd::ReplaceBoard { .. })).then(|| self.footprint_zone_poses());
         // `BOARD_COMMIT::Push`'s teardrop update, once per commit: a batch's commands are one (`teardrop_upkeep.rs`).
         let teardrops_before = if self.pending_clean_up.is_none() { self.teardrops_before(cmd) } else { None };
+        let sides_before = self.footprint_sides();
         self.apply_cmd(cmd)?;
+        // a footprint flipped keeps the uuid of every child (`FOOTPRINT::Flip`), which the board writes from the side's frame
+        self.keep_child_uuids_through_flips(&sides_before);
         // a library item the design holds again is no longer one Save takes out of its library (UI-LEFT-2 LL1)
         self.tidy_library_marks();
         if let Some(before) = footprint_zone_poses {
@@ -4529,6 +4532,51 @@ impl<'a> Board<'a> {
         let copper = self.model.board.layers.len();
         self.flip_footprint_fields(part, copper);
         Ok(())
+    }
+
+    /// The side each placed footprint is on.
+    fn footprint_sides(&self) -> BTreeMap<String, Side> {
+        self.design.placement.as_ref().map(|p| p.footprints.iter().map(|f| (f.id.clone(), f.side)).collect()).unwrap_or_default()
+    }
+
+    /// The footprints a command put on the other side (`sides_before`: [`Self::footprint_sides`] before it) keep the uuids their children were written with:
+    /// `FOOTPRINT::Flip` keeps every child's, and the writer makes some from the frame the footprint is written in -- a pad's and a hole's from their place, which
+    /// a back footprint has half a turn round -- so each one the flip would change is kept in the footprint's record (`FootprintExtra::child_uuids`, by its place),
+    /// as Update Footprint on Board keeps them. The uuids of every board written before stay what they were (a saved DRC exclusion names its items by them).
+    fn keep_child_uuids_through_flips(&mut self, sides_before: &BTreeMap<String, Side>) {
+        let flipped: BTreeMap<String, Side> =
+            self.footprint_sides().into_iter().filter_map(|(r, side)| sides_before.get(&r).filter(|was| **was != side).map(|was| (r, *was))).collect();
+        if flipped.is_empty() {
+            return;
+        }
+        // the board as it was written before (the same design, the flipped footprints on their old sides) and as it is now
+        let mut was = self.design.clone();
+        for f in was.placement.iter_mut().flat_map(|p| p.footprints.iter_mut()) {
+            if let Some(side) = flipped.get(&f.id) {
+                f.side = *side;
+            }
+        }
+        let before = eda_kicad::all_footprint_child_uuids(&was, self.model);
+        let after = eda_kicad::all_footprint_child_uuids(&self.design, self.model);
+        let mut keep: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for ((r, place), u) in before {
+            if flipped.contains_key(&r) && after.get(&(r.clone(), place.clone())).is_some_and(|now| *now != u) {
+                keep.entry(r).or_default().push((place, u));
+            }
+        }
+        if keep.is_empty() {
+            return;
+        }
+        let dr = self.drawings_mut();
+        for (r, places) in keep {
+            if !dr.footprint_extras.iter().any(|e| e.id == r) {
+                // (a footprint made here gets the record one has: in the library's frame, as the writer holds it)
+                dr.footprint_extras.push(eda_model::ir::FootprintExtra { id: r.clone(), library_frame: true, ..Default::default() });
+            }
+            let e = dr.footprint_extras.iter_mut().find(|e| e.id == r).unwrap();
+            e.child_uuids.extend(places);
+        }
+        dr.footprint_extras.sort_by(|a, b| a.id.cmp(&b.id));
     }
 
     fn set_label_side(&mut self, part: &str, side: LabelSide) -> Result<(), Vec<CheckResult>> {

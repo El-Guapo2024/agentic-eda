@@ -1751,10 +1751,9 @@ pub(crate) fn write_footprint(
         // almost never coincide. The ones that do (a registration mark's crossed bars, all numbered "": `complex_hierarchy`'s MIRE has two
         // rectangles on one point) would share one uuid, and KiCad would tell the second from the first by a uuid of its own making: the later
         // pad's seed carries its index.
-        // (the place in the footprint's own frame, not the one it is written in: a back footprint is written half a turn round, `turn`, and a flip must not
-        // change the pad's uuid, `FOOTPRINT::Flip` keeps it)
-        let own_at = footprint_as_placed.pads.get(pad_idx).map_or(pad.at, |p| p.at);
-        let mut seed = format!("pad:{}:{}:{}:{}", fp.id, pad.number, own_at.0, own_at.1);
+        // (the place in the frame the footprint is written in, as every board written before had it: a saved DRC exclusion names the pad by this uuid. A flip that
+        // changes that frame keeps the uuids the pads had in `FootprintExtra::child_uuids`: `eda_ops`' `keep_child_uuids_through_flips`)
+        let mut seed = format!("pad:{}:{}:{}:{}", fp.id, pad.number, pad.at.0, pad.at.1);
         if !pad_seeds.insert(seed.clone()) {
             seed = format!("{seed}:{pad_idx}");
             pad_seeds.insert(seed.clone());
@@ -1933,7 +1932,16 @@ pub(crate) fn write_footprint(
         };
         let px = mm(if fp.side == Side::Bottom { -pad.at.0 } else { pad.at.0 });
         let shape_text = crate::pad_shape::write_pad_shape(pad.shape, pad.roundrect_ratio, &pad.ext, fp.side);
-        let uuid = crate::duid_for(&format!("hole:{}:{i}:{}:{}", fp.id, pad.at.0, pad.at.1), &format!("{}.hole{i}", fp.id));
+        // (by its place `hole:<i>`, so that a flip can keep it, `FootprintExtra::child_uuids`; made as before)
+        let place = format!("hole:{i}");
+        let uuid = match own_extra.and_then(|e| e.child_uuids.get(&place)) {
+            Some(_) => crate::child_uuid(own_extra, &fp.id, &place, ""),
+            None => {
+                let u = crate::duid_for(&format!("hole:{}:{i}:{}:{}", fp.id, pad.at.0, pad.at.1), &format!("{}.hole{i}", fp.id));
+                crate::note_child_place(&fp.id, &place, &u);
+                u
+            }
+        };
         write!(out, "\t\t(pad {} np_thru_hole {} (at {px} {} {}) (size {} {})", sexpr_str(&pad.number), crate::pad_shape::shape_token(pad.shape), mm(pad.at.1), crate::pad_file_angle(fp.side, fp.rot, pad.rot), mm(pad.size.0), mm(pad.size.1)).unwrap();
         out.push_str(&shape_text.delta);
         out.push_str(&shape_text.corners);
@@ -2022,7 +2030,9 @@ pub(crate) fn write_footprint(
                                 crate::sexpr::set_text(&mut l[1], &fmt_mm_f(x));
                                 crate::sexpr::set_text(&mut l[2], &fmt_mm_f(y));
                             }
-                            if let Some(a) = crate::sexpr::num(l, 3) {
+                            // (a text with no angle has 0, `parsePAD`; the footprint's new orientation gives it one, written as every pad's here is)
+                            if l.len() >= 3 {
+                                let a = crate::sexpr::num(l, 3).unwrap_or(0.0);
                                 let own = crate::pad_rot_from_file(old_side, e.aux_pads_rot, a);
                                 l.truncate(3);
                                 l.push(crate::sexpr::Sexpr::Atom(crate::pad_file_angle(fp.side, fp.rot, own)));
