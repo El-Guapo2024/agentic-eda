@@ -1314,6 +1314,36 @@ pub(crate) fn half_turn_pad(pad: &mut Pad) {
     }
 }
 
+/// A pad on no copper layer turned half a turn with its footprint's frame as KiCad's flip leaves it (`FOOTPRINT::Flip`: `PAD::Flip` mirrors the pad's shape in its own
+/// frame, `FlipPrimitives`, and the footprint's half turn turns the pad's place, not its own angle): its place, its shape's offset and deltas, its chamfered corners and
+/// its custom primitives turned, its own angle kept -- the pad `lib_footprint_mismatch` compares with the library's flipped. (A copper pad keeps [`half_turn_pad`]'s
+/// form, which a board already read holds; a pad with a padstack of its own does too.)
+pub(crate) fn half_turn_aperture_pad(pad: &mut Pad) {
+    if !pad.ext.stack.is_default() {
+        half_turn_pad(pad);
+        return;
+    }
+    let neg = |p: &mut eda_model::ir::Point| *p = eda_model::ir::Point { x: -p.x, y: -p.y };
+    pad.at = (-pad.at.0, -pad.at.1);
+    let e = &mut pad.ext;
+    e.offset = e.offset.map(|(x, y)| (-x, -y));
+    e.trapezoid_delta = e.trapezoid_delta.map(|(x, y)| (-x, -y));
+    let c = e.chamfer_corners;
+    e.chamfer_corners = eda_model::ir::ChamferCorners { top_left: c.bottom_right, top_right: c.bottom_left, bottom_left: c.top_right, bottom_right: c.top_left };
+    for prim in e.custom.iter_mut().flat_map(|c| c.primitives.iter_mut()) {
+        match &mut prim.shape {
+            eda_model::ir::Shape::Segment { start, end, .. } | eda_model::ir::Shape::Rect { start, end, .. } => {
+                neg(start);
+                neg(end);
+            }
+            eda_model::ir::Shape::Arc { start, mid, end, .. } => [start, mid, end].into_iter().for_each(neg),
+            eda_model::ir::Shape::Circle { center, end, .. } => [center, end].into_iter().for_each(neg),
+            eda_model::ir::Shape::Bezier { start, c1, c2, end, .. } => [start, c1, c2, end].into_iter().for_each(neg),
+            eda_model::ir::Shape::Polygon { pts, .. } => pts.iter_mut().for_each(neg),
+        }
+    }
+}
+
 /// A field's place turned half a turn with its footprint's frame: the same place on the board once the footprint's orientation turns back.
 pub(crate) fn half_turn_layout(l: &mut eda_model::fp_edit::FieldLayout) {
     l.at = eda_model::ir::Point { x: -l.at.x, y: -l.at.y };
@@ -1327,11 +1357,12 @@ pub use eda_drc::board::kicad_footprint_orientation;
 /// A library footprint's pad on no copper layer ([`eda_model::footprint::AperturePad`], the `i`-th of its footprint) as `PCB_IO_KICAD_SEXPR::format( const PAD* )` writes it
 /// on the footprint `fp` (already in the file's frame; `turn`: the footprint is written half a turn round, [`written_half_turned`]): the number, type and shape, the
 /// place in the footprint's frame (x mirrored on the bottom, like every pad here) with the board angle (`pad_file_angle`), the size and shape tokens, the drill of a
-/// hole, the layers on the footprint's side, its other tokens, the custom shape's primitives, and a uuid of its own.
-fn write_aperture_pad(out: &mut String, ap: &eda_model::footprint::AperturePad, i: usize, fp: &FootprintInstance, turn: bool) {
+/// hole, the layers on the footprint's side, its net (`net`: its number and name on the board, none for a library footprint's: `PAD::IsAperturePad`), its other
+/// tokens, the custom shape's primitives, and its uuid.
+pub(crate) fn write_aperture_pad(out: &mut String, ap: &eda_model::footprint::AperturePad, fp: &FootprintInstance, turn: bool, net: Option<(usize, &str)>, uuid: &str) {
     let mut pad = ap.pad.clone();
     if turn {
-        half_turn_pad(&mut pad);
+        half_turn_aperture_pad(&mut pad);
     }
     let kind = match pad.kind {
         PadKind::Smd => "smd",
@@ -1352,12 +1383,20 @@ fn write_aperture_pad(out: &mut String, ap: &eda_model::footprint::AperturePad, 
         (None, None) => {}
     }
     write!(out, " {}", crate::fp_art_io::pad_layers_token(&[], &ap.layers, fp.side)).unwrap();
+    if let Some((n, name)) = net {
+        write!(out, " (net {n} {})", sexpr_str(name)).unwrap();
+    }
     for token in &ap.tokens {
         write!(out, " {token}").unwrap();
     }
     out.push_str(&shape_text.custom);
-    let uuid = crate::duid_for(&format!("aperture:{}:{i}:{}:{}", fp.id, ap.pad.at.0, ap.pad.at.1), &format!("{}.aperture{i}", fp.id));
     writeln!(out, " (uuid \"{uuid}\"))").unwrap();
+}
+
+/// The uuid the writer gives the `i`-th of a library footprint's aperture pads on the footprint `reference` ([`write_aperture_pad`]: a new one per board footprint,
+/// `FOOTPRINT::Duplicate`).
+pub(crate) fn library_aperture_uuid(reference: &str, i: usize, ap: &eda_model::footprint::AperturePad) -> String {
+    crate::duid_for(&format!("aperture:{reference}:{i}:{}:{}", ap.pad.at.0, ap.pad.at.1), &format!("{reference}.aperture{i}"))
 }
 
 /// One footprint; returns the uuid it was written with (a group's `(members ..)` names it).
@@ -1911,12 +1950,22 @@ pub(crate) fn write_footprint(
     // `LoadFootprintWithOptionalNickname( aFootprintId, keepUUID )`, false outside the footprint editor), written as `format( const PAD* )` writes a pad. No net
     // (`PAD::IsAperturePad`: `CN_LIST::Add` leaves a pad on no copper out of connectivity).
     for (i, ap) in lib_facts.map(|l| l.aperture_pads.as_slice()).unwrap_or_default().iter().enumerate() {
-        write_aperture_pad(out, ap, i, fp, turn);
+        write_aperture_pad(out, ap, fp, turn, None, &library_aperture_uuid(&fp.id, i, ap));
     }
 
     // The pads with no copper (`FootprintExtra::aux_pads`: the stencil's openings, mask apertures) as the file had them, while the part is on that footprint and that side;
-    // the angle turned by what the footprint has turned since (the file's angle is the board's: `pad_file_angle`), the net by its name on this board.
-    if let Some(e) = own_extra.filter(|e| !e.aux_pads.is_empty() && e.source_name == lib_name_written && e.courtyard_bottom == (fp.side == Side::Bottom)) {
+    // the angle turned by what the footprint has turned since (the file's angle is the board's: `pad_file_angle`), the net by its name on this board. On the other side
+    // (a flip, or an exchange that put the library's footprint on the back: its record is the library's, read for the front) they are flipped with the footprint, as
+    // `FOOTPRINT::Flip` flips every pad (`PAD::Flip`: mirrored, its layers on the other side), uuid and net kept.
+    let own_aux = own_extra.filter(|e| !e.aux_pads.is_empty() && e.source_name == lib_name_written);
+    if let Some(e) = own_aux.filter(|e| e.courtyard_bottom != (fp.side == Side::Bottom)) {
+        for (i, bp) in crate::aperture_pads::record_aperture_pads(e).iter().enumerate() {
+            let net = net_num.get(bp.net.as_str()).filter(|_| !bp.net.is_empty()).map(|&n| (n, bp.net.as_str()));
+            let uuid = bp.uuid.clone().unwrap_or_else(|| library_aperture_uuid(&fp.id, i, &bp.pad));
+            write_aperture_pad(out, &bp.pad, fp, turn, net, &uuid);
+        }
+    }
+    if let Some(e) = own_aux.filter(|e| e.courtyard_bottom == (fp.side == Side::Bottom)) {
         let turned = fp.rot as f64 - e.aux_pads_rot as f64;
         for aux in &e.aux_pads {
             let Ok(crate::sexpr::Sexpr::List(mut items)) = crate::sexpr::parse(&aux.text) else { continue };

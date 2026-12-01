@@ -2919,12 +2919,19 @@ fn layerless_hole(pad: &[Sexpr], fp_side: Side, fp_rot: u32, file_version: i64, 
 /// ([`parse_pad_geometry_opt`], a top-side footprint at no turn), its layers expanded, its other tokens as the file has them. `None` for a pad with copper, one with no
 /// `(layers ..)` (both are copper pads to [`parse_pad_geometry`]) or one this reader cannot place.
 pub(crate) fn aperture_pad(pad: &[Sexpr]) -> Option<eda_model::footprint::AperturePad> {
+    aperture_pad_on(pad, Side::Top, 0)
+}
+
+/// [`aperture_pad`] of a pad a board file wrote on a footprint on `side` turned `rot` (the file's): its geometry in the footprint's frame as the board's reader
+/// reads a pad's (x mirrored back on the bottom, its own angle off the board's), its layers named as for a top-side footprint (`B.Paste` of a bottom footprint is
+/// its `F.Paste`).
+pub(crate) fn aperture_pad_on(pad: &[Sexpr], side: Side, rot: u32) -> Option<eda_model::footprint::AperturePad> {
     let names: Vec<&str> = sexpr::find(pad, "layers")?.iter().skip(1).filter_map(Sexpr::text).collect();
     if names.is_empty() || names.iter().any(|l| *l == "*.Cu" || l.ends_with(".Cu")) {
         return None;
     }
-    let p = parse_pad_geometry_opt(pad, Side::Top, 0, &mut ImportNotes::default(), true)?;
-    let layers = expand_layer_names(&names, &[]);
+    let p = parse_pad_geometry_opt(pad, side, rot, &mut ImportNotes::default(), true)?;
+    let layers = expand_layer_names(&names, &[]).iter().map(|l| eda_model::fp_art::layer_on_side(l, side)).collect();
     // what the pad's geometry, layers, net and uuid stand for; the shape's own tokens are written from the geometry (`pad_shape::write_pad_shape`)
     const OWN: &[&str] = &["at", "size", "rect_delta", "roundrect_rratio", "chamfer_ratio", "chamfer", "drill", "layers", "net", "options", "primitives", "uuid", "tstamp"];
     let tokens = pad.iter().skip(1).filter_map(Sexpr::as_list).filter(|l| !sexpr::tag(l).is_some_and(|t| OWN.contains(&t))).map(|l| sexpr::to_text(&Sexpr::List(l.to_vec()))).collect();
