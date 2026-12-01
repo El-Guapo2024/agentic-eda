@@ -257,8 +257,8 @@ fn a_footprint_whose_design_copy_goes_between_the_editors_read_and_its_open_open
     assert!(items(&modified(&dir, "footprint")).is_empty(), "the copy the editor put in is the file's");
     // the editor looks: the design's copy is there, so it puts nothing in ...
     assert!(crate::library_api::footprint_any(&dir, "Mine:Chip").unwrap().1, "in the project");
-    // ... another client forgets the design's copy ...
-    crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Mine:Chip".into() }, false, "check").unwrap();
+    // ... another client forgets the design's copy (Revert; a Delete is refused below) ...
+    crate::board::step(&dir, Cmd::ForgetLibraryFootprints { names: vec!["Mine:Chip".into()] }, false, "check").unwrap();
     // ... and the editor's open lands
     crate::board::step(&dir, Cmd::OpenFootprintForEdit { name: "Mine:Chip".into() }, false, "ui").unwrap();
     let opened = design_footprint(&dir, "Mine:Chip").expect("opened");
@@ -267,6 +267,55 @@ fn a_footprint_whose_design_copy_goes_between_the_editors_read_and_its_open_open
     // one undo step, as the editor's own put is: undone, the design has no copy again
     crate::board::undo(&dir, "ui", None).unwrap();
     assert!(design_footprint(&dir, "Mine:Chip").is_none(), "undone: the copy the open put in is gone");
+}
+
+fn footprint_marks(dir: &Path) -> Vec<String> {
+    board::load(dir).unwrap().1.footprint_library.map(|l| l.deleted).unwrap_or_default()
+}
+
+fn symbol_marks(dir: &Path) -> Vec<String> {
+    board::load(dir).unwrap().1.symbol_library.map(|l| l.deleted).unwrap_or_default()
+}
+
+/// A library footprint Delete marked (its file stays until the library's Save) is gone: opening it is refused and the Delete stays pending. It used to read
+/// the file back, and the put made `tidy_library_marks` cancel the Delete (a stale tree row, or a tree Delete whose Save failed). KiCad deletes the file at
+/// once (`DeleteFootprintFromLibrary`); `LoadFootprintFromLibrary` then finds nothing and leaves the editor as it was. The editor's read
+/// (`GET /api/library/footprint`) finds nothing either.
+#[test]
+fn a_library_footprint_marked_deleted_is_not_opened_from_its_file() {
+    let dir = board_with_footprint_library("libsave_open_deleted");
+    crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Mine:Chip".into() }, false, "ui").unwrap();
+    assert_eq!(footprint_marks(&dir), ["Mine:Chip"]);
+    assert!(dir.join("libs").join("Mine.pretty").join("Chip.kicad_mod").is_file(), "the file stays until the library's Save");
+    let why = crate::board::reasons(&crate::library_api::footprint_any(&dir, "Mine:Chip").unwrap_err());
+    assert!(why.contains("deleted"), "{why}");
+    let refused = crate::board::step(&dir, Cmd::OpenFootprintForEdit { name: "Mine:Chip".into() }, false, "ui").unwrap_err();
+    assert!(crate::board::reasons(&refused).contains("deleted"), "{}", crate::board::reasons(&refused));
+    assert!(design_footprint(&dir, "Mine:Chip").is_none(), "nothing opened");
+    assert_eq!(footprint_marks(&dir), ["Mine:Chip"], "the Delete is still pending");
+    // undone, the footprint is the library's again and opens from its file
+    crate::board::undo(&dir, "ui", None).unwrap();
+    assert!(footprint_marks(&dir).is_empty());
+    crate::board::step(&dir, Cmd::OpenFootprintForEdit { name: "Mine:Chip".into() }, false, "ui").unwrap();
+    assert_eq!(design_footprint(&dir, "Mine:Chip").expect("opened").pads.len(), 2);
+}
+
+/// The symbol sibling of `a_library_footprint_marked_deleted_is_not_opened_from_its_file`: `LIB_BUFFER::DeleteBuffer` took the buffer, and
+/// `SYMBOL_LIBRARY_MANAGER::SymbolExists` / `GetBufferedSymbol` of the buffered library find nothing until a Save.
+#[test]
+fn a_library_symbol_marked_deleted_is_not_opened_from_its_file() {
+    let dir = board_with_symbol_library("libsave_sym_open_deleted");
+    crate::board::step(&dir, Cmd::DeleteLibrarySymbol { lib_id: "Mine:Alpha".into() }, false, "ui").unwrap();
+    assert_eq!(symbol_marks(&dir), ["Mine:Alpha"]);
+    let why = crate::board::reasons(&crate::library_api::symbol_any(&dir, "Mine:Alpha").unwrap_err());
+    assert!(why.contains("deleted"), "{why}");
+    let refused = crate::board::step(&dir, Cmd::OpenSymbolForEdit { lib_id: "Mine:Alpha".into() }, false, "ui").unwrap_err();
+    assert!(crate::board::reasons(&refused).contains("deleted"), "{}", crate::board::reasons(&refused));
+    assert!(board::load(&dir).unwrap().1.symbol_library.as_ref().and_then(|l| l.by_lib_id("Mine:Alpha")).is_none(), "nothing opened");
+    assert_eq!(symbol_marks(&dir), ["Mine:Alpha"], "the Delete is still pending");
+    // the symbol it derives from is not deleted
+    crate::board::step(&dir, Cmd::OpenSymbolForEdit { lib_id: "Mine:Zeta".into() }, false, "ui").unwrap();
+    assert_eq!(in_design(&dir, "Mine:Zeta").pins.len(), 1);
 }
 
 /// A library's file that is there and cannot be parsed is not "no footprint with this name" (for which the editor starts a blank one): the read says why,
@@ -301,8 +350,8 @@ fn a_symbol_whose_design_copy_goes_between_the_editors_read_and_its_open_opens_f
     assert!(items(&modified(&dir, "symbol")).is_empty(), "the copy the editor put in is the file's");
     // the editor looks: the design's copy is there, so it puts nothing in ...
     assert!(crate::library_api::symbol_any(&dir, "Mine:Zeta").unwrap().1, "in the project");
-    // ... another client forgets the design's copy ...
-    crate::board::step(&dir, Cmd::DeleteLibrarySymbol { lib_id: "Mine:Zeta".into() }, false, "check").unwrap();
+    // ... another client forgets the design's copy (Revert; a Delete is refused below) ...
+    crate::board::step(&dir, Cmd::ForgetLibrarySymbols { lib_ids: vec!["Mine:Zeta".into()] }, false, "check").unwrap();
     // ... and the editor's open lands
     crate::board::step(&dir, Cmd::OpenSymbolForEdit { lib_id: "Mine:Zeta".into() }, false, "ui").unwrap();
     let opened = in_design(&dir, "Mine:Zeta");

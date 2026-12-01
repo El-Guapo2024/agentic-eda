@@ -55,6 +55,10 @@ pub(crate) fn footprint_any(dir: &Path, name: &str) -> Result<(LibraryFootprint,
     if let Some(fp) = design.footprint_library.as_ref().and_then(|l| l.by_name(name)) {
         return Ok((fp.clone(), true));
     }
+    // a name Delete took out of its library is not found, though its file stays until the library's Save (`library_place::with_opened_footprint`)
+    if crate::library_place::footprint_marked_deleted(&design, name) {
+        return Err(vec![crate::library_place::deleted_footprint(name)]);
+    }
     // The libraries of the library tables come before what the board's own model resolved the name to: that is the pad-only copy of the same file.
     match installed_footprint_in(&*crate::library_tables::libs(dir, Kind::Footprint), name) {
         Ok(Some(fp)) => return Ok((fp, false)),
@@ -86,6 +90,10 @@ fn resolve_footprint(model: &ConstraintModel, name: &str) -> Option<eda_model::F
 /// blank symbol (`SYMBOL_EDIT_FRAME::LoadSymbol`: "Error loading symbol %s from library '%s'.").
 pub(crate) fn symbol_any(dir: &Path, lib_id: &str) -> Result<(LibrarySymbol, bool), Vec<CheckResult>> {
     let (_, design, model) = board::load(dir)?;
+    // a symbol Delete took out of its library is not found, though the file still has it until the library's Save (`library_place::with_opened_symbol`)
+    if crate::library_place::symbol_marked_deleted(&design, lib_id) {
+        return Err(vec![crate::library_place::deleted_symbol(lib_id)]);
+    }
     if design.symbol_library.as_ref().and_then(|l| l.by_lib_id(lib_id)).is_none() {
         if let Err(why) = read_installed_symbol_in(&*crate::library_tables::libs(dir, Kind::Symbol), lib_id) {
             return Err(vec![CheckResult::fail("ops_bad_symbol", lib_id, why)]);

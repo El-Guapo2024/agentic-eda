@@ -74,6 +74,12 @@ pub(crate) fn with_opened_footprint(dir: &Path, cmd: &Cmd, design: &Design) -> R
     if !name.contains(':') || design.footprint_library.as_ref().is_some_and(|l| l.by_name(name).is_some()) {
         return Ok(None);
     }
+    // A name Delete took out of its library is gone, though its file stays until the library's Save: read back, the put would make `tidy_library_marks` cancel
+    // the pending Delete. In KiCad the file is gone (`FOOTPRINT_EDIT_FRAME::DeleteFootprintFromLibrary` deletes it at once), `PCB_BASE_FRAME::LoadFootprint`
+    // finds nothing and `LoadFootprintFromLibrary` returns with the editor as it was: the open is refused.
+    if footprint_marked_deleted(design, name) {
+        return Err(vec![deleted_footprint(name)]);
+    }
     match crate::library_search::read_installed_footprint(&*crate::library_tables::libs(dir, Kind::Footprint), name) {
         Ok(Some(footprint)) => Ok(Some(Cmd::PutLibraryFootprint { footprint, overwrite: true })),
         Ok(None) => Ok(None),
@@ -97,11 +103,35 @@ pub(crate) fn with_opened_symbol(dir: &Path, cmd: &Cmd, design: &Design) -> Resu
     if !lib_id.contains(':') || design.symbol_library.as_ref().is_some_and(|l| l.by_lib_id(lib_id).is_some()) {
         return Ok(None);
     }
+    // A symbol Delete took out of its library is gone until a Save writes the file without it: `LIB_BUFFER::DeleteBuffer` took its buffer, and
+    // `SYMBOL_LIBRARY_MANAGER::SymbolExists` / `GetBufferedSymbol` of a buffered library find nothing (the file is not read again). Refused, as the footprint's.
+    if symbol_marked_deleted(design, lib_id) {
+        return Err(vec![deleted_symbol(lib_id)]);
+    }
     match crate::library_search::read_installed_symbol(&*crate::library_tables::libs(dir, Kind::Symbol), lib_id) {
         Ok(Some((symbol, _))) => Ok(Some(Cmd::PutLibrarySymbol { symbol, overwrite: true })),
         Ok(None) => Ok(None),
         Err(why) => Err(vec![eda_model::CheckResult::fail("ops_bad_symbol", lib_id, why)]),
     }
+}
+
+/// Is the library footprint `name` one Delete (or Rename) took out of its library, whose file only the library's next Save removes
+/// (`FootprintLibrarySection::deleted`)? Such a name is not found: the design holds no copy of it and the file is not read back.
+pub(crate) fn footprint_marked_deleted(design: &Design, name: &str) -> bool {
+    design.footprint_library.as_ref().is_some_and(|l| l.deleted.iter().any(|d| d == name) && l.by_name(name).is_none())
+}
+
+/// The symbol sibling of [`footprint_marked_deleted`].
+pub(crate) fn symbol_marked_deleted(design: &Design, lib_id: &str) -> bool {
+    design.symbol_library.as_ref().is_some_and(|l| l.deleted.iter().any(|d| d == lib_id) && l.by_lib_id(lib_id).is_none())
+}
+
+pub(crate) fn deleted_footprint(name: &str) -> eda_model::CheckResult {
+    eda_model::CheckResult::fail("ops_unknown_footprint", name, "no footprint with this name in the library: it was deleted (the library's Save removes its file)")
+}
+
+pub(crate) fn deleted_symbol(lib_id: &str) -> eda_model::CheckResult {
+    eda_model::CheckResult::fail("ops_unknown_symbol", lib_id, "no symbol with this lib_id in the library: it was deleted (the library's Save removes it from the file)")
 }
 
 /// A library symbol the design has no definition of: a `Lib:Name` the model's explicit symbols (the intent's, a library's it resolved, a published one) and the project
