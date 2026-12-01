@@ -249,13 +249,16 @@ pub fn board_footprint(design: &eda_model::ir::Design, model: &ConstraintModel, 
         let facts = design.pad_zone_facts(reference, &name, i, n, &pad.number);
         let pad_edit = edit.and_then(|e| e.pad(&pad.number, footprint.pads[..i].iter().filter(|p| p.number == pad.number).count() as u32 + 1));
         // The pad's own file facts (`PadMaskInfo`), when the board was read from one and the counts still agree.
-        let file_pad = extra.filter(|e| e.pads.len() == n).map(|e| &e.pads[i]).or_else(|| lib.as_ref().filter(|l| l.pads.len() == n).map(|l| &l.pads[i]));
+        let record_pad = extra.filter(|e| e.pads.len() == n).map(|e| &e.pads[i]);
+        // (a library footprint's pad, for a footprint whose record has none: the writer gives it the library pad's own paste margins where its edit sets none)
+        let lib_pad = lib.as_ref().filter(|l| l.pads.len() == n).map(|l| &l.pads[i]).filter(|_| record_pad.is_none());
+        let file_pad = record_pad.or(lib_pad);
         let o = PadOverrides {
             number: pad.number.clone(),
             clearance: facts.pad_clearance,
             solder_mask_margin: pad_edit.and_then(|e| e.solder_mask_margin).or_else(|| file_pad.and_then(|p| p.solder_mask_margin)),
-            solder_paste_margin: pad_edit.and_then(|e| e.solder_paste_margin),
-            solder_paste_margin_ratio: pad_edit.and_then(|e| e.solder_paste_margin_ratio),
+            solder_paste_margin: pad_edit.and_then(|e| e.solder_paste_margin).or_else(|| lib_pad.and_then(|p| p.solder_paste_margin)),
+            solder_paste_margin_ratio: pad_edit.and_then(|e| e.solder_paste_margin_ratio).or_else(|| lib_pad.and_then(|p| p.solder_paste_margin_ratio)),
             zone_connection: facts.connection,
             thermal_gap: facts.thermal_gap,
             thermal_spoke_width: facts.thermal_spoke_width,

@@ -101,8 +101,13 @@ impl LibraryRecord {
 /// its kind's copper. A pad whose layers were never set is kept.
 pub(crate) fn with_copper_pads_only(lib: &LibraryFootprint) -> LibraryFootprint {
     let mut out = lib.clone();
-    out.pads.retain(|p| p.layers.is_empty() || p.layers.iter().any(|l| l.ends_with(".Cu")));
+    out.pads.retain(is_copper_pad);
     out
+}
+
+/// Whether the Footprint Editor's pad `p` is on a copper layer (or its layers were never set): not a pad on no copper (`PAD::IsAperturePad`).
+pub(crate) fn is_copper_pad(p: &eda_model::ir::LibraryPad) -> bool {
+    p.layers.is_empty() || p.layers.iter().any(|l| l.ends_with(".Cu"))
 }
 
 /// The library footprint's groups (`groups`, each member by its place in `from`, the footprint the board's reader made of the library's) as the groups of `target`, the
