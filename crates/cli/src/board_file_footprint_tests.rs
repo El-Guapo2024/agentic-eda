@@ -198,19 +198,33 @@ fn repeated_uuids(text: &str) -> Vec<(String, usize)> {
     count.into_iter().filter(|(_, n)| *n > 1).map(|(u, n)| (u.to_string(), n)).collect()
 }
 
-/// Every uuid of the footprint `reference`'s copper pads, in file order.
-fn copper_pad_uuids(text: &str, reference: &str) -> Vec<String> {
-    pad_lines(block(text, reference)).iter().filter(|l| l.contains(".Cu\"")).filter_map(|l| l.split("(uuid \"").nth(1)).map(|u| u.split('"').next().unwrap().to_string()).collect()
+/// The uuid of each of the footprint `reference`'s copper pads, by pad (`<number>#<k>`, the k-th pad of the number in file order), sorted by pad: a swap of two pads'
+/// uuids is a difference.
+fn copper_pad_uuids(text: &str, reference: &str) -> Vec<(String, String)> {
+    let mut nth: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut out: Vec<(String, String)> = pad_lines(block(text, reference))
+        .iter()
+        .filter(|l| l.contains(".Cu\""))
+        .filter_map(|l| {
+            let number = l.split('"').nth(1)?.to_string();
+            let u = l.split("(uuid \"").nth(1)?.split('"').next()?.to_string();
+            let k = nth.entry(number.clone()).or_insert(0);
+            *k += 1;
+            Some((format!("{number}#{k}"), u))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
-/// D: a board file's footprint keeps its pads' uuids through Ctrl+E and Update Footprint on Board and a flip after it (`fixUuid`, and `FOOTPRINT::Flip` keeps every
-/// child's uuid), on the front and the back; and the board written twice is the same.
+/// D (as far as `fixUuid` reaches): a board file's footprint keeps its pads' uuids, pad by pad, through Ctrl+E and Update Footprint on Board and a flip after it (the
+/// save put them in the record, `child_uuids`), on the front and the back; and the board written twice is the same. (A flip alone is a known gap, dog-board-todo.)
 #[test]
 fn a_board_files_pads_keep_their_uuids_through_ctrl_e_a_save_and_a_flip() {
     let Some(dir) = imported_kicad("qa/data/pcbnew/issue11814.kicad_pcb", "pad_uuids") else { return };
     let before = pcb(&dir);
     let refs = ["J1", "U1", "Q1", "C1"];
-    let was: Vec<Vec<String>> = refs.iter().map(|r| copper_pad_uuids(&before, r)).collect();
+    let was: Vec<Vec<(String, String)>> = refs.iter().map(|r| copper_pad_uuids(&before, r)).collect();
     for r in refs {
         ctrl_e_and_save(&dir, r);
     }
@@ -224,11 +238,7 @@ fn a_board_files_pads_keep_their_uuids_through_ctrl_e_a_save_and_a_flip() {
     let flipped = pcb(&dir);
     assert_eq!(pcb(&dir), flipped, "written twice, the same");
     for (r, u) in refs.iter().zip(&was) {
-        let mut a = copper_pad_uuids(&flipped, r);
-        let mut b = u.clone();
-        a.sort();
-        b.sort();
-        assert_eq!(a, b, "{r}: Ctrl+E, saved and flipped: the same pads' uuids");
+        assert_eq!(&copper_pad_uuids(&flipped, r), u, "{r}: Ctrl+E, saved and flipped: each pad its uuid");
     }
     // and Ctrl+E and saved again on the back, flipped back
     for r in refs {

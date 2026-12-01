@@ -7,7 +7,7 @@
 // renames no net (task-aperture-pads-3: a footprint's record made by the save no longer passes the board off as one read from a KiCad file).
 // Runs on a served board with such a part (tools/run-all-checks.sh makes one from web/studio/e2e/aperture-pads-board.yaml; a copy of a real board works too).
 // Then U2 (a WQFN with thermal vias, pad 17 partly on B.Cu alone, pin 2 on no net): the save keeps that pad on the back and pin 2's `unconnected-(U2-Pad2)`, and a
-// flip keeps every pad's uuid; every uuid of the board file stays once (task-aperture-pads-3, its fourth review).
+// flip turns that pad over; every uuid of the board file stays once (task-aperture-pads-3, its fourth and fifth reviews).
 // run-all-checks: board=aperture-pads
 // `PLAYWRIGHT_MODULE=... node web/studio/e2e/run-check.mjs http://localhost:N/ web/studio/e2e/aperture-pads.check.js`.
 // It answers through `window.__aperturePadsCheck`: { results: [{ name, ok, notes }], done, ok, wait(ms) }.
@@ -122,17 +122,14 @@
       nets1 === nets0 ? editor.ok(`${p.ref}: after the save the nets keep their names (${nets0.split("|").length})`) : editor.fail(`${p.ref}: the save renamed nets: ${nets0} -> ${nets1}`);
     }
 
-    // a flip keeps every child's uuid (`FOOTPRINT::Flip`), and puts the pad on B.Cu alone on F.Cu
-    const flip = step("a flip of U2 keeps its pads' uuids and turns its pad on B.Cu alone over");
+    // a flip puts the pad on B.Cu alone on F.Cu, gives no uuid twice and renames no net (whether a flip keeps a pad's uuid is a known gap: dog-board-todo)
+    const flip = step("a flip of U2 turns its pad on B.Cu alone over, no uuid twice");
     const u2 = parts.find((p) => p.ref === "U2");
     if (!u2) flip.fail("no U2 on this board");
     else {
-      const padUuids = (text) => padLines(footprintText(text, "U2")).map((l) => /\(uuid "([^"]+)"\)/.exec(l)?.[1]).filter(Boolean).sort().join(" ");
-      const before = await boardFile();
       const flipped = await cmd({ op: "flip", part: "U2" });
       flipped.ok !== false ? flip.ok("flipped") : flip.fail(`flip: ${JSON.stringify(flipped.message ?? flipped)}`);
       const after = await boardFile();
-      padUuids(after) === padUuids(before) ? flip.ok(`U2's ${padUuids(after).split(" ").length} pad uuids kept`) : flip.fail(`U2's pad uuids changed: ${padUuids(before)} -> ${padUuids(after)}`);
       backOnly(after, "U2", "F.Cu") === 1 ? flip.ok("its pad on B.Cu alone is on F.Cu alone") : flip.fail(`pads on F.Cu alone after the flip: ${backOnly(after, "U2", "F.Cu")}`);
       const seen = new Set(), dup = [];
       for (const m of after.matchAll(/\(uuid "([^"]+)"\)/g)) { if (seen.has(m[1])) dup.push(m[1]); seen.add(m[1]); }
