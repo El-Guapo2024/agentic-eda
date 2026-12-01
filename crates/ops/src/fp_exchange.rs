@@ -442,7 +442,9 @@ fn keep_matched_courtyard_uuids(record: &mut Option<FootprintExtra>, reference: 
                 continue;
             }
             e.courtyard_items[k] = eda_kicad::aperture_pads::with_text_uuid(&e.courtyard_items[k], &u);
-            if !current[k].is_empty() {
+            // (a member naming a uuid two items share is the first one's -- the writer's and KiCad's reader bind it so, and `SetUuid` leaves groups alone --
+            // so only that item's new uuid renames it)
+            if !current[k].is_empty() && !current[..k].contains(&current[k]) {
                 renamed.insert(current[k].clone(), u);
             }
         }
@@ -946,5 +948,69 @@ mod courtyard_uuid_tests {
         assert_eq!(eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[0]).as_deref(), Some(b), "the polygon takes its old uuid");
         assert_eq!(eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[1]).as_deref(), Some(a), "the arc takes its old uuid");
         assert_eq!(e.groups[0].members, vec![format!("uuid:{b}"), format!("uuid:{a}"), "pad:1#0".to_string()], "each member follows its own item");
+    }
+    /// Two record courtyard items that share one text uuid (the writer and KiCad's parser bind a group member naming it to the first item), a group naming it, updated
+    /// against an old footprint whose only courtyard item is the polygon (the first) with `old_uuid`: the arc (the second) is matched to nothing.
+    fn shared_uuid_case(old_uuid: &str) -> FootprintExtra {
+        let x = "cccccccc-0000-4000-8000-000000000003";
+        let poly = format!("(fp_poly (pts (xy -2 -2) (xy 2 -2) (xy 2 2) (xy -2 2)) (stroke (width 0.05) (type solid)) (fill no) (layer \"F.CrtYd\") (uuid \"{x}\"))");
+        let arc = format!("(fp_arc (start -3 0) (mid 0 3) (end 3 0) (stroke (width 0.05) (type solid)) (layer \"F.CrtYd\") (uuid \"{x}\"))");
+        let record = FootprintExtra {
+            id: "U1".into(),
+            source_name: "Test:Test".into(),
+            courtyard_items: vec![poly, arc],
+            groups: vec![eda_model::ir::FootprintGroup { name: "g".into(), locked: false, members: vec![format!("uuid:{x}")] }],
+            ..Default::default()
+        };
+        let shapes: Vec<eda_model::fp_art::FpShape> = eda_kicad::courtyard_items::courtyard_item_shapes_each(&record).into_iter().map(|s| s.unwrap().0).collect();
+        // the old footprint: the polygon only
+        let old = vec![(shapes[0].clone(), old_uuid.to_string())];
+        let mut rec = Some(record);
+        keep_matched_courtyard_uuids(&mut rec, "U1", &Footprint::default(), "Test:Test", Side::Top, &old);
+        rec.unwrap()
+    }
+
+    /// The first of two items sharing a uuid matched to an old item with another: the member follows the first (it took the old uuid), not the second (a new one).
+    #[test]
+    fn a_member_of_a_uuid_two_items_share_follows_the_first_when_it_is_matched() {
+        let y = "dddddddd-0000-4000-8000-000000000004";
+        let e = shared_uuid_case(y);
+        let (first, second) = (eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[0]).unwrap(), eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[1]).unwrap());
+        assert_eq!(first, y, "the polygon takes the old uuid");
+        assert_ne!(second, y, "the arc gets one of its own");
+        assert_eq!(e.groups[0].members, vec![format!("uuid:{y}")], "the member stays on the polygon");
+    }
+
+    /// The first of two items sharing a uuid keeps it (matched to the old item that had it): the member stays on the first; the second gets a new uuid.
+    #[test]
+    fn a_member_of_a_uuid_two_items_share_stays_on_the_first_when_it_keeps_it() {
+        let x = "cccccccc-0000-4000-8000-000000000003";
+        let e = shared_uuid_case(x);
+        assert_eq!(eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[0]).as_deref(), Some(x), "the polygon keeps its uuid");
+        assert_ne!(eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[1]).as_deref(), Some(x), "the arc gets one of its own");
+        assert_eq!(e.groups[0].members, vec![format!("uuid:{x}")], "the member stays on the polygon");
+    }
+
+    /// A chain of renames (the polygon A -> B, the arc B -> C): each member is renamed once, so each stays on its own item.
+    #[test]
+    fn a_chain_of_courtyard_uuid_renames_keeps_every_member_on_its_item() {
+        let (a, b, c) = ("aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002", "eeeeeeee-0000-4000-8000-000000000005");
+        let poly = format!("(fp_poly (pts (xy -2 -2) (xy 2 -2) (xy 2 2) (xy -2 2)) (stroke (width 0.05) (type solid)) (fill no) (layer \"F.CrtYd\") (uuid \"{a}\"))");
+        let arc = format!("(fp_arc (start -3 0) (mid 0 3) (end 3 0) (stroke (width 0.05) (type solid)) (layer \"F.CrtYd\") (uuid \"{b}\"))");
+        let record = FootprintExtra {
+            id: "U1".into(),
+            source_name: "Test:Test".into(),
+            courtyard_items: vec![poly, arc],
+            groups: vec![eda_model::ir::FootprintGroup { name: "g".into(), locked: false, members: vec![format!("uuid:{a}"), format!("uuid:{b}")] }],
+            ..Default::default()
+        };
+        let shapes: Vec<eda_model::fp_art::FpShape> = eda_kicad::courtyard_items::courtyard_item_shapes_each(&record).into_iter().map(|s| s.unwrap().0).collect();
+        let old = vec![(shapes[0].clone(), b.to_string()), (shapes[1].clone(), c.to_string())];
+        let mut rec = Some(record);
+        keep_matched_courtyard_uuids(&mut rec, "U1", &Footprint::default(), "Test:Test", Side::Top, &old);
+        let e = rec.unwrap();
+        assert_eq!(eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[0]).as_deref(), Some(b));
+        assert_eq!(eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[1]).as_deref(), Some(c));
+        assert_eq!(e.groups[0].members, vec![format!("uuid:{b}"), format!("uuid:{c}")], "each member follows its own item");
     }
 }
