@@ -3438,7 +3438,8 @@ pub struct FootprintGroup {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
     /// Each member by its place: `art:<i>` / `arttext:<i>` (the footprint's i-th graphic / user text, `Footprint::art`), `pad:<number>#<k>` (the k-th pad
-    /// with that number), `field:<name>` (Reference, Value or a user field), `uuid:<u>` (an item the file's text is kept for as it was, a courtyard item),
+    /// with that number), `aperture:<k>` (the k-th pad on no copper: `eda_kicad::aperture_pads::record_aperture_order`), `field:<name>` (Reference, Value or a user
+    /// field), `uuid:<u>` (an item the file's text is kept for as it was, a courtyard item),
     /// `group:<i>` (the footprint's i-th group in this list: a group can hold a group, B-9).
     pub members: Vec<String>,
 }
@@ -3585,7 +3586,7 @@ pub struct FootprintExtra {
     /// (UI-LEFT PP14). `None`: they are where the footprint's pose is now. Additive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zones_pose: Option<crate::fp_items_place::ZonesPose>,
-    /// The uuid each of the footprint's children is written with, by its place (`art:<i>`, `arttext:<i>`, `crtyd:<i>`, `pad:<number>#<k>`, `field:<name>`,
+    /// The uuid each of the footprint's children is written with, by its place (`art:<i>`, `arttext:<i>`, `crtyd:<i>`, `pad:<number>#<k>`, `aperture:<k>`, `field:<name>`,
     /// `item:<id>`, `group:<i>`, as [`FootprintGroup::members`] name them), where it is not the one the writer makes from the place: what Update Footprint on Board
     /// puts back (`FOOTPRINT_EDIT_FRAME::SaveFootprintToBoard`'s `fixUuid`: a child of the editor's copy takes the uuid of the board item it was cloned from,
     /// `m_boardFootprintUuids`; a new one a new uuid). Additive.
