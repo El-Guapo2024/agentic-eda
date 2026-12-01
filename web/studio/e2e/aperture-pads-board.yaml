@@ -1,0 +1,44 @@
+# aperture-pads.check.js: two parts on KiCad library footprints with aperture pads (pads numbered "" on paste/mask layers only,
+# `PAD::IsAperturePad`): Q1 on TDSON-8-1 (eight paste windows, a drain mask opening) and U1 on WSON-12-1EP (four paste windows).
+# Every copper pad is on a net, so a pad on no net in the studio could only be an aperture pad leaking in.
+parts:
+  - reference: Q1
+    value: "N-MOSFET"
+    footprint: "Package_TO_SOT_SMD:TDSON-8-1"
+    pins:
+      - { number: "1", name: S, kind: passive }
+      - { number: "2", name: S, kind: passive }
+      - { number: "3", name: S, kind: passive }
+      - { number: "4", name: G, kind: passive }
+      - { number: "5", name: D, kind: passive }
+  - reference: U1
+    value: "WSON-12 part"
+    footprint: "Package_SON:WSON-12-1EP_3x3mm_P0.5mm_EP1.5x2.5mm"
+    pins:
+      - { number: "1", kind: passive }
+      - { number: "2", kind: passive }
+      - { number: "3", kind: passive }
+      - { number: "4", kind: passive }
+      - { number: "5", kind: passive }
+      - { number: "6", kind: passive }
+      - { number: "7", kind: passive }
+      - { number: "8", kind: passive }
+      - { number: "9", kind: passive }
+      - { number: "10", kind: passive }
+      - { number: "11", kind: passive }
+      - { number: "12", kind: passive }
+      - { number: "13", kind: passive }
+nets:
+  - { name: GND, pins: [Q1.1, Q1.2, Q1.3, U1.13, U1.1, U1.12] }
+  - { name: GATE, pins: [Q1.4, U1.2] }
+  - { name: DRAIN, pins: [Q1.5, U1.3] }
+  - { name: N4, pins: [U1.4, U1.5] }
+  - { name: N6, pins: [U1.6, U1.7] }
+  - { name: N8, pins: [U1.8, U1.9] }
+  - { name: N10, pins: [U1.10, U1.11] }
+board:
+  outline:   # 30 x 20 mm (0.01 mm units)
+    - { x: 0, y: 0 }
+    - { x: 3000, y: 0 }
+    - { x: 3000, y: 2000 }
+    - { x: 0, y: 2000 }

@@ -24,7 +24,7 @@
 # issue10926_1_subsheet_1 schematics under fixtures/; $KICAD_SRC_DIR), opamp-routed (`eda pipeline
 # examples/opamp_filter.yaml`), kicad10-stitch (KiCad 10's stitch_fp_rulearea.kicad_pcb through replace_board; $KICAD10_SRC_DIR), kicad10-viastacks (KiCad 10's via_stacks.kicad_pcb the same way), padstacks-3d (KiCad's padstacks_normal.kicad_pcb with an
 # outline, through replace_board; $KICAD_SRC_DIR), usb-pair (diff-pairs.check.js's board), tune-board (length-tuning.check.js's), tuner-arcs (tuner-arcs.check.js's), cutout-board (autoroute-cutout.check.js's), multichannel and
-# simulator, sim-model and sim-left (web/studio/e2e/*-board.yaml), nc-pins-placed (examples/nc_pins.yaml placed: free-pads.check.js), board-io (`eda import-kicad web/studio/e2e/board-io.kicad_pcb`), ldo (examples/ldo.yaml, nothing placed), ldo-j1 (ldo where `eda board new` puts it, J1 placed). A check with no such line runs on mcu30 for 10 minutes. `ui=legacy` serves a copy with KiCad's QA legacy projects in `e2e-legacy/` (legacy-import.check.js). `ui=import-foreign` serves a
+# simulator, sim-model and sim-left (web/studio/e2e/*-board.yaml), nc-pins-placed (examples/nc_pins.yaml placed: free-pads.check.js), board-io (`eda import-kicad web/studio/e2e/board-io.kicad_pcb`), aperture-pads (web/studio/e2e/aperture-pads-board.yaml, Q1 and U1 placed), ldo (examples/ldo.yaml, nothing placed), ldo-j1 (ldo where `eda board new` puts it, J1 placed). A check with no such line runs on mcu30 for 10 minutes. `ui=legacy` serves a copy with KiCad's QA legacy projects in `e2e-legacy/` (legacy-import.check.js). `ui=import-foreign` serves a
 # copy of the UI with the QA files of KiCad's other formats in `e2e-import-foreign/` (needs $KICAD_SRC_DIR). `kicad_config=fresh` serves the check with a KiCad
 # configuration folder of its own, empty (`EDA_KICAD_CONFIG_DIR`): a check that writes the global library tables or KiCad's path variables never touches the
 # machine's. `fixtures=library-formats` puts two of KiCad's QA libraries in other formats in the board's folder, `legacy.lib` (a legacy symbol library) and
@@ -215,6 +215,9 @@ print(json.dumps({"cmd": {"op": "replace_board", "text": t[:-1] + edge + ")\n"},
             kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
             echo "place_at J1: $reply" | cut -c1-300
             grep -q '"ok":true' <<< "$reply" ;;
+        aperture-pads) # aperture-pads.check.js: Q1 on TDSON-8-1 and U1 on WSON-12-1EP (library footprints with aperture pads), both placed
+            "$eda" board new "$e2e/aperture-pads-board.yaml" -o "$d" --origin 0,0 && "$eda" board place Q1 --at 10,10 -C "$d" \
+                && "$eda" board place U1 --at 20,10 -C "$d" ;;
         board-io) # board-io.check.js: a hand-written KiCad board read by the importer
             "$eda" import-kicad "$e2e/board-io.kicad_pcb" -o "$d" ;;
         multichannel)

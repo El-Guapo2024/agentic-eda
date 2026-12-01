@@ -2,7 +2,8 @@
 // (`Package_TO_SOT_SMD:TDSON-8-1`'s eight paste windows and drain mask opening, `Package_SO:HTSSOP-28-1EP_..`'s and `Package_SON:WSON-12-1EP_..`'s paste windows,
 // all numbered "") loads and draws, and those pads are not among the studio's pads: they have no copper and no net (`PAD::IsAperturePad`, `CN_LIST::Add( PAD* )`),
 // so they are in no pad list, take no part in the ratsnest and show as no unconnected pad. The board file the studio writes has them (the Rust tests hold that).
-// Runs on a served board with such a part (`eda board serve -C <copy of work/dog_power_supply> --port N --ui web/studio/dist`). Nothing is edited.
+// Runs on a served board with such a part (tools/run-all-checks.sh makes one from web/studio/e2e/aperture-pads-board.yaml; a copy of a real board works too). Nothing is edited.
+// run-all-checks: board=aperture-pads
 // `PLAYWRIGHT_MODULE=... node web/studio/e2e/run-check.mjs http://localhost:N/ web/studio/e2e/aperture-pads.check.js`.
 // It answers through `window.__aperturePadsCheck`: { results: [{ name, ok, notes }], done, ok, wait(ms) }.
 (async () => {
