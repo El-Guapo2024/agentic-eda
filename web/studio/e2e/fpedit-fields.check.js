@@ -342,7 +342,8 @@
     if (!t(saved, `Save As wrote ${id} into the library's folder`)) return;
     // forget the design's copy, open it from the tree: it comes from the .kicad_mod
     // (`forget_library_footprints`, the buffer dropped as `RevertLibrary` drops it: `delete_library_footprint` is the tree's Delete, which also marks the file's
-    // footprint deleted -- the tree then hides it, and the check passed only when the editor's open of the copy landed after the delete and cleared the mark)
+    // footprint deleted -- the tree hides it at its next poll, and the check passed only when it double-clicked the stale row before that poll, the open of a
+    // name marked deleted reading the file back in and clearing the mark)
     await cmd({ op: "forget_library_footprints", names: [id] });
     await until(async () => !(await fpNames()).includes(id), 4000);
     const r = await itemRow(id);
