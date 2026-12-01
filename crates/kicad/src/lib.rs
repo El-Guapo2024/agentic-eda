@@ -2262,18 +2262,13 @@ pub(crate) fn note_child_place(fp_id: &str, place: &str, uuid: &str) {
 /// The uuid each child of the footprint `reference` is written with now, by its place ([`child_uuid`]): what Edit Footprint (Ctrl+E) records of the board items its
 /// copy is cloned from (`LoadFootprintFromBoard`'s `m_boardFootprintUuids`). Empty when the board cannot be written.
 pub fn footprint_child_uuids(design: &eda_model::ir::Design, model: &eda_model::ConstraintModel, reference: &str) -> std::collections::BTreeMap<String, String> {
-    all_footprint_child_uuids(design, model).into_iter().filter(|((fp, _), _)| fp == reference).map(|((_, place), u)| (place, u)).collect()
-}
-
-/// [`footprint_child_uuids`] of every footprint, by `(reference, place)`.
-pub fn all_footprint_child_uuids(design: &eda_model::ir::Design, model: &eda_model::ConstraintModel) -> std::collections::BTreeMap<(String, String), String> {
     CHILD_PLACES.with(|m| *m.borrow_mut() = Some(Default::default()));
     let written = export_kicad_pcb(design, model, &ExportMeta { date: "2000-01-01", title: "" }).is_ok();
     let all = CHILD_PLACES.with(|m| m.borrow_mut().take().unwrap_or_default());
     if !written {
         return Default::default();
     }
-    all
+    all.into_iter().filter(|((fp, _), _)| fp == reference).map(|((_, place), u)| (place, u)).collect()
 }
 
 pub(crate) fn start_uuid_map() {
