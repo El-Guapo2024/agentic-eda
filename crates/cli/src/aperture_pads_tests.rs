@@ -175,10 +175,16 @@ fn pad_uuids(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|l| l.starts_with("(pad ")).filter_map(|l| l.split("(uuid \"").nth(1)).map(|u| u.split('"').next().unwrap().to_string()).collect()
 }
 
+/// The uuids of `reference`'s pads on no copper, pad by pad in file order (not a set: a swap of two pads' uuids is a difference).
 fn aperture_uuids(text: &str, reference: &str) -> Vec<String> {
-    let mut u: Vec<String> = block(text, reference).lines().map(str::trim).filter(|l| is_aperture_line(l)).filter_map(|l| l.split("(uuid \"").nth(1)).map(|u| u.split('"').next().unwrap().to_string()).collect();
-    u.sort();
-    u
+    block(text, reference).lines().map(str::trim).filter(|l| is_aperture_line(l)).filter_map(|l| l.split("(uuid \"").nth(1)).map(|u| u.split('"').next().unwrap().to_string()).collect()
+}
+
+/// `now` is `kept` with `gone` of its pads taken out, the others pad by pad in the same order with the same uuids.
+fn assert_kept_pad_by_pad(now: &[String], kept: &[String], gone: usize, what: &str) {
+    assert_eq!(now.len() + gone, kept.len(), "{what}: {now:?} vs {kept:?}");
+    let mut rest = kept.iter();
+    assert!(now.iter().all(|u| rest.any(|k| k == u)), "{what}: the pads left keep their uuids pad by pad: {now:?} vs {kept:?}");
 }
 
 /// No two pads of the board share a uuid (KiCad gives each a uuid of its own: `fixUuid`, `KIID()`).
@@ -419,7 +425,7 @@ fn ctrl_e_and_update_footprint_on_board_keep_every_pads_uuid_and_give_none_twice
         step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key.clone() }), false, "test").unwrap();
         let after = pcb(&dir);
         assert_unique_pad_uuids(&after, &format!("{r}: a copper pad numbered \"\" added"));
-        assert_eq!(aperture_uuids(&after, r).iter().filter(|u| kept.contains(u)).count(), 9, "{r}: the pads on no copper keep their uuids: {:?} vs {kept:?}", aperture_uuids(&after, r));
+        assert_eq!(aperture_uuids(&after, r), kept, "{r}: the pads on no copper keep their uuids, pad by pad");
     }
 }
 
@@ -439,8 +445,7 @@ fn a_paste_window_deleted_in_ctrl_e_leaves_the_others_their_uuids() {
         step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
         let after = pcb(&dir);
         assert_unique_pad_uuids(&after, &format!("{r}: a paste window deleted"));
-        let now = aperture_uuids(&after, r);
-        assert_eq!((now.len(), now.iter().filter(|u| kept.contains(u)).count()), (8, 8), "{r}: the other eight keep their uuids: {now:?} vs {kept:?}");
+        assert_kept_pad_by_pad(&aperture_uuids(&after, r), &kept, 1, &format!("{r}: the other eight keep their uuids"));
     }
 }
 
@@ -491,8 +496,7 @@ fn a_board_files_aperture_pads_keep_their_uuids_and_nets_through_a_flip_and_ctrl
     let saved = pcb(&dir);
     assert_unique_pad_uuids(&saved, "Ctrl+E, a window deleted, saved");
     for (r, k) in &kept {
-        let now = aperture_uuids(&saved, r);
-        assert_eq!((now.len(), now.iter().filter(|u| k.contains(u)).count()), (8, 8), "{r}: the other eight keep their uuids: {now:?}");
+        assert_kept_pad_by_pad(&aperture_uuids(&saved, r), k, 1, &format!("{r}: the other eight keep their uuids"));
     }
     // `SaveFootprintToBoard`'s `ExchangeFootprint` puts every new pad on no copper on no net (`NETINFO_LIST::UNCONNECTED`), matched or not
     assert!(!has_net(&saved, &u1, &n1) && !has_net(&saved, &u2, &n2), "saved, the windows are on no net:\n{}", block(&saved, "Q1"));
@@ -598,11 +602,11 @@ fn update_footprint_keeps_the_matched_aperture_pads_uuids() {
     let window = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().pads.iter().find(|p| p.layers == ["F.Paste"]).unwrap().id.clone();
     step(&dir, Cmd::DeletePad { footprint: key.clone(), id: window }, false, "test").unwrap();
     step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
-    let eight = aperture_uuids(&pcb(&dir), "Q1");
+    let eight = aperture_uuids_by_pad(&pcb(&dir), "Q1");
     assert_eq!(eight.len(), 8);
     update(&dir, &["Q1"]);
-    let nine = aperture_uuids(&pcb(&dir), "Q1");
-    assert_eq!((nine.len(), nine.iter().filter(|u| eight.contains(u)).count()), (9, 8), "{nine:?} vs {eight:?}");
+    let nine = aperture_uuids_by_pad(&pcb(&dir), "Q1");
+    assert_eq!((nine.len(), nine.iter().filter(|u| eight.contains(u)).count()), (9, 8), "the eight keep their uuids pad by pad: {nine:?} vs {eight:?}");
     assert_unique_pad_uuids(&pcb(&dir), "updated after a window was taken off");
     // and on a board made here (the library's pads): the same uuids before and after
     let dir = board("update_uuids_library");
@@ -774,4 +778,113 @@ fn a_pad_that_cannot_be_placed_and_has_no_angle_gets_one_with_a_flip() {
     assert!(odd.contains("(layers \"F.Paste\")"), "{odd}");
     assert!(angle(&odd).is_some(), "flipped, it has an angle: {odd}");
     assert_eq!(angle(&odd), angle(&twin), "the angle a placed pad written alike gets: {odd} / {twin}");
+}
+
+/// The uuids of `reference`'s courtyard items (`fp_*` on `F.CrtYd` / `B.CrtYd`), in file order, and of its fields other than the Reference and the Value, by name.
+fn courtyard_and_field_uuids(text: &str, reference: &str) -> (Vec<String>, Vec<(String, String)>) {
+    let uuid_of = |l: &str| l.rsplit("(uuid \"").next().unwrap().split('"').next().unwrap().to_string();
+    let b = block(text, reference);
+    let courtyard = b.lines().map(str::trim).filter(|l| l.starts_with("(fp_") && (l.contains("\"F.CrtYd\"") || l.contains("\"B.CrtYd\""))).map(uuid_of).collect();
+    // a property's uuid is on a line of its own after its `(property "Name" ..`
+    let mut fields = Vec::new();
+    let mut lines = b.lines().map(str::trim).peekable();
+    while let Some(l) = lines.next() {
+        let Some(rest) = l.strip_prefix("(property \"") else { continue };
+        let name = rest.split('"').next().unwrap().to_string();
+        if name == "Reference" || name == "Value" {
+            continue;
+        }
+        let mut text = l.to_string();
+        while !text.contains("(uuid \"") {
+            match lines.next() {
+                Some(n) => text.push_str(n),
+                None => break,
+            }
+        }
+        fields.push((name, uuid_of(&text)));
+    }
+    (courtyard, fields)
+}
+
+/// `ExchangeFootprint` keeps the uuids of the old footprint's children it matches in the new one (pcb_edit_frame.cpp at KiCad 8303b2ad): the graphics by
+/// `matchItemsBySimilarity<BOARD_ITEM>` (a courtyard rectangle is the library's courtyard rectangle), the fields other than the Reference and the Value by
+/// `matchItemsBySimilarity<PCB_FIELD>` (`PCB_FIELD::Similarity`: a mandatory field -- the Datasheet, the Description -- matches the one of its id, another the one of
+/// its name). Update and Change Footprint of a board file's footprints and of footprints placed here keep their courtyard's and their Datasheet's and Description's
+/// uuids.
+#[test]
+fn update_and_change_footprint_keep_the_courtyard_and_the_fields_uuids() {
+    let setup = |dir: &Path| {
+        let lib = dir.join("libs").join("Lib.pretty");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("TDSON-8-1.kicad_mod"), TDSON).unwrap();
+        assert_eq!(crate::library_tables::add_library(dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/Lib.pretty"}"#)["ok"], true);
+    };
+    let file_board = imported(&pcb(&board("keep_crtyd_src")), "keep_crtyd");
+    setup(&file_board);
+    let here = board("keep_crtyd_here");
+    for (dir, what) in [(&file_board, "a board file's"), (&here, "placed here")] {
+        for options in [ExchangeOptions::update(), ExchangeOptions::replace()] {
+            let before = pcb(dir);
+            let footprint = (options != ExchangeOptions::update()).then(|| NAME.to_string());
+            step(dir, Cmd::ExchangeFootprints { references: vec!["Q1".into(), "Q2".into(), "Q3".into()], footprint, options, library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+            let after = pcb(dir);
+            for r in ["Q1", "Q2", "Q3"] {
+                let (was, now) = (courtyard_and_field_uuids(&before, r), courtyard_and_field_uuids(&after, r));
+                assert!(!was.0.is_empty() && was.1.iter().any(|(n, _)| n == "Datasheet"), "{what} {r}: {was:?}\n{}", block(&before, r));
+                assert_eq!(now.0, was.0, "{what} {r} ({options:?}): the courtyard's uuids");
+                // (a field the old footprint did not have -- the library's Description, with the text content reset -- is a new one)
+                assert!(was.1.iter().all(|f| now.1.contains(f)), "{what} {r} ({options:?}): the fields' uuids: {:?} -> {:?}", was.1, now.1);
+            }
+        }
+    }
+}
+
+/// A courtyard uuid two footprints share (copies made before Duplicate renewed them: the dog board's H1-H4, dog-board-todo) is not kept by Update Footprint: the
+/// exchange makes it unique, as it did before it kept the matched uuids; the courtyard uuids of the board are then all different.
+#[test]
+fn update_footprint_does_not_keep_a_courtyard_uuid_another_footprint_has() {
+    let text = pcb(&board("shared_crtyd_src"));
+    let (q1, q2) = (courtyard_and_field_uuids(&text, "Q1").0, courtyard_and_field_uuids(&text, "Q2").0);
+    let shared = text.replacen(&q2[0], &q1[0], 1);
+    let dir = imported(&shared, "shared_crtyd");
+    let lib = dir.join("libs").join("Lib.pretty");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("TDSON-8-1.kicad_mod"), TDSON).unwrap();
+    assert_eq!(crate::library_tables::add_library(&dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/Lib.pretty"}"#)["ok"], true);
+    let before = pcb(&dir);
+    assert!(courtyard_and_field_uuids(&before, "Q2").0.contains(&q1[0]), "read, Q1 and Q2 share {}", q1[0]);
+    step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into(), "Q2".into(), "Q3".into()], footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    let after = pcb(&dir);
+    let all: Vec<String> = ["Q1", "Q2", "Q3"].iter().flat_map(|r| courtyard_and_field_uuids(&after, r).0).collect();
+    let unique: std::collections::BTreeSet<&String> = all.iter().collect();
+    assert_eq!(unique.len(), all.len(), "no courtyard uuid twice: {all:?}");
+    // the ones no other footprint had are kept
+    assert_eq!(courtyard_and_field_uuids(&after, "Q3").0, courtyard_and_field_uuids(&before, "Q3").0);
+}
+
+/// Known gap D (dog-board-todo) pinned: the pad uuids a board file's footprint on the back is written with, read and after a flip, as the main line writes them
+/// (f56edc9f's flip: a flip alone gives a back footprint's copper pads new uuids, made from their place in the frame the footprint is written in). Saved DRC exclusions
+/// name pads by these uuids (`DrcExclusion::items`), so a change to them -- the fix of gap D included -- must be one that keeps every uuid already written; this golden
+/// says when one changes.
+#[test]
+fn a_flip_of_a_back_board_file_footprint_writes_the_pad_uuids_it_always_wrote() {
+    let dir = imported(&pcb(&board("flip_golden_src")), "flip_golden");
+    let all = |t: &str| -> (Vec<(String, String)>, Vec<String>) { (copper_uuids(t, "Q3"), aperture_uuids(t, "Q3")) };
+    let read = all(&pcb(&dir));
+    step(&dir, Cmd::Flip { part: "Q3".into() }, false, "test").unwrap();
+    let flipped = all(&pcb(&dir));
+    let golden = |copper: &[(&str, &str)], aperture: &[&str]| -> (Vec<(String, String)>, Vec<String>) {
+        (copper.iter().map(|(p, u)| (p.to_string(), u.to_string())).collect(), aperture.iter().map(|u| u.to_string()).collect())
+    };
+    let want_read = golden(
+        &[("1#1", "4279a404-8d6b-4571-aad7-47b7677a06da"), ("2#1", "73eb7be5-e109-4ef9-b0ff-480f0a40768e"), ("3#1", "047e2f8d-5893-4218-b5e1-cfdece7ca5eb"), ("4#1", "ad5a76cf-0cb2-4de3-a118-1af94a24dfa8"), ("5#1", "2e4c6490-8dbd-4a52-a82b-8e832f39978c")],
+        &["4b39013d-a883-4930-ae17-5bcac11c7021", "42741730-a3c4-46a6-9d2e-24c31a5c3053", "4e38aa62-b08e-40a1-b67b-4e12149f6444", "6e11ebe0-3954-490b-861a-dad66c7cf5b7", "acdfce66-df95-4367-bdac-ef9c5fc1dfad", "4150d1ff-8541-48c1-9fa7-151941bd0127", "edc1a266-a109-44ca-9182-a04cae0b1df9", "d51c1621-b51a-43ef-b8f1-52632e0506bd", "0b376509-828e-4931-b594-14a112a7ecd7"],
+    );
+    // (the copper pads' uuids change -- gap D; the pads on no copper keep theirs, pad by pad)
+    let want_flipped = golden(
+        &[("1#1", "dff24133-549b-42d9-8974-085c80d40e24"), ("2#1", "2a960a4a-5a47-4101-96fb-ea1eb30a000b"), ("3#1", "9a72c8ba-95d4-4391-8e45-f6b4c02e3e82"), ("4#1", "ebd7164e-e280-4c0d-bbe6-ce421423841a"), ("5#1", "f77c2d58-160d-4e44-930e-ce14a5daced0")],
+        &want_read.1.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    assert_eq!(read, want_read, "read: {read:#?}");
+    assert_eq!(flipped, want_flipped, "flipped: {flipped:#?}");
 }

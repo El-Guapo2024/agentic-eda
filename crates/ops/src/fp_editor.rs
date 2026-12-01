@@ -659,10 +659,10 @@ impl Board<'_> {
     /// (`FpArt::courtyard`). None for a courtyard the board makes up from the pads.
     fn board_courtyard(&self, reference: &str) -> Vec<(eda_model::fp_art::FpShape, Option<String>)> {
         let Some(part) = self.model.part(reference) else { return Vec::new() };
-        let side = self.pose_of(reference).map_or(Side::Top, |p| p.side);
         let written = eda_model::fp_items_place::written_name(self.model, part);
         let extra = self.design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|e| e.id == reference));
-        if let Some(e) = extra.filter(|e| !e.courtyard_items.is_empty() && e.source_name == written && e.courtyard_bottom == (side == Side::Bottom)) {
+        // (on either side: a flip flips them with the footprint, `FOOTPRINT::Flip`, and their shapes in the definition's frame are the same)
+        if let Some(e) = extra.filter(|e| !e.courtyard_items.is_empty() && e.source_name == written) {
             return eda_kicad::courtyard_items::courtyard_item_shapes(e);
         }
         self.model.footprint_of(part).map(|f| f.art.courtyard.into_iter().map(|s| (s, None)).collect()).unwrap_or_default()

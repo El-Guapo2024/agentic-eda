@@ -834,9 +834,16 @@ impl Board<'_> {
             new_edits.extend(own_edit(f, &reference, &pose));
             // (a uuid names one footprint: the copy is given one of its own when the file is written -- and so is each of its children, `FOOTPRINT::Duplicate`: the
             // uuids Update Footprint on Board kept and the ones its pads with no copper had in their file are the original's)
+            // (the record's pads are the clipboard footprint's, in its pad order -- the file's, by number; the model's footprint by that name, which the copy is put on
+            // when it carries no definition, has them in its own order: each pad's facts, its layer set first, go with it, `PCB_CONTROL::Paste` pasting the
+            // clipboard's `PAD`s as they are)
+            let model_footprint = if definition.is_none() { self.model.footprint_of(&probe) } else { None };
             new_extras.extend(f.extra.iter().map(|e| {
                 let mut copy = FootprintExtra { id: reference.clone(), uuid: None, child_uuids: Default::default(), ..e.clone() };
                 eda_kicad::aperture_pads::renew_record_uuids(&mut copy);
+                if let (Some(known), Some(def)) = (model_footprint.as_ref(), f.definition.as_ref()) {
+                    copy.pads = pads_in_order_of(&copy.pads, def, known);
+                }
                 copy
             }));
             new_parts.push((BoardPart { reference: reference.clone(), value: f.value.clone(), footprint: f.footprint.clone(), definition, pad_nets }, pose));
@@ -1001,4 +1008,23 @@ mod tests {
         assert_eq!(unique_reference("REF**", &used(["REF**"].as_slice())), "REF**1");
         assert_eq!(unique_reference("U1A", &used(["U1A", "U1A1"].as_slice())), "U1A2");
     }
+}
+
+/// A record's facts of the pads of `from` (`PadMaskInfo`, by place in `from`), put in the order of the pads of `to`: the k-th pad numbered `n` of `to` takes the facts of the
+/// k-th pad numbered `n` of `from`. As they were when the two footprints' pads are not the same numbers (the writer then gives `to`'s pads no record facts: their count
+/// differs, or a pad has no partner).
+fn pads_in_order_of(facts: &[eda_model::ir::PadMaskInfo], from: &Footprint, to: &Footprint) -> Vec<eda_model::ir::PadMaskInfo> {
+    if facts.len() != from.pads.len() || from.pads.len() != to.pads.len() {
+        return facts.to_vec();
+    }
+    let nth = |pads: &[eda_model::footprint::Pad], i: usize| pads[..i].iter().filter(|p| p.number == pads[i].number).count();
+    let mut out = Vec::with_capacity(facts.len());
+    for i in 0..to.pads.len() {
+        let k = nth(&to.pads, i);
+        match (0..from.pads.len()).find(|&j| from.pads[j].number == to.pads[i].number && nth(&from.pads, j) == k) {
+            Some(j) => out.push(facts[j].clone()),
+            None => return facts.to_vec(),
+        }
+    }
+    out
 }

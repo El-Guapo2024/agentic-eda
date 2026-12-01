@@ -2300,6 +2300,21 @@ fn duid_raw(seed: &str) -> String {
     duid_plain(&format!("{prefix}{seed}"))
 }
 
+/// The uuid the writer gives the i-th courtyard graphic of the footprint `fp_id`'s own courtyard (`FpArt::courtyard`, the `crtyd:<i>` child): the one its record keeps for
+/// it, else the one made from its place -- what `pcb::write_footprint` writes it with, read without writing the board (an exchange matches it to the new courtyard's).
+pub fn courtyard_graphic_uuid(own: Option<&eda_model::ir::FootprintExtra>, fp_id: &str, i: usize) -> String {
+    match own.and_then(|e| e.child_uuids.get(&format!("crtyd:{i}"))) {
+        Some(u) => u.clone(),
+        None => duid_raw(&format!("footprint:{fp_id}:crtyd:{i}")),
+    }
+}
+
+/// The uuid the writer gives the symbol's field `name` it writes on the footprint `fp_id` (`updateFootprintParameters`' field added to a footprint made here), read without
+/// writing the board.
+pub fn symbol_field_uuid(fp_id: &str, name: &str) -> String {
+    duid_raw(&format!("footprint:{fp_id}:symfield:{name}"))
+}
+
 /// A uuid made from `seed` (never prefixed): a new item's when the caller must make one up (`KIID()`), as Update Footprint on Board does for a child its copy added.
 pub fn uuid_from_seed(seed: &str) -> String {
     duid_plain(seed)

@@ -386,6 +386,99 @@ pub(crate) fn exchanged_record(old: Option<&FootprintExtra>, live: bool, referen
     ExchangedRecord { record: (ex != empty && ex != empty_library).then_some(ex), paste_margin, paste_ratio }
 }
 
+/// The courtyard graphics the board writes for a footprint `old` whose record is `record` and whose name in the file is `written_name`, in its definition's frame, each with
+/// the uuid it is written with where that is known: the record's courtyard items while the writer writes them (on either side: `pcb::write_footprint`'s `own_courtyard` and
+/// `flipped_courtyard`), each with the uuid of its text; else the footprint's own courtyard graphics (`FpArt::courtyard`) with the uuids the writer gives them
+/// ([`eda_kicad::courtyard_graphic_uuid`]). (A courtyard the writer makes up from the pads or the library's outlines has no graphic to match.)
+fn old_board_courtyard(record: Option<&FootprintExtra>, reference: &str, old: &Footprint, written_name: &str) -> Vec<(eda_model::fp_art::FpShape, String)> {
+    if let Some(e) = record.filter(|e| !e.courtyard_items.is_empty() && e.source_name == written_name) {
+        return eda_kicad::courtyard_items::courtyard_item_shapes(e).into_iter().filter_map(|(s, u)| Some((s, u?))).collect();
+    }
+    old.art.courtyard.iter().enumerate().map(|(i, s)| (s.clone(), eda_kicad::courtyard_graphic_uuid(record, reference, i))).collect()
+}
+
+/// `ExchangeFootprint`'s `matchItemsBySimilarity<BOARD_ITEM>` for the courtyard (pcb_edit_frame.cpp at KiCad 8303b2ad): each graphic of the new footprint's courtyard matched to
+/// one of the old footprint's ([`eda_kicad::courtyard_items::match_courtyard_shapes`]) takes its uuid (`newItem->SetUuid( oldItem->m_Uuid )`), the others keep the new ones
+/// they have. The new courtyard is the record's courtyard items while the writer writes them (their text's uuid set, a group member naming it following), else the new
+/// footprint's own graphics (`child_uuids`, `crtyd:<j>`).
+fn keep_matched_courtyard_uuids(record: &mut Option<FootprintExtra>, reference: &str, new: &Footprint, written_name: &str, old: &[(eda_model::fp_art::FpShape, String)]) {
+    if old.is_empty() {
+        return;
+    }
+    let old_shapes: Vec<eda_model::fp_art::FpShape> = old.iter().map(|(s, _)| s.clone()).collect();
+    if let Some(e) = record.as_mut().filter(|e| !e.courtyard_items.is_empty() && e.source_name == written_name) {
+        // (the items whose text the reader reads as a shape, by their place among the items)
+        let each = eda_kicad::courtyard_items::courtyard_item_shapes_each(e);
+        let readable: Vec<usize> = (0..each.len()).filter(|&k| each[k].is_some()).collect();
+        let shapes: Vec<eda_model::fp_art::FpShape> = each.into_iter().flatten().map(|(s, _)| s).collect();
+        for (i, j) in eda_kicad::courtyard_items::match_courtyard_shapes(&old_shapes, &shapes) {
+            let k = readable[j];
+            let was = eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[k]);
+            e.courtyard_items[k] = eda_kicad::aperture_pads::with_text_uuid(&e.courtyard_items[k], &old[i].1);
+            if let Some(was) = was {
+                for m in e.groups.iter_mut().flat_map(|g| g.members.iter_mut()).filter(|m| m.strip_prefix("uuid:") == Some(was.as_str())) {
+                    *m = format!("uuid:{}", old[i].1);
+                }
+            }
+        }
+        return;
+    }
+    for (i, j) in eda_kicad::courtyard_items::match_courtyard_shapes(&old_shapes, &new.art.courtyard) {
+        let e = record.get_or_insert_with(|| FootprintExtra { id: reference.to_string(), library_frame: true, ..Default::default() });
+        e.child_uuids.insert(format!("crtyd:{j}"), old[i].1.clone());
+    }
+}
+
+/// The name of the field a record's token is (`(property "Name" ..)`), `None` for another token.
+fn property_name(token: &str) -> Option<String> {
+    let rest = token.strip_prefix("(property ")?;
+    match rest.strip_prefix('"') {
+        Some(q) => Some(q.split('"').next()?.to_string()),
+        None => rest.split([' ', ')']).next().map(str::to_string),
+    }
+}
+
+/// The uuid of each field other than the Reference and the Value the board writes for the footprint `reference` (as `pcb::write_footprint` writes them), by name: the
+/// symbol's fields a footprint whose record holds no file form is given (`updateFootprintParameters`; [`eda_kicad::symbol_field_uuid`]) -- but one the symbol leaves
+/// empty that the library's record has -- and the fields its record holds as the file's text, while the part is on the footprint they describe (`written_name`), but
+/// a library record's field the symbol gives text to.
+fn old_field_uuids(reference: &str, record: Option<&FootprintExtra>, written_name: &str, symbol_fields: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let live = record.filter(|e| e.source_name == written_name);
+    let library_field = |name: &str| live.is_some_and(|e| e.from_library && e.tokens.iter().any(|t| property_name(t).as_deref() == Some(name)));
+    if record.is_none_or(|e| !e.holds_file_form()) {
+        for (name, text) in symbol_fields {
+            if !(text.is_empty() && library_field(name)) {
+                out.insert(name.clone(), eda_kicad::symbol_field_uuid(reference, name));
+            }
+        }
+    }
+    if let Some(e) = live {
+        for t in &e.tokens {
+            let Some(name) = property_name(t) else { continue };
+            let symbols = e.from_library && symbol_fields.iter().any(|(n, text)| *n == name && !text.is_empty());
+            if !symbols {
+                if let Some(u) = eda_kicad::aperture_pads::text_uuid(t) {
+                    out.entry(name).or_insert(u);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `ExchangeFootprint`'s `matchItemsBySimilarity<PCB_FIELD>` (pcb_edit_frame.cpp at KiCad 8303b2ad) for the fields a record holds as the file's text (the Datasheet, the
+/// Description, the user fields; never the Reference or the Value, which `ExchangeFootprint` gives the old uuids itself): `PCB_FIELD::Similarity` matches a mandatory
+/// field to the one of its id and another to the one of its name, so each field of the new record (written under `written_name`) takes the uuid the old footprint's
+/// field of the same name was written with (`newField->SetUuid( oldField->m_Uuid )`, [`old_field_uuids`]).
+fn keep_matched_field_uuids(record: &mut Option<FootprintExtra>, written_name: &str, old: &BTreeMap<String, String>) {
+    let Some(e) = record.as_mut().filter(|e| e.source_name == written_name) else { return };
+    for t in e.tokens.iter_mut() {
+        let Some(u) = property_name(t).filter(|n| n != "Reference" && n != "Value").and_then(|n| old.get(&n)) else { continue };
+        *t = eda_kicad::aperture_pads::with_text_uuid(t, u);
+    }
+}
+
 impl Board<'_> {
     /// The library copy of footprint `name` for an exchange: the Footprint Editor's entry for it (where the footprint was edited, the project's library is the one that
     /// has the newest copy), else the one the command carries, and -- when the footprint is changed to another (`update` off) -- one the model already knows by that name
@@ -631,6 +724,15 @@ impl Board<'_> {
         }
         // (the new pads on no copper matched to old ones take their uuids, `ExchangeFootprint`; the others keep new ones)
         eda_kicad::aperture_pads::keep_matched_aperture_uuids(&mut exchanged.record, reference, &new, &written, &old_apertures);
+        // (and the new courtyard graphics matched to old ones take theirs, `matchItemsBySimilarity<BOARD_ITEM>`)
+        // (an old uuid another footprint's courtyard item has too -- copies made before Duplicate renewed them, dog-board-todo -- is not kept: the new one is unique)
+        let mut old_courtyard = old_board_courtyard(old_record.as_ref(), reference, old, &old_written);
+        let others: Vec<&FootprintExtra> = self.design.drawings.as_ref().map(|d| d.footprint_extras.iter().filter(|e| e.id != reference).collect()).unwrap_or_default();
+        old_courtyard.retain(|(_, u)| !others.iter().any(|e| e.courtyard_items.iter().any(|t| t.contains(u.as_str()))));
+        keep_matched_courtyard_uuids(&mut exchanged.record, reference, &new, &written, &old_courtyard);
+        // (and its fields other than the Reference and the Value matched to old ones by name take theirs, `matchItemsBySimilarity<PCB_FIELD>`)
+        let old_fields = old_field_uuids(reference, old_record.as_ref(), &old_written, self.model.symbol_links.get(reference).map(|l| l.fields.as_slice()).unwrap_or_default());
+        keep_matched_field_uuids(&mut exchanged.record, &written, &old_fields);
         let dr = self.drawings_mut();
         if let Some(record) = exchanged.record {
             dr.footprint_extras.push(record);

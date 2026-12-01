@@ -169,9 +169,15 @@ pub fn fp_courtyard_id(reference: &str, k: usize) -> String {
 }
 
 /// Whether the courtyard graphics the board file had (`FootprintExtra::courtyard_items`) are the ones the footprint is written with: while the part is on the
-/// footprint they were read from and on the side they were read for (as `eda_kicad`'s writer decides, `own_courtyard`).
-fn file_courtyard_applies(extra: &eda_model::ir::FootprintExtra, written_name: &str, side: Side) -> bool {
-    !extra.courtyard_items.is_empty() && extra.source_name == written_name && extra.courtyard_bottom == (side == Side::Bottom)
+/// footprint they were read from (as `eda_kicad`'s writer decides, `own_courtyard` and, flipped since, `flipped_courtyard`).
+fn file_courtyard_applies(extra: &eda_model::ir::FootprintExtra, written_name: &str) -> bool {
+    !extra.courtyard_items.is_empty() && extra.source_name == written_name
+}
+
+/// Has the footprint been flipped since its courtyard items were read (`FootprintExtra::courtyard_bottom`)? Their text then has the other side's layers: the board's
+/// are the flipped ones (`FOOTPRINT::Flip` flips each item's layer).
+fn file_courtyard_flipped(extra: &eda_model::ir::FootprintExtra, side: Side) -> bool {
+    extra.courtyard_bottom != (side == Side::Bottom)
 }
 
 /// A footprint's courtyard graphics on the board, `(id, layer)` (`REF~c<k>`): `fp->GraphicalItems()`'s shapes on `F.CrtYd` / `B.CrtYd`, which "Footprint graphic
@@ -181,8 +187,17 @@ fn file_courtyard_applies(extra: &eda_model::ir::FootprintExtra, written_name: &
 pub fn courtyard_graphics(design: &eda_model::ir::Design, model: &eda_model::ConstraintModel, part: &eda_model::Part, pose: &FootprintInstance, footprint: &eda_model::Footprint) -> Vec<(String, String)> {
     let written = eda_model::fp_items_place::written_name(model, part);
     if let Some(extra) = design.drawings.as_ref().and_then(|d| d.footprint_extras.iter().find(|x| x.id == part.reference)) {
-        if file_courtyard_applies(extra, &written, pose.side) {
-            return extra.courtyard_items.iter().enumerate().filter_map(|(k, item)| Some((fp_courtyard_id(&part.reference, k), eda_kicad::courtyard_items::courtyard_item_layer(item)?))).collect();
+        if file_courtyard_applies(extra, &written) {
+            let flipped = file_courtyard_flipped(extra, pose.side);
+            return extra
+                .courtyard_items
+                .iter()
+                .enumerate()
+                .filter_map(|(k, item)| {
+                    let layer = eda_kicad::courtyard_items::courtyard_item_layer(item)?;
+                    Some((fp_courtyard_id(&part.reference, k), if flipped { eda_model::fp_art::flip_layer(&layer) } else { layer }))
+                })
+                .collect();
         }
     }
     footprint.art.courtyard.iter().enumerate().map(|(k, s)| (fp_courtyard_id(&part.reference, k), layer_on_side(s.layer(), pose.side))).collect()
@@ -734,16 +749,19 @@ impl Board<'_> {
             if !courtyard_ks.is_empty() {
                 let written = eda_model::fp_items_place::written_name(self.model, part);
                 let extra = self.design.drawings.as_mut().and_then(|d| d.footprint_extras.iter_mut().find(|x| x.id == reference));
-                if let Some(extra) = extra.filter(|x| file_courtyard_applies(x, &written, pose.side)) {
+                if let Some(extra) = extra.filter(|x| file_courtyard_applies(x, &written)) {
+                    // (flipped since read, the text has the other side's layers: the board's layer is the flipped one, and a layer set is put in the text flipped back)
+                    let flipped = file_courtyard_flipped(extra, pose.side);
+                    let on_board = |l: String| if flipped { eda_model::fp_art::flip_layer(&l) } else { l };
                     for k in std::mem::take(&mut courtyard_ks) {
                         let Some(item) = extra.courtyard_items.get_mut(k) else { continue };
                         let (layer, width) = if e.layer_defaults {
                             // `PCB_SHAPE::StyleFromSettings`: the stroke of the layer class of the layer it is on
-                            (None, eda_kicad::courtyard_items::courtyard_item_layer(item).map(|l| line_thickness(&defaults, &l)))
+                            (None, eda_kicad::courtyard_items::courtyard_item_layer(item).map(|l| line_thickness(&defaults, &on_board(l))))
                         } else {
-                            (e.layer, e.line_width)
+                            (e.layer.map(|l| on_board(l.to_string())), e.line_width)
                         };
-                        if let Some(text) = eda_kicad::courtyard_items::restyle_courtyard_item(item, layer, width) {
+                        if let Some(text) = eda_kicad::courtyard_items::restyle_courtyard_item(item, layer.as_deref(), width) {
                             *item = text;
                         }
                     }

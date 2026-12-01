@@ -519,6 +519,55 @@ fn a_courtyard_item_of_a_footprint_on_the_back_is_in_the_frame_of_the_copys_othe
     assert!(pcb(&out).contains("(fp_rect (start -3 -2) (end 4 1) (stroke (width 0.05) (type solid)) (fill no) (layer \"B.CrtYd\")"));
 }
 
+/// The numbers of `(tag x y)` in `line`.
+fn xy(line: &str, tag: &str) -> (f64, f64) {
+    let at = line.find(&format!("({tag} ")).unwrap_or_else(|| panic!("{tag} in {line}")) + tag.len() + 2;
+    let v: Vec<f64> = line[at..].split(')').next().unwrap().split_whitespace().map(|t| t.parse().unwrap()).collect();
+    (v[0], v[1])
+}
+
+/// `FOOTPRINT::Flip` flips every child of the footprint (`for( BOARD_ITEM* item : m_drawings ) item->Flip( .. )`) and keeps its uuid and its groups: a courtyard item kept as
+/// the board file's text goes to the back with the footprint, on B.CrtYd with its uuid, still a member of the footprint's group, and along the silkscreen line drawn on its edge
+/// (it used to be dropped for the library's courtyard, or a made-up box, and the group lost it). Flipped back, the file's text again; Ctrl+E of the flipped footprint shows it.
+#[test]
+fn a_flip_keeps_a_courtyard_item_kept_as_text_and_its_group_membership() {
+    let dir = scratch("fpedit_courtyard_flip");
+    let text = UUID_BOARD
+        .replace("(fp_rect (start -3 -3) (end 3 3)", "(fp_rect (start -3 -2) (end 4 1)")
+        .replace("(fp_line (start -2 -2) (end 2 -2)", "(fp_line (start -3 -2) (end 4 -2)");
+    let file = dir.join("u.kicad_pcb");
+    std::fs::write(&file, text).unwrap();
+    let out = dir.join("board");
+    crate::import_kicad::run(&[file.display().to_string(), "-o".into(), out.display().to_string()]).unwrap();
+    let crtyd = "00000000-0000-0000-0000-000000000017";
+    let before = pcb(&out);
+    step(&out, Cmd::Flip { part: "U1".into() }, false, "test").unwrap();
+    let text = pcb(&out);
+    let fp = footprint_of(&text, "U1");
+    assert_eq!((fp.matches("F.CrtYd").count(), fp.matches("B.CrtYd").count()), (0, 1), "one courtyard item, on the back: {fp}");
+    let rect = fp.lines().map(str::trim).find(|l| l.contains("B.CrtYd")).unwrap();
+    assert!(rect.starts_with("(fp_rect ") && rect.contains(&format!("(uuid \"{crtyd}\")")), "the item, with its uuid: {rect}");
+    let group = &fp[fp.find("(group").unwrap()..];
+    assert!(group.contains(crtyd), "still a member of the group: {group}");
+    // along the silkscreen line, as in the file
+    // (the line's own uuid is the flip's business: known gap D of dog-board-todo)
+    let line = fp.lines().map(str::trim).find(|l| l.contains("(fp_line") && l.contains("B.SilkS")).unwrap_or_else(|| panic!("the line, flipped: {fp}"));
+    let ((sx, sy), (ex, ey)) = (xy(rect, "start"), xy(rect, "end"));
+    let ((ax, ay), (bx, by)) = (xy(line, "start"), xy(line, "end"));
+    let (x0, x1, y0, y1) = (sx.min(ex), sx.max(ex), sy.min(ey), sy.max(ey));
+    assert!(ay == by && (ay == y0 || ay == y1) && ax.min(bx) == x0 && ax.max(bx) == x1, "the line {line} along an edge of {rect}");
+    // Ctrl+E of the flipped footprint: the item is a graphic of the copy, in the group
+    step(&out, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "U1".into() }), false, "test").unwrap();
+    let copy = copy_of_u1(&out);
+    let shape = copy.graphics.iter().find(|g| g.layer() == "F.CrtYd").expect("the courtyard item in the copy");
+    assert!(copy.items.groups[0].member_ids.iter().any(|m| m == shape.id()), "{:?}", copy.items.groups[0]);
+    step(&out, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: BoardFootprintCopy::key_of("U1") }), false, "test").unwrap();
+    assert_eq!(footprint_of(&pcb(&out), "U1"), fp, "saved unchanged, the same");
+    // flipped back: as the file had it
+    step(&out, Cmd::Flip { part: "U1".into() }, false, "test").unwrap();
+    assert_eq!(footprint_of(&pcb(&out), "U1"), footprint_of(&before, "U1"), "flipped back");
+}
+
 /// UI-LEFT-3 P3-31: a library footprint's own groups come onto the board with it (KiCad's board footprint is the library's clone, `GetGroups()` with the rest): placed,
 /// the board file's footprint has the group with its line and its pad; Update Footprint from Library keeps it.
 #[test]

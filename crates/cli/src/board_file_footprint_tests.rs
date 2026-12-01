@@ -300,3 +300,76 @@ fn ctrl_e_and_save_keep_an_unconnected_pins_net() {
     }
     assert_eq!(net_names(&after), net_names(&before), "the board's nets");
 }
+
+/// The `(layers ..)` of the pads of every footprint `name` of the board file `text`, footprint by footprint, in file order.
+fn pad_layers_of_every(text: &str, name: &str) -> Vec<Vec<String>> {
+    text.split("\n\t(footprint ")
+        .skip(1)
+        .filter(|b| b.starts_with(&format!("\"{name}\"")))
+        .map(|b| pad_lines(&format!("\t(footprint {b}")).iter().map(|l| l[l.find("(layers ").unwrap()..].split(')').next().unwrap().to_string()).collect())
+        .collect()
+}
+
+/// `ids` of the board `from` copied (`clipboard_api::copy`) and pasted at (20, 20) mm into the board `to`.
+fn copy_and_paste(from: &Path, to: &Path, ids: &[&str]) {
+    let reply = crate::clipboard_api::copy(from, serde_json::json!({ "ids": ids, "reference": { "x": 0, "y": 0 } }).to_string().as_bytes());
+    assert_eq!(reply["ok"], true, "{reply}");
+    let text = reply["text"].as_str().unwrap().to_string();
+    step(to, Cmd::PasteClipboard { text, at: eda_model::ir::Point { x: eda_model::units::mm(20.0), y: eda_model::units::mm(20.0) } }, false, "test").unwrap();
+}
+
+const FINGER_BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (13 "F.Paste" user) (15 "B.Paste" user) (5 "F.SilkS" user) (7 "B.SilkS" user) (35 "F.Fab" user) (37 "B.Fab" user) (31 "F.CrtYd" user) (29 "B.CrtYd" user) (25 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (gr_rect (start 0 0) (end 100 80) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-0000000000e1"))
+  (footprint "Lib:Finger" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000011") (at 50 40 0)
+    (property "Reference" "J1" (at 0 -3 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-000000000012") (effects (font (size 1 1) (thickness 0.15))))
+    (property "Value" "Finger" (at 0 3 0) (layer "F.Fab") (uuid "00000000-0000-0000-0000-000000000013") (effects (font (size 1 1) (thickness 0.15))))
+    (attr smd)
+    (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask") (uuid "00000000-0000-0000-0000-000000000019"))
+    (pad "2" smd rect (at 1 0) (size 1 1) (layers "B.Cu") (uuid "00000000-0000-0000-0000-00000000001a"))
+  )
+)"#;
+
+/// A footprint pasted is the copied one's clone (`PCB_CONTROL::Paste` of the clipboard's `FOOTPRINT`, every `PAD` with its own `LSET`): a pad on the back copper alone
+/// (`(layers "B.Cu")`: the thermal vias' back pad of a WQFN, a card-edge finger) is pasted on the back copper alone -- into a board that has no such footprint it used to
+/// get `B.Paste` and `B.Mask` too (the definition the paste carries was made from the engine's footprint, `LibraryFootprint::from_engine_footprint`, which gives a pad on
+/// the other side a default SMD pad's layers). Into the same board and into another one.
+#[test]
+fn paste_keeps_a_pad_on_the_back_copper_alone_so() {
+    let import = |name: &str, text: &str| {
+        let dir = super::tests::scratch(&format!("board_file_fp_paste_back_pad_{name}"));
+        let file = dir.join("b.kicad_pcb");
+        std::fs::write(&file, text).unwrap();
+        let out = dir.join("board");
+        crate::import_kicad::run(&[file.display().to_string(), "-o".into(), out.display().to_string()]).unwrap();
+        out
+    };
+    let src = import("src", FINGER_BOARD);
+    let was = pad_layers_of_every(&pcb(&src), "Lib:Finger");
+    assert_eq!(was, [["(layers \"F.Cu\" \"F.Paste\" \"F.Mask\"", "(layers \"B.Cu\""]], "as read");
+    copy_and_paste(&src, &src, &["J1"]);
+    assert_eq!(pad_layers_of_every(&pcb(&src), "Lib:Finger"), [was[0].clone(), was[0].clone()], "pasted into the same board");
+    // a board with no Lib:Finger
+    let start = FINGER_BOARD.find("  (footprint ").unwrap();
+    let other = import("other", &format!("{}){}", &FINGER_BOARD[..start], "\n"));
+    copy_and_paste(&src, &other, &["J1"]);
+    assert_eq!(pad_layers_of_every(&pcb(&other), "Lib:Finger"), [was[0].clone()], "pasted into another board");
+    // a footprint placed here from the library: the WQFN's thermal pad 17 is five pads, one of them on the back copper alone
+    let wqfn = "Package_DFN_QFN:WQFN-16-1EP_3x3mm_P0.5mm_EP1.75x1.75mm_ThermalVias";
+    let dir = super::tests::scratch("board_file_fp_paste_back_pad_wqfn");
+    let yaml = dir.join("wqfn.yaml");
+    let pins: String = (1..=17).map(|n| format!("      - {{ number: \"{n}\", kind: passive }}\n")).collect();
+    std::fs::write(&yaml, format!("parts:\n  - reference: U1\n    value: \"WQFN part\"\n    footprint: \"{wqfn}\"\n    pins:\n{pins}nets:\n  - {{ name: GND, pins: [U1.17, U1.1] }}\nboard:\n  outline:\n    - {{ x: 0, y: 0 }}\n    - {{ x: 3000, y: 0 }}\n    - {{ x: 3000, y: 2000 }}\n    - {{ x: 0, y: 2000 }}\n")).unwrap();
+    let here = new_board(&yaml, "paste_back_pad", &[("U1", "6,4")]);
+    let was = pad_layers_of_every(&pcb(&here), wqfn);
+    assert!(was[0].iter().any(|l| l == "(layers \"B.Cu\""), "{was:?}");
+    copy_and_paste(&here, &here, &["U1"]);
+    assert_eq!(pad_layers_of_every(&pcb(&here), wqfn), [was[0].clone(), was[0].clone()], "pasted into the same board");
+    let other = import("other_wqfn", &format!("{}){}", &FINGER_BOARD[..start], "\n"));
+    copy_and_paste(&here, &other, &["U1"]);
+    assert_eq!(pad_layers_of_every(&pcb(&other), wqfn), [was[0].clone()], "pasted into another board");
+}

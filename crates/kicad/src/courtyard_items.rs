@@ -10,18 +10,61 @@ use eda_model::units::Nm;
 /// back in the library's frame (`FootprintExtra::library_frame`) has them turned half a turn with its other items (`pcb::half_turned`). Each comes with the uuid the
 /// file gave it (or none).
 pub fn courtyard_item_shapes(extra: &eda_model::ir::FootprintExtra) -> Vec<(eda_model::fp_art::FpShape, Option<String>)> {
+    courtyard_item_shapes_each(extra).into_iter().flatten().collect()
+}
+
+/// [`courtyard_item_shapes`] item by item: `None` for an item whose text is no shape the reader knows.
+pub fn courtyard_item_shapes_each(extra: &eda_model::ir::FootprintExtra) -> Vec<Option<(eda_model::fp_art::FpShape, Option<String>)>> {
     let side = if extra.courtyard_bottom { eda_model::ir::Side::Bottom } else { eda_model::ir::Side::Top };
-    let mut out = Vec::new();
-    for item in &extra.courtyard_items {
-        let Ok(Sexpr::List(l)) = sexpr::parse(item) else { continue };
-        let Some(s) = sexpr::tag(&l).and_then(|tag| crate::fp_art_io::read_courtyard_shape(&l, tag, side)) else { continue };
-        out.push((s, crate::import_items::item_uuid(&l)));
-    }
+    let mut out: Vec<Option<(eda_model::fp_art::FpShape, Option<String>)>> = extra
+        .courtyard_items
+        .iter()
+        .map(|item| {
+            let Ok(Sexpr::List(l)) = sexpr::parse(item) else { return None };
+            let s = sexpr::tag(&l).and_then(|tag| crate::fp_art_io::read_courtyard_shape(&l, tag, side))?;
+            Some((s, crate::import_items::item_uuid(&l)))
+        })
+        .collect();
     if side == eda_model::ir::Side::Bottom && extra.library_frame {
         let half_turn = eda_model::ir::FootprintInstance { id: String::new(), at: eda_model::ir::Point { x: Nm::ZERO, y: Nm::ZERO }, rot: 180_000, side: eda_model::ir::Side::Top, label: Default::default() };
-        let turned = eda_model::fp_art::FpArt { courtyard: out.iter().map(|(s, _)| s.clone()).collect(), ..Default::default() }.moved(&half_turn).courtyard;
-        for ((s, _), t) in out.iter_mut().zip(turned) {
+        let turned = eda_model::fp_art::FpArt { courtyard: out.iter().flatten().map(|(s, _)| s.clone()).collect(), ..Default::default() }.moved(&half_turn).courtyard;
+        for ((s, _), t) in out.iter_mut().flatten().zip(turned) {
             *s = t;
+        }
+    }
+    out
+}
+
+/// `matchItemsBySimilarity<BOARD_ITEM>` (pcb_edit_frame.cpp at KiCad 8303b2ad, `ExchangeFootprint`) of the old footprint's courtyard graphics `old` with the new one's
+/// `new` (each in the definition's frame): every pair of the same kind of shape scored by `PCB_SHAPE::Similarity` -- 1, times 0.9 for another layer, another line width,
+/// another line style, another fill (`EDA_SHAPE::Similarity`) and for each point that differs (the start, the end, then the others: KiCad's `m_start`, `m_end`, arc centre and
+/// Bézier controls, and the longest common run of a polygon's points) -- the best pairs first (ties by the old shape's place, then the new one's), each shape in one pair at
+/// most; a shape of another kind scores 0 and is never matched. Simplification: courtyard graphics are matched among themselves (KiCad pools every graphic of the footprint).
+/// `(old, new)` indices.
+pub fn match_courtyard_shapes(old: &[eda_model::fp_art::FpShape], new: &[eda_model::fp_art::FpShape]) -> Vec<(usize, usize)> {
+    let score = |a: &eda_model::fp_art::FpShape, b: &eda_model::fp_art::FpShape| -> Option<f64> {
+        if std::mem::discriminant(&a.shape) != std::mem::discriminant(&b.shape) {
+            return None;
+        }
+        let mut s = 1.0;
+        let (pa, pb) = (a.shape.points(), b.shape.points());
+        let points_differ = (0..pa.len().max(pb.len())).filter(|&i| pa.get(i) != pb.get(i)).count();
+        for differs in [a.shape.layer() != b.shape.layer(), a.shape.stroke_width() != b.shape.stroke_width(), a.style != b.style, a.shape.is_filled() != b.shape.is_filled() || a.hatch != b.hatch] {
+            if differs {
+                s *= 0.9;
+            }
+        }
+        Some(s * 0.9f64.powi(points_differ as i32))
+    };
+    let mut pairs: Vec<(f64, usize, usize)> = old.iter().enumerate().flat_map(|(i, a)| new.iter().enumerate().filter_map(move |(j, b)| score(a, b).map(|s| (s, i, j)))).collect();
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let (mut used_old, mut used_new) = (vec![false; old.len()], vec![false; new.len()]);
+    let mut out = Vec::new();
+    for (_, i, j) in pairs {
+        if !used_old[i] && !used_new[j] {
+            used_old[i] = true;
+            used_new[j] = true;
+            out.push((i, j));
         }
     }
     out
