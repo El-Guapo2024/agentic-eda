@@ -28,22 +28,49 @@ fn aux_frame(e: &FootprintExtra) -> (Side, u32, bool) {
     (side, e.aux_pads_rot, side == Side::Bottom && e.library_frame)
 }
 
-/// The record's pads with no copper ([`FootprintExtra::aux_pads`]) in the footprint's own frame, with their nets and uuids. A text this reader cannot place is left out.
+/// The record's pads with no copper ([`FootprintExtra::aux_pads`]) in the footprint's own frame, with their nets and uuids. A text this reader cannot place (no
+/// `(at ..)` or `(size ..)`) is not among them: it is [`record_unplaced_aux_pads`]'s.
 pub fn record_aperture_pads(e: &FootprintExtra) -> Vec<BoardAperturePad> {
     let (side, rot, turn) = aux_frame(e);
-    e.aux_pads
-        .iter()
-        .filter_map(|aux| {
-            let tree = sexpr::parse(&aux.text).ok()?;
-            let pad = tree.as_list()?;
-            let mut ap = crate::import::aperture_pad_on(pad, side, rot)?;
-            if turn {
-                crate::pcb::half_turn_aperture_pad(&mut ap.pad);
+    e.aux_pads.iter().filter_map(|aux| placed(aux, side, rot, turn)).collect()
+}
+
+/// The record's pads with no copper this reader cannot place ([`record_aperture_pads`] leaves them out): kept as the file had them -- written so on either side and
+/// kept by Update Footprint on Board -- rather than lost.
+pub fn record_unplaced_aux_pads(e: &FootprintExtra) -> Vec<FootprintAuxPad> {
+    let (side, rot, turn) = aux_frame(e);
+    e.aux_pads.iter().filter(|aux| placed(aux, side, rot, turn).is_none()).cloned().collect()
+}
+
+fn placed(aux: &FootprintAuxPad, side: Side, rot: u32, turn: bool) -> Option<BoardAperturePad> {
+    let tree = sexpr::parse(&aux.text).ok()?;
+    let pad = tree.as_list()?;
+    let mut ap = crate::import::aperture_pad_on(pad, side, rot)?;
+    if turn {
+        crate::pcb::half_turn_aperture_pad(&mut ap.pad);
+    }
+    let uuid = sexpr::find(pad, "uuid").or_else(|| sexpr::find(pad, "tstamp")).and_then(|u| sexpr::txt(u, 1)).map(str::to_string);
+    Some(BoardAperturePad { pad: ap, net: aux.net.clone(), uuid })
+}
+
+/// `e`'s pads with no copper given uuids of their own, made from the footprint's reference and each one's place: a library footprint's record put on a part
+/// (Place Footprint, Update / Change Footprint) holds the library file's uuids, which every part put on that footprint would share. KiCad's board footprint gets new
+/// ones (`PCB_BASE_FRAME::loadFootprint`: `keepUUID` false, `FOOTPRINT::Duplicate`).
+pub fn renew_aux_uuids(e: &mut FootprintExtra) {
+    for (i, aux) in e.aux_pads.iter_mut().enumerate() {
+        let u = crate::uuid_from_seed(&format!("footprint:{}:aperture:{i}", e.id));
+        let text = &mut aux.text;
+        match ["(uuid ", "(tstamp "].iter().find_map(|t| text.find(t).map(|k| (k, t.len()))) {
+            Some((k, n)) => {
+                let end = k + text[k..].find(')').unwrap_or(text.len() - k);
+                text.replace_range(k + n..end, &format!("\"{u}\""));
             }
-            let uuid = sexpr::find(pad, "uuid").or_else(|| sexpr::find(pad, "tstamp")).and_then(|u| sexpr::txt(u, 1)).map(str::to_string);
-            Some(BoardAperturePad { pad: ap, net: aux.net.clone(), uuid })
-        })
-        .collect()
+            None => {
+                let at = text.len().saturating_sub(1);
+                text.insert_str(at, &format!(" (uuid \"{u}\")"));
+            }
+        }
+    }
 }
 
 /// `pads` as the record `e` holds its pads with no copper: each one's text in the record's frame ([`aux_frame`]), its net apart. The inverse of [`record_aperture_pads`].
@@ -53,7 +80,7 @@ pub fn record_aux_pads(e: &FootprintExtra, pads: &[BoardAperturePad]) -> Vec<Foo
     pads.iter()
         .enumerate()
         .map(|(i, bp)| {
-            let uuid = bp.uuid.clone().unwrap_or_else(|| crate::pcb::library_aperture_uuid(&e.id, i, &bp.pad));
+            let uuid = bp.uuid.clone().unwrap_or_else(|| crate::pcb::library_aperture_uuid(None, &e.id, i, &bp.pad));
             let mut text = String::new();
             crate::pcb::write_aperture_pad(&mut text, &bp.pad, &fp, turn, None, &uuid);
             FootprintAuxPad { text: text.trim().to_string(), net: bp.net.clone() }
@@ -69,7 +96,7 @@ pub fn board_aperture_pads(design: &Design, footprint: &Footprint, reference: &s
         return record_aperture_pads(e);
     }
     eda_model::footprint::library_facts_in_effect(extra, footprint, written_name)
-        .map(|l| l.aperture_pads.iter().enumerate().map(|(i, ap)| BoardAperturePad { pad: ap.clone(), net: String::new(), uuid: Some(crate::pcb::library_aperture_uuid(reference, i, ap)) }).collect())
+        .map(|l| l.aperture_pads.iter().enumerate().map(|(i, ap)| BoardAperturePad { pad: ap.clone(), net: String::new(), uuid: Some(crate::pcb::library_aperture_uuid(extra, reference, i, ap)) }).collect())
         .unwrap_or_default()
 }
 
@@ -127,5 +154,15 @@ mod tests {
         lib.pads.extend(made);
         let (facts, apertures) = library_pad_facts(&lib);
         assert_eq!((facts.len(), apertures), (copper, pads));
+    }
+
+    /// A record's pad on no copper this reader cannot place (no `(size ..)`) is not lost: it is no placed pad, and stays as the file had it.
+    #[test]
+    fn a_record_pad_that_cannot_be_placed_is_kept_as_it_was() {
+        let odd = FootprintAuxPad { text: "(pad \"\" smd rect (at 1 2) (layers \"F.Paste\") (uuid \"00000000-0000-0000-0000-0000000000aa\"))".into(), net: String::new() };
+        let good = record_aux_pads(&FootprintExtra { id: "Q1".into(), ..Default::default() }, &[BoardAperturePad { pad: tdson().remove(0), net: String::new(), uuid: None }]);
+        let e = FootprintExtra { id: "Q1".into(), aux_pads: vec![good[0].clone(), odd.clone()], ..Default::default() };
+        assert_eq!(record_aperture_pads(&e).len(), 1);
+        assert_eq!(record_unplaced_aux_pads(&e), [odd]);
     }
 }

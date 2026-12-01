@@ -832,8 +832,13 @@ impl Board<'_> {
             pad_nets.sort();
             let pose = FootprintInstance { id: reference.clone(), at, rot: f.rot, side: f.side, label: f.label };
             new_edits.extend(own_edit(f, &reference, &pose));
-            // (a uuid names one footprint: the copy is given one of its own when the file is written)
-            new_extras.extend(f.extra.iter().map(|e| FootprintExtra { id: reference.clone(), uuid: None, ..e.clone() }));
+            // (a uuid names one footprint: the copy is given one of its own when the file is written -- and so is each of its children, `FOOTPRINT::Duplicate`: the
+            // uuids Update Footprint on Board kept and the ones its pads with no copper had in their file are the original's)
+            new_extras.extend(f.extra.iter().map(|e| {
+                let mut copy = FootprintExtra { id: reference.clone(), uuid: None, child_uuids: Default::default(), ..e.clone() };
+                eda_kicad::aperture_pads::renew_aux_uuids(&mut copy);
+                copy
+            }));
             new_parts.push((BoardPart { reference: reference.clone(), value: f.value.clone(), footprint: f.footprint.clone(), definition, pad_nets }, pose));
             fp_refs.push(reference);
         }

@@ -1393,10 +1393,17 @@ pub(crate) fn write_aperture_pad(out: &mut String, ap: &eda_model::footprint::Ap
     writeln!(out, " (uuid \"{uuid}\"))").unwrap();
 }
 
-/// The uuid the writer gives the `i`-th of a library footprint's aperture pads on the footprint `reference` ([`write_aperture_pad`]: a new one per board footprint,
-/// `FOOTPRINT::Duplicate`).
-pub(crate) fn library_aperture_uuid(reference: &str, i: usize, ap: &eda_model::footprint::AperturePad) -> String {
-    crate::duid_for(&format!("aperture:{reference}:{i}:{}:{}", ap.pad.at.0, ap.pad.at.1), &format!("{reference}.aperture{i}"))
+/// The uuid the writer gives the `i`-th of a library footprint's aperture pads on the footprint `reference`: the one its record keeps for the place `aperture:<i>`
+/// (`FootprintExtra::child_uuids`: what Update Footprint on Board put back, `fixUuid`), else a new one per board footprint ([`write_aperture_pad`],
+/// `FOOTPRINT::Duplicate`). The place is the pad's among the footprint's pads on no copper, never a copper pad's (`pad:<number>#<k>`).
+pub(crate) fn library_aperture_uuid(own: Option<&eda_model::ir::FootprintExtra>, reference: &str, i: usize, ap: &eda_model::footprint::AperturePad) -> String {
+    let place = format!("aperture:{i}");
+    if own.is_some_and(|e| e.child_uuids.contains_key(&place)) {
+        return crate::child_uuid(own, reference, &place, "");
+    }
+    let u = crate::duid_for(&format!("aperture:{reference}:{i}:{}:{}", ap.pad.at.0, ap.pad.at.1), &format!("{reference}.aperture{i}"));
+    crate::note_child_place(reference, &place, &u);
+    u
 }
 
 /// One footprint; returns the uuid it was written with (a group's `(members ..)` names it).
@@ -1949,26 +1956,38 @@ pub(crate) fn write_footprint(
     // record holds no file form: KiCad's board footprint is the library's duplicate, every pad with it and each with a new uuid (`PCB_BASE_FRAME::loadFootprint`:
     // `LoadFootprintWithOptionalNickname( aFootprintId, keepUUID )`, false outside the footprint editor), written as `format( const PAD* )` writes a pad. No net
     // (`PAD::IsAperturePad`: `CN_LIST::Add` leaves a pad on no copper out of connectivity).
+    // (each one's uuid by its place among them, `aperture:<k>`, for the footprint's groups below)
+    let mut aperture_uuids: Vec<String> = Vec::new();
     for (i, ap) in lib_facts.map(|l| l.aperture_pads.as_slice()).unwrap_or_default().iter().enumerate() {
-        write_aperture_pad(out, ap, fp, turn, None, &library_aperture_uuid(&fp.id, i, ap));
+        let uuid = library_aperture_uuid(own_extra, &fp.id, i, ap);
+        write_aperture_pad(out, ap, fp, turn, None, &uuid);
+        aperture_uuids.push(uuid);
     }
 
     // The pads with no copper (`FootprintExtra::aux_pads`: the stencil's openings, mask apertures) as the file had them, while the part is on that footprint and that side;
     // the angle turned by what the footprint has turned since (the file's angle is the board's: `pad_file_angle`), the net by its name on this board. On the other side
     // (a flip, or an exchange that put the library's footprint on the back: its record is the library's, read for the front) they are flipped with the footprint, as
     // `FOOTPRINT::Flip` flips every pad (`PAD::Flip`: mirrored, its layers on the other side), uuid and net kept.
+    // (one this reader cannot place is written as the file had it, on either side, rather than lost)
     let own_aux = own_extra.filter(|e| !e.aux_pads.is_empty() && e.source_name == lib_name_written);
-    if let Some(e) = own_aux.filter(|e| e.courtyard_bottom != (fp.side == Side::Bottom)) {
+    let flipped = own_aux.filter(|e| e.courtyard_bottom != (fp.side == Side::Bottom));
+    if let Some(e) = flipped {
         for (i, bp) in crate::aperture_pads::record_aperture_pads(e).iter().enumerate() {
             let net = net_num.get(bp.net.as_str()).filter(|_| !bp.net.is_empty()).map(|&n| (n, bp.net.as_str()));
-            let uuid = bp.uuid.clone().unwrap_or_else(|| library_aperture_uuid(&fp.id, i, &bp.pad));
+            let uuid = bp.uuid.clone().unwrap_or_else(|| library_aperture_uuid(None, &fp.id, i, &bp.pad));
             write_aperture_pad(out, &bp.pad, fp, turn, net, &uuid);
+            aperture_uuids.push(uuid);
         }
     }
-    if let Some(e) = own_aux.filter(|e| e.courtyard_bottom == (fp.side == Side::Bottom)) {
-        let turned = fp.rot as f64 - e.aux_pads_rot as f64;
-        for aux in &e.aux_pads {
+    let as_read = match flipped {
+        Some(e) => Some(crate::aperture_pads::record_unplaced_aux_pads(e)),
+        None => own_aux.map(|e| e.aux_pads.clone()),
+    };
+    if let (Some(e), Some(aux_pads)) = (own_aux, as_read) {
+        let turned = if flipped.is_some() { 0.0 } else { fp.rot as f64 - e.aux_pads_rot as f64 };
+        for aux in &aux_pads {
             let Ok(crate::sexpr::Sexpr::List(mut items)) = crate::sexpr::parse(&aux.text) else { continue };
+            aperture_uuids.extend(crate::sexpr::find(&items, "uuid").or_else(|| crate::sexpr::find(&items, "tstamp")).and_then(|u| crate::sexpr::txt(u, 1)).map(str::to_string));
             if turned != 0.0 {
                 if let Some(at) = items.iter_mut().find_map(|c| match c {
                     crate::sexpr::Sexpr::List(l) if crate::sexpr::tag(l) == Some("at") => Some(l),
@@ -2083,6 +2102,8 @@ pub(crate) fn write_footprint(
                         "arttext" => Some(crate::child_uuid(own_extra, &fp.id, m, &format!("footprint:{}:arttext:{rest}", fp.id))),
                         "item" => e.items.has(rest).then(|| crate::fp_board_items_io::item_uuid_of(own_extra, &fp.id, rest)),
                         "pad" => pad_uuids.get(m).cloned(),
+                        // a pad on no copper, by its place among them (as Update Footprint on Board names it)
+                        "aperture" => rest.parse::<usize>().ok().and_then(|k| aperture_uuids.get(k)).cloned(),
                         // a group of the footprint's groups (B-9): by the uuid that group is written with below
                         "group" => rest.parse::<usize>().ok().filter(|i| *i < e.groups.len() && *i != gi).map(|i| crate::child_uuid(own_extra, &fp.id, &format!("group:{i}"), &format!("footprint:{}:group:{i}", fp.id))),
                         "uuid" => own_courtyard.is_some().then(|| rest.to_string()),

@@ -209,7 +209,9 @@ fn library_forms(fp: &LibraryFootprint) -> Vec<String> {
 /// place for is left out, as KiCad leaves out of a group a member that is gone, and a group left with none is no group. A locked group's lock is the copy's kept lock
 /// of its id. The copy's id of each group, by its place (`None` for one left out).
 fn copy_groups(groups: &[eda_model::ir::FootprintGroup], fp: &mut LibraryFootprint, by_uuid: &dyn Fn(&str) -> Option<String>) -> Vec<Option<String>> {
-    let pad_id = |number: &str, k: usize| fp.pads.iter().filter(|p| p.number == number).nth(k.saturating_sub(1)).map(|p| p.id.clone());
+    // (a copper pad by its number among the copper pads, a pad on no copper by its place among those: the writer's places, `child_uuids_of`)
+    let pad_id = |number: &str, k: usize| fp.pads.iter().filter(|p| is_copper_pad(p) && p.number == number).nth(k.saturating_sub(1)).map(|p| p.id.clone());
+    let aperture_id = |k: usize| fp.pads.iter().filter(|p| !is_copper_pad(p)).nth(k).map(|p| p.id.clone());
     let fields = crate::fp_items::live_ids(fp);
     let mut made: Vec<(eda_model::ir::Group, Vec<usize>)> = Vec::new();
     for g in groups {
@@ -221,6 +223,7 @@ fn copy_groups(groups: &[eda_model::ir::FootprintGroup], fp: &mut LibraryFootpri
                 "art" => rest.parse::<usize>().ok().and_then(|i| fp.graphics.get(i)).map(|s| s.id().to_string()),
                 "arttext" => rest.parse::<usize>().ok().and_then(|i| fp.texts.get(i)).map(|t| t.id.clone()),
                 "pad" => rest.split_once('#').and_then(|(n, k)| pad_id(n, k.parse().ok()?)),
+                "aperture" => rest.parse::<usize>().ok().and_then(aperture_id),
                 "field" => Some(format!("{}{rest}", crate::fp_items::FIELD_PREFIX)).filter(|id| fields.contains(id)),
                 "item" => fp.items.has(rest).then(|| rest.to_string()),
                 "uuid" | "crtyd" => by_uuid(m),
@@ -276,8 +279,11 @@ fn board_groups(fp: &LibraryFootprint, courtyard_member: &dyn Fn(usize, &str) ->
             return Some(format!("arttext:{i}"));
         }
         if let Some(i) = fp.pads.iter().position(|p| p.id == id) {
+            if !is_copper_pad(&fp.pads[i]) {
+                return Some(format!("aperture:{}", fp.pads[..i].iter().filter(|p| !is_copper_pad(p)).count()));
+            }
             let number = &fp.pads[i].number;
-            let k = fp.pads[..=i].iter().filter(|p| &p.number == number).count();
+            let k = fp.pads[..=i].iter().filter(|p| is_copper_pad(p) && &p.number == number).count();
             return Some(format!("pad:{number}#{k}"));
         }
         if let Some(&g) = index_of_group.get(id) {
@@ -296,6 +302,11 @@ fn board_groups(fp: &LibraryFootprint, courtyard_member: &dyn Fn(usize, &str) ->
         .collect()
 }
 
+/// The uuid of the copy's child `id` on the board: the board item's it was cloned from (`m_boardFootprintUuids`), else a new one made from the reference and its id.
+fn copy_child_uuid(copy: &BoardFootprintCopy, id: &str) -> String {
+    copy.board_uuids.get(id).cloned().unwrap_or_else(|| eda_kicad::uuid_from_seed(&format!("footprint:{}:new:{id}", copy.reference)))
+}
+
 /// `SaveFootprintToBoard`'s `fixUuid` over the copy's children: each by its place in the footprint the copy becomes (the places of [`board_groups`]), with the uuid of the
 /// board item it was cloned from (`BoardFootprintCopy::board_uuids`), else a new one (`KIID()`, made from the reference and the child's id here). A group's place
 /// counts the groups the board keeps (those with a member).
@@ -303,8 +314,7 @@ fn child_uuids_of(copy: &BoardFootprintCopy, courtyard_member: &dyn Fn(usize, &s
     let fp = &copy.footprint;
     let mut out = std::collections::BTreeMap::new();
     let mut put = |place: String, id: &str| {
-        let u = copy.board_uuids.get(id).cloned().unwrap_or_else(|| eda_kicad::uuid_from_seed(&format!("footprint:{}:new:{id}", copy.reference)));
-        out.insert(place, u);
+        out.insert(place, copy_child_uuid(copy, id));
     };
     for (i, g) in fp.graphics.iter().filter(|g| eda_model::fp_art::is_art_layer(g.layer())).enumerate() {
         put(format!("art:{i}"), g.id());
@@ -319,11 +329,16 @@ fn child_uuids_of(copy: &BoardFootprintCopy, courtyard_member: &dyn Fn(usize, &s
     for (i, t) in fp.texts.iter().enumerate() {
         put(format!("arttext:{i}"), &t.id);
     }
+    // the copper pads by number (`pad:<number>#<k>`, the k-th copper pad of the number in the footprint the copy becomes: the writer's places), the pads on no copper
+    // by their order among those (`aperture:<k>`: the writer's `library_aperture_uuid`) -- never one by the other's place, so no two pads share a uuid
     let mut nth: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for p in &fp.pads {
+    for p in fp.pads.iter().filter(|p| is_copper_pad(p)) {
         let k = nth.entry(p.number.as_str()).or_insert(0);
         *k += 1;
         put(format!("pad:{}#{k}", p.number), &p.id);
+    }
+    for (k, p) in fp.pads.iter().filter(|p| !is_copper_pad(p)).enumerate() {
+        put(format!("aperture:{k}"), &p.id);
     }
     for id in crate::fp_items::live_ids(fp).iter().filter(|id| crate::fp_items::field_name(id).is_some()) {
         put(id.clone(), id);
@@ -844,10 +859,13 @@ impl Board<'_> {
                             taken[j] = true;
                             opened_apertures[j].1.clone()
                         });
-                        eda_kicad::aperture_pads::BoardAperturePad { pad: ap.clone(), net: net.unwrap_or_default(), uuid: copy.board_uuids.get(&c.id).cloned() }
+                        eda_kicad::aperture_pads::BoardAperturePad { pad: ap.clone(), net: net.unwrap_or_default(), uuid: Some(copy_child_uuid(&copy, &c.id)) }
                     })
                     .collect();
+                // (a pad of the record this reader cannot place was not in the copy: it stays as the file had it)
+                let unplaced = old_record.as_ref().filter(|o| o.source_name == written).map(eda_kicad::aperture_pads::record_unplaced_aux_pads).unwrap_or_default();
                 extra.aux_pads = eda_kicad::aperture_pads::record_aux_pads(&extra, &pads);
+                extra.aux_pads.extend(unplaced);
             }
         }
         let dr = self.drawings_mut();
