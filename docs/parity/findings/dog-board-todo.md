@@ -9,6 +9,7 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 - **KiCad:** keeps every pad, numbered or not (`FOOTPRINT::Pads()`; `PAD::IsAperturePad`). Probably the footprint import keys pads by number and drops or merges "".
 - **Workaround in use:** scratchpad `fabp/fabpatch.py` copies the library's "" pads into the exported `board.kicad_pcb` before plotting with kicad-cli; verified only F.Mask/F.Paste change (all other Gerbers byte-identical), DRC unchanged.
 - **Repro:** any board using `Package_TO_SOT_SMD:TDSON-8-1`; compare `(pad ""` counts in `/api/board.kicad_pcb` with the `.kicad_mod`.
+- **Also dropped: pad-level `solder_paste_margin` / `solder_mask_margin`.** TDSON-8-1 pads 1-4 carry `(solder_paste_margin -0.05)` in the library; the board copies have none (24 pads on Q1-Q6), so paste openings are 0.85 x 0.5 mm instead of 0.75 x 0.4 mm. Clearance and zone_connect overrides are kept. `fabpatch.py` now restores both margins (found by review round 2).
 
 ### 1. Placer uses a symmetric courtyard box (high) -- FIXED on `task-offcentre-courtyard` (3d7a37c3; merged into the gate, full suite pending before push)
 - Left by that branch: the placer still keeps courtyards apart by their bounding box, not the polygon (an L-shaped courtyard is judged more loosely by kicad-cli); the Bookshelf export and the `size` readout (item 4) are still symmetric; the cypress placer's search still aims at the origin (its accept/refuse uses the real box).
@@ -255,3 +256,9 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 - D6 likely medium, not low: with 1 oz and no PGND vias, U1/U2 could reach thermal shutdown at about 10 A sustained.
 - Main I2C bus about 110-150 pF: run it at 100 kHz (or 2.2k pull-ups for 400 kHz).
 - TPS54202 input-cap loop closes through In1 vias (C51/C52 to U9 pin 1). VJETSON is a 1.0 mm track (fine for the Jetson's about 1.3 A). J26 "+" silk overlaps F1's outline (known DRC warning).
+
+### D11. Review round 2 (2026-12-01)
+- **Fixed:** R52 / R76 10k -> 100k (Jetson 40-pin header pins go through TXB0108 auto-direction shifters, about 4 kOhm drive; 10k pull-ups left a 0.94 V "low" against a 0.99 V VIL). Power-switch cable: R54 moved to the battery side (VBAT_F -> R54 -> J27.2, J27.1 -> EN_UVLO), so both switch wires are limited by 69.8k instead of the 30 A fuse; thresholds unchanged. 12 more vias moved to keep a 0.15 mm mask web from pasted pads (L1-L4 pad 2, R90, C48, Q2, C15, C16, R77/R80 sense side). TDSON pad paste margins restored in the fab patch.
+- **Kept:** small track-fed GND/+3V3 vias that still touch pad edges (C76, C83, C95, U6/U7 pins and others); VBAT_MID vias at the Q1/Q2 drain-pad edge (no legal spot); THT parts' CPL origin is pin 1 (JLC places THT from the holes).
+- **Check on the bench / with the carrier:** the Jetson carrier's own pull-ups on pins 3/5 (with a mux channel open SDA/SCL see 4.7k || 2.2k, add the carrier's and it may pass 3 mA); R89 / R93 10k on Jetson inputs (INA_ALERT, CAL_BTN) through the TXB0108.
+- **Rev B ideas:** ESD arrays on the 12 joint-sensor cables (J14-J25); C61 (C46528074) has low stock (about 30), C19270709 is an in-stock fallback with higher ESR.
