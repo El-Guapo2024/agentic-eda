@@ -4054,7 +4054,7 @@ impl LibraryPad {
             custom: if shape == S::Custom { Some(self.custom.clone().unwrap_or_default()) } else { None },
             stack: self.stack.clone(),
         };
-        crate::footprint::Pad { opposite_side: false, ext,
+        crate::footprint::Pad { opposite_side: self.on_opposite_side(), ext,
             number: self.number.clone(),
             at: (self.at.x, self.at.y),
             size: self.size,
@@ -4102,7 +4102,8 @@ impl LibraryPad {
             chamfer_ratio: p.ext.chamfer_ratio,
             chamfer_corners: p.ext.chamfer_corners,
             custom: p.ext.custom.clone(),
-            layers: Vec::new(),
+            // (an SMD pad on the other side's copper keeps its side: the back copper, paste and mask, as `PAD::Flip` puts KiCad's SMD pad there)
+            layers: if p.opposite_side && p.kind == crate::footprint::PadKind::Smd { ["B.Cu", "B.Paste", "B.Mask"].map(String::from).to_vec() } else { Vec::new() },
             clearance_override: None,
             thermal_gap_override: None,
             thermal_spoke_width_override: None,
@@ -4111,6 +4112,14 @@ impl LibraryPad {
             stack: p.ext.stack.clone(),
             kicad: Default::default(),
         }
+    }
+
+    /// Whether the pad is an SMD pad on the copper of the other side than its footprint's ([`crate::footprint::Pad::opposite_side`]): in the footprint's own frame
+    /// (a top-side footprint), on `B.Cu` and not on `F.Cu` -- as the board's reader tells it (`parse_pad_geometry`; a pad on several copper layers is on the front-most,
+    /// `CN_LIST::Add( PAD* )`).
+    pub fn on_opposite_side(&self) -> bool {
+        let has = |names: &[&str]| self.layers.iter().any(|l| names.contains(&l.as_str()));
+        self.kind == crate::footprint::PadKind::Smd && has(&["B.Cu", "*.Cu", "F&B.Cu"]) && !has(&["F.Cu", "*.Cu", "F&B.Cu"])
     }
 }
 
