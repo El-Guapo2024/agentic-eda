@@ -4,6 +4,12 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 
 ## Open
 
+### BLOCKER: footprints lose their unnumbered pads (paste/mask apertures) on the board (found by review 2, 2026-12-01)
+- **What:** pads with an empty number (`(pad "" smd ...)`, paste-only or mask-only apertures) in a library footprint are missing from the board copy. Dog board: TDSON-8-1 (Q1-Q6) lost 9 each (8 paste windows + the drain mask opening, so the 4.55 x 4.41 mm drain pad is under solder mask with no paste: the MOSFETs would not be soldered); HTSSOP-28 ThermalVias (U10) lost 10 paste windows; WSON-12-1EP (U8) lost 4. Every other footprint (33) matches its library pad count.
+- **KiCad:** keeps every pad, numbered or not (`FOOTPRINT::Pads()`; `PAD::IsAperturePad`). Probably the footprint import keys pads by number and drops or merges "".
+- **Workaround in use:** scratchpad `fabp/fabpatch.py` copies the library's "" pads into the exported `board.kicad_pcb` before plotting with kicad-cli; verified only F.Mask/F.Paste change (all other Gerbers byte-identical), DRC unchanged.
+- **Repro:** any board using `Package_TO_SOT_SMD:TDSON-8-1`; compare `(pad ""` counts in `/api/board.kicad_pcb` with the `.kicad_mod`.
+
 ### 1. Placer uses a symmetric courtyard box (high) -- FIXED on `task-offcentre-courtyard` (3d7a37c3; merged into the gate, full suite pending before push)
 - Left by that branch: the placer still keeps courtyards apart by their bounding box, not the polygon (an L-shaped courtyard is judged more loosely by kicad-cli); the Bookshelf export and the `size` readout (item 4) are still symmetric; the cypress placer's search still aims at the origin (its accept/refuse uses the real box).
 - **What:** `eda_model::footprint::placed_courtyard` (crates/model/src/footprint.rs:311) builds the placer's courtyard as a box centred on the footprint origin (`courtyard_half`). For footprints whose origin is pin 1 (connectors, pin headers) the box is up to twice the real size.
@@ -106,6 +112,8 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 
 - `add_junction` in the same `batch` as the `add_symbol` whose pin it sits on was refused with "Junction location contains no joinable wires and/or pins"; the same junction sent in a second batch worked (dog board, C95 on Battery & Supplies, 2026-11-29). Maybe batch items are validated against the pre-batch sheet. KiCad has no batch, but its Place Junction accepts a point on a pin end.
 - A staged route (`POST /api/route`, nets `+3V3_JET +3V3`, keep_existing, discard_if_worse, width_override 0.2 mm) ran 147 s and added nothing, both nets reported unrouted; hand routing found clear paths on In2 and B.Cu. Could be a real "no path on outer layers" (dense top); check whether the router uses inner layers for a non-plane net (2026-11-29, snapshot scratchpad `snap/pre-jetroute.design.json`).
+
+- `/api/state` reports a bottom-side footprint's SMD pads with front layers (`F.Cu`, `F.Paste`, `F.Mask`): C95 and C96 (flipped to the bottom, side "bottom") list `layers: [F.Cu, F.Paste, F.Mask]`, while the exported `board.kicad_pcb` correctly has `(layers "B.Cu" "B.Paste" "B.Mask")`. Clients that use pad layers for clearance (scratch `chk.py`) miss every bottom pad. KiCad flips pad layers with the footprint (`FOOTPRINT::Flip`). Dog board, 2026-12-01.
 
 ## Checked and fine (not bugs)
 - Custom pads: GET /api/state pad `size` shows only the anchor (0.2 mm) but `custom.primitives` and `outline` carry the full shape, and the board export writes the primitives. Correct.
@@ -224,3 +232,26 @@ Found by using the live studio on a real board (dog_power_supply, 160x100 mm, 4 
 
 ### D7. +3V3 east feed loops round R27 on B.Cu (low, cosmetic)
 - After the fix-8 rework (+3V3_JET), the +3V3 feed to the loads east of x 170 runs a 22 mm 0.4 mm B.Cu loop round R27 (the In2 +3V3_JET trace walls the short way). Fine for the few mA it carries.
+
+### D8. Servo inductors L1-L4 at saturation in current limit (medium; review 2 M2)
+- FXL1040-4R7-M: Isat 15 A, heating 9 A. TPS56A37 valley limit 10-13.8 A plus 1.34 A ripple puts the peak at 11-15 A in a stall. Molded cores saturate softly: heat, not instant failure. No 11.5 x 10 mm part has a higher Isat (AAPS1050M4R7A C54425770 is 15 A / 11 A, 14 mOhm); FXL1360-4R7-M C526021 (24 A Isat, 13.5 x 12.6 mm) needs a re-layout of all four bucks.
+- **Kept for rev A; firmware must cut a stalled leg** (INA226 alert per leg, over about 8 A for over about 0.5 s). Revisit with the servos' real stall current.
+
+### D9. Bench checks and firmware notes from review 2 (low)
+- Servo-buck output capacitance (3 x 22 uF + 470 uF) is above TI Table 7-2's maximum: bench a 0-5 A load step per leg at 9 V and 12.6 V; tune C35-C38 (100 pF feed-forward) if ringing.
+- LM5176 CSLOPE (330 pF) not cross-checked against Eq. 26: look for sub-harmonic oscillation at 9 V input.
+- R90 (0.5 mOhm battery shunt) on a generic 2512 land: calibrate U16's gain in firmware against a known current.
+- Jetson loses power abruptly on J27 off or UVLO: shut the Jetson down first; a power-off-request line to a spare J13 GPIO is a rev B idea.
+- Firmware: write 0x00 to the muxes (0x76, 0x77) before Jetson shutdown; drive SERVO_EN (J13 pin 29) high to enable servos.
+- L5 (TPS54202 inductor, Isat 3.5 A) is below the converter's 3.9 A max current limit; only matters for a +3V3 short on a joint-sensor cable.
+- Servo-buck input ceramics (2 x 22 uF 1206 per leg) carry about 2.5 A RMS each; watch their temperature on the bench.
+- **Fixed in review 2:** M1 C96 1 uF on EN/UVLO (filters servo-surge dips, tau about 9 ms); M3 fuse not in BOM: buy Littelfuse 0297030.WXNV (LCSC C151098) and fit by hand.
+
+### D10. Layout review 2 items kept for rev A (low-medium)
+- **Fixed in review 2:** M1 LM5176 boost loop: 3 GND vias at R60 pad 2 and 1 more at C62, so the loop returns through In1 under the parts. m5 via-in-pad: 7 x 1.0/0.5 vias moved off the R77/R86 shunt pads, C29 and L1-L4 pad 2 (each 1.3-2.3 mm, still inside both pours); the Q3 drain-pad via stays (no legal spot; large pad with discrete paste windows).
+- Leg strip necks (2.6 mm) at the INA226 GND vias (173.13, 74.88) U13 and (82.97, 102.9) U14: any GND via there lands in the B.Cu strip; short necks, accepted. D7's +3V3 loop also narrows leg 2 to 3.8 mm for 6 mm.
+- Leg 2 has no B.Cu bypass at R80 (B.Cu under it is VLEG2): 10 A crosses a 1.1 x 1.2 mm F.Cu neck (21 mV). Widen by moving C15's GND finger in rev B.
+- Joint-sensor I2C and PWM lines run under L1-L4 (F.Cu) and L6 (B.Cu); some about 1 mm from SW copper. Watch for sensor read errors; rev B: route them away from the inductors.
+- D6 likely medium, not low: with 1 oz and no PGND vias, U1/U2 could reach thermal shutdown at about 10 A sustained.
+- Main I2C bus about 110-150 pF: run it at 100 kHz (or 2.2k pull-ups for 400 kHz).
+- TPS54202 input-cap loop closes through In1 vias (C51/C52 to U9 pin 1). VJETSON is a 1.0 mm track (fine for the Jetson's about 1.3 A). J26 "+" silk overlaps F1's outline (known DRC warning).
