@@ -23,12 +23,16 @@ const NAME: &str = "Lib:TDSON-8-1";
 /// Q1 on the top, Q2 on the bottom turned a quarter, Q3 on the bottom: TDSON-8-1 from the board's project library `Lib`, put on the board from the intent (no record:
 /// the board writes the library footprint's own pads).
 fn board(name: &str) -> PathBuf {
+    board_with(name, &[("Q1", 0, Side::Top), ("Q2", 90_000, Side::Bottom), ("Q3", 0, Side::Bottom)], &[])
+}
+
+/// [`board`] with the parts at `poses`, at the places `at` gives (the default row where it gives none).
+fn board_with(name: &str, poses: &[(&str, u32, Side)], at_of: &[(&str, Point)]) -> PathBuf {
     let dir = scratch(&format!("aperture_{name}"));
     let lib = dir.join("libs").join("Lib.pretty");
     std::fs::create_dir_all(&lib).unwrap();
     std::fs::write(lib.join("TDSON-8-1.kicad_mod"), TDSON).unwrap();
     assert_eq!(crate::library_tables::add_library(&dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/Lib.pretty"}"#)["ok"], true);
-    let poses = [("Q1", 0, Side::Top), ("Q2", 90_000, Side::Bottom), ("Q3", 0, Side::Bottom)];
     let part = |r: &str| Part {
         reference: r.into(),
         mpn: None,
@@ -43,7 +47,7 @@ fn board(name: &str) -> PathBuf {
         edge: None,
     };
     let mut nets = vec![Net { name: "S".into(), pins: vec![] }, Net { name: "D".into(), pins: vec![] }];
-    for (r, _, _) in poses {
+    for (r, _, _) in poses.iter() {
         nets[0].pins.extend(["1", "2", "3"].iter().map(|n| format!("{r}.{n}")));
         nets[1].pins.push(format!("{r}.5"));
     }
@@ -58,7 +62,14 @@ fn board(name: &str) -> PathBuf {
         nets: None,
         placement: Some(PlacementSection {
             outline: vec![at(0.0, 0.0), at(60.0, 0.0), at(60.0, 30.0), at(0.0, 30.0)],
-            footprints: poses.iter().enumerate().map(|(i, (r, rot, side))| FootprintInstance { id: (*r).into(), at: at(10.0 + 15.0 * i as f64, 15.0), rot: *rot, side: *side, label: Default::default() }).collect(),
+            footprints: poses
+                .iter()
+                .enumerate()
+                .map(|(i, (r, rot, side))| {
+                    let place = at_of.iter().find(|(q, _)| q == r).map(|(_, p)| *p).unwrap_or_else(|| at(10.0 + 15.0 * i as f64, 15.0));
+                    FootprintInstance { id: (*r).into(), at: place, rot: *rot, side: *side, label: Default::default() }
+                })
+                .collect(),
             modules: vec![],
         }),
         routing: None,
@@ -104,32 +115,78 @@ fn nums(s: &str, tag: &str) -> Vec<f64> {
     s[i + tag.len() + 2..].split(')').next().unwrap().split_whitespace().filter_map(|t| t.parse().ok()).collect()
 }
 
-/// One pad of a footprint as the board has it: its place on the board (micrometres), its size, its layers. The same pad whichever frame the file writes its footprint
-/// in (a back footprint half a turn round in its own frame and back in its orientation, or not: the same board geometry).
-type Placed = (i64, i64, Vec<i64>, String);
+/// One pad of a footprint as the board has it, in board coordinates (5 um steps): its centre; its outline -- the corners of its rectangle, or of a custom pad's anchor
+/// and every point of its primitives -- turned by the pad's angle, sorted; its shape, corner ratio, chamfer and layers. The same pad whichever frame the file writes its
+/// footprint in (a back footprint half a turn round in its own frame and back in its orientation, or not, a custom pad's primitives turned or its angle: the same
+/// board geometry), and a different one for any mistake of place, angle, mirror or primitives.
+type Placed = (i64, i64, Vec<(i64, i64)>, String);
 
-/// The pads numbered `""` of `reference` (the ones on no copper) and its pad `number`'s line.
+/// The pads numbered `""` of `reference` (the ones on no copper), each as [`Placed`].
 fn aperture_pads(text: &str, reference: &str) -> Vec<Placed> {
     let b = block(text, reference);
     let fp_at = nums(b.lines().map(str::trim).find(|l| l.starts_with("(at ")).expect("the footprint's place"), "at");
     let (fx, fy, fa) = (fp_at[0], fp_at[1], fp_at.get(2).copied().unwrap_or(0.0).to_radians());
+    // KiCad's `RotatePoint` (y down): any rotation, as long as both files are read alike -- a half turn is the same whichever its sense
+    let turn = |(x, y): (f64, f64), a: f64| (x * a.cos() + y * a.sin(), -x * a.sin() + y * a.cos());
+    let q = |v: f64| (v * 200.0).round() as i64;
     let mut out: Vec<Placed> = b
         .lines()
         .map(str::trim)
-        .filter(|l| l.starts_with("(pad \"\" "))
+        .filter(|l| is_aperture_line(l))
         .map(|l| {
             let at = nums(l, "at");
-            let (x, y) = (at[0], at[1]);
-            // KiCad's `RotatePoint` turns a pad's place by the footprint's angle (y down): any rotation, as long as both files are read alike
-            let (bx, by) = (fx + x * fa.cos() + y * fa.sin(), fy - x * fa.sin() + y * fa.cos());
-            let mut size: Vec<i64> = nums(l, "size").iter().map(|v| (v * 1000.0).round() as i64).collect();
-            size.sort();
-            let layers = l[l.find("(layers ").unwrap()..].split(')').next().unwrap().to_string();
-            ((bx * 1000.0).round() as i64, (by * 1000.0).round() as i64, size, layers)
+            let (dx, dy) = turn((at[0], at[1]), fa);
+            let (cx, cy) = (fx + dx, fy + dy);
+            // the pad's angle in the file is its angle on the board
+            let pa = at.get(2).copied().unwrap_or(0.0).to_radians();
+            let size = nums(l, "size");
+            let (w, h) = (size[0] / 2.0, size[1] / 2.0);
+            let mut local: Vec<(f64, f64)> = vec![(-w, -h), (w, -h), (w, h), (-w, h)];
+            if let Some(p) = l.find("(primitives") {
+                let prims = &l[p..];
+                for tag in ["xy", "start", "end", "mid", "center"] {
+                    let mut rest = prims;
+                    while let Some(k) = rest.find(&format!("({tag} ")) {
+                        let v = nums(&rest[k..], tag);
+                        local.push((v[0], v[1]));
+                        rest = &rest[k + 1..];
+                    }
+                }
+            }
+            let mut outline: Vec<(i64, i64)> = local.into_iter().map(|p| turn(p, pa)).map(|(x, y)| (q(cx + x), q(cy + y))).collect();
+            outline.sort();
+            let shape = l.split_whitespace().nth(3).unwrap_or("").to_string();
+            let token = |t: &str| l.find(&format!("({t} ")).map(|k| l[k..].split(')').next().unwrap().to_string()).unwrap_or_default();
+            let layers = token("layers");
+            (q(cx), q(cy), outline, format!("{shape} {} {} {layers}", token("roundrect_rratio"), token("chamfer")))
         })
         .collect();
     out.sort();
     out
+}
+
+/// A `(pad "" ..)` line on no copper layer.
+fn is_aperture_line(l: &str) -> bool {
+    l.starts_with("(pad \"\" ") && !l[l.find("(layers ").unwrap()..].split(')').next().unwrap().contains(".Cu\"")
+}
+
+/// Every pad uuid of the board file `text`, and the uuids of `reference`'s pads numbered `""` in file order.
+fn pad_uuids(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| l.starts_with("(pad ")).filter_map(|l| l.split("(uuid \"").nth(1)).map(|u| u.split('"').next().unwrap().to_string()).collect()
+}
+
+fn aperture_uuids(text: &str, reference: &str) -> Vec<String> {
+    let mut u: Vec<String> = block(text, reference).lines().map(str::trim).filter(|l| is_aperture_line(l)).filter_map(|l| l.split("(uuid \"").nth(1)).map(|u| u.split('"').next().unwrap().to_string()).collect();
+    u.sort();
+    u
+}
+
+/// No two pads of the board share a uuid (KiCad gives each a uuid of its own: `fixUuid`, `KIID()`).
+fn assert_unique_pad_uuids(text: &str, what: &str) {
+    let all = pad_uuids(text);
+    let mut seen = std::collections::BTreeSet::new();
+    let dup: Vec<&String> = all.iter().filter(|u| !seen.insert(u.as_str())).collect();
+    assert!(dup.is_empty(), "{what}: pads sharing a uuid: {dup:?}");
 }
 
 fn pad_line<'a>(text: &'a str, reference: &str, number: &str) -> &'a str {
@@ -141,8 +198,8 @@ fn assert_library_pads(text: &str, reference: &str, side: Side, what: &str) {
     let all = aperture_pads(text, reference);
     let (paste, mask, cu) = if side == Side::Top { ("F.Paste", "F.Mask", "F.Cu") } else { ("B.Paste", "B.Mask", "B.Cu") };
     assert_eq!(all.len(), 9, "{what}: {reference} has its nine pads on no copper, once each: {all:#?}\n{}", block(text, reference));
-    assert_eq!(all.iter().filter(|p| p.3 == format!("(layers \"{paste}\"")).count(), 8, "{what}: {reference}'s paste windows on {paste}: {all:#?}");
-    assert_eq!(all.iter().filter(|p| p.3 == format!("(layers \"{mask}\"")).count(), 1, "{what}: {reference}'s mask opening on {mask}: {all:#?}");
+    assert_eq!(all.iter().filter(|p| p.3.ends_with(&format!("(layers \"{paste}\""))).count(), 8, "{what}: {reference}'s paste windows on {paste}: {all:#?}");
+    assert_eq!(all.iter().filter(|p| p.3.ends_with(&format!("(layers \"{mask}\""))).count(), 1, "{what}: {reference}'s mask opening on {mask}: {all:#?}");
     for n in ["1", "2", "3", "4"] {
         assert!(pad_line(text, reference, n).contains("(solder_paste_margin -0.05)"), "{what}: {reference}.{n} keeps its paste margin: {}", pad_line(text, reference, n));
     }
@@ -231,6 +288,7 @@ fn update_footprint_from_library_keeps_the_aperture_pads_of_a_part_on_the_back()
     let (_, design, _) = load(&dir).unwrap();
     assert!(design.drawings.as_ref().unwrap().footprint_extras.iter().filter(|e| e.from_library).count() == 3, "the exchange gave each the library's record");
     let after = pcb(&dir);
+    assert_unique_pad_uuids(&after, "three footprints updated from one library footprint");
     for (r, side) in [("Q1", Side::Top), ("Q2", Side::Bottom), ("Q3", Side::Bottom)] {
         assert_library_pads(&after, r, side, "updated");
         assert_eq!(aperture_pads(&after, r), aperture_pads(&before, r), "{r}: where the library footprint put there has them");
@@ -254,9 +312,15 @@ fn a_flip_of_a_board_files_footprint_takes_its_aperture_pads_to_the_other_side()
     let poses = |d: &Design| d.placement.as_ref().unwrap().footprints.iter().map(|f| (f.id.clone(), f.at, f.side)).collect::<Vec<_>>();
     assert_eq!(poses(&d1), poses(&d2), "the same flips");
     let (flipped, want) = (pcb(&dir), pcb(&fresh));
+    // and the library's footprint put straight at the poses the flips left (no flip, no record: the form kicad-cli finds the library's, `kicad_cli_finds_..`)
+    let after: Vec<(String, Point, u32, Side)> = d1.placement.as_ref().unwrap().footprints.iter().map(|f| (f.id.clone(), f.at, f.rot, f.side)).collect();
+    let poses: Vec<(&str, u32, Side)> = after.iter().map(|(r, _, rot, side)| (r.as_str(), *rot, *side)).collect();
+    let places: Vec<(&str, Point)> = after.iter().map(|(r, at, _, _)| (r.as_str(), *at)).collect();
+    let placed = pcb(&board_with("flip_placed", &poses, &places));
     for (r, side) in [("Q1", Side::Bottom), ("Q2", Side::Top), ("Q3", Side::Bottom)] {
         assert_library_pads(&flipped, r, side, "flipped");
         assert_eq!(aperture_pads(&flipped, r), aperture_pads(&want, r), "{r}: where the library's footprint flipped has them");
+        assert_eq!(aperture_pads(&flipped, r), aperture_pads(&placed, r), "{r}: where the library's footprint placed there has them");
         // read back and written again: the same pads, once
         let back = pcb(&imported(&flipped, &format!("flip_back_{r}")));
         assert_eq!(aperture_pads(&back, r), aperture_pads(&flipped, r), "{r}: read back");
@@ -330,4 +394,129 @@ fn kicad_cli_finds_the_footprints_the_librarys_placed_after_ctrl_e_and_after_an_
     step(&dir, Cmd::ExchangeFootprints { references: all.iter().map(|r| r.to_string()).collect(), footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
     let found = library_differences(&dir, &all);
     assert!(found.is_empty(), "Update Footprint from Library: {found:#?}");
+}
+
+/// The copy's pads keep their uuids through Ctrl+E and Update Footprint on Board, and no two pads of the board share one: a copper pad numbered `""` added in the copy
+/// (a fiducial, a mounting pad) is no pad on no copper's place (`pad:#1`), and the pads on no copper left after one is deleted keep theirs (`fixUuid`).
+#[test]
+fn ctrl_e_and_update_footprint_on_board_keep_every_pads_uuid_and_give_none_twice() {
+    let dir = board("uuids_library");
+    let before = pcb(&dir);
+    assert_unique_pad_uuids(&before, "placed");
+    for r in ["Q1", "Q2"] {
+        let kept = aperture_uuids(&before, r);
+        assert_eq!(kept.len(), 9);
+        // a copper pad numbered "" added in the copy
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+        let key = BoardFootprintCopy::key_of(r);
+        let (_, design, _) = load(&dir).unwrap();
+        let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+        let mut pad = copy.pads.iter().find(|p| p.number == "1").unwrap().clone();
+        pad.number = String::new();
+        pad.at = Point { x: mm(0.0), y: mm(3.5) };
+        pad.layers = vec!["F.Cu".into()];
+        step(&dir, Cmd::AddPad { footprint: key.clone(), pad }, false, "test").unwrap();
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key.clone() }), false, "test").unwrap();
+        let after = pcb(&dir);
+        assert_unique_pad_uuids(&after, &format!("{r}: a copper pad numbered \"\" added"));
+        assert_eq!(aperture_uuids(&after, r).iter().filter(|u| kept.contains(u)).count(), 9, "{r}: the pads on no copper keep their uuids: {:?} vs {kept:?}", aperture_uuids(&after, r));
+    }
+}
+
+/// A paste window deleted in Ctrl+E's copy: the other pads on no copper keep their uuids on the board (`fixUuid`), on the front and the back.
+#[test]
+fn a_paste_window_deleted_in_ctrl_e_leaves_the_others_their_uuids() {
+    let dir = board("uuids_deleted");
+    let before = pcb(&dir);
+    for r in ["Q1", "Q2"] {
+        let kept = aperture_uuids(&before, r);
+        let key = BoardFootprintCopy::key_of(r);
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+        let (_, design, _) = load(&dir).unwrap();
+        let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+        let window = copy.pads.iter().filter(|p| p.layers == ["F.Paste"]).nth(2).unwrap().id.clone();
+        step(&dir, Cmd::DeletePad { footprint: key.clone(), id: window }, false, "test").unwrap();
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+        let after = pcb(&dir);
+        assert_unique_pad_uuids(&after, &format!("{r}: a paste window deleted"));
+        let now = aperture_uuids(&after, r);
+        assert_eq!((now.len(), now.iter().filter(|u| kept.contains(u)).count()), (8, 8), "{r}: the other eight keep their uuids: {now:?} vs {kept:?}");
+    }
+}
+
+/// `text` with the first paste window of `reference` on the drain's net (a board file may give a pad on no copper a net); that pad's uuid and the net's name.
+fn with_net_on_a_window(text: &str, reference: &str) -> (String, String, String) {
+    let b = block(text, reference);
+    let drain = b.lines().map(str::trim).find(|l| l.starts_with("(pad \"5\" ")).unwrap();
+    let net = drain[drain.find("(net ").unwrap()..].split(')').next().unwrap().to_string() + ")";
+    let name = net.split('"').nth(1).unwrap().to_string();
+    let window = b.lines().map(str::trim).find(|l| l.starts_with("(pad \"\" ") && l.contains("F.Paste") || l.starts_with("(pad \"\" ") && l.contains("B.Paste")).unwrap();
+    let uuid = window.split("(uuid \"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let netted = window.replace(" (uuid ", &format!(" {net} (uuid "));
+    (text.replacen(window, &netted, 1), uuid, name)
+}
+
+/// A board file's pads on no copper keep their uuids and nets through a flip (`FOOTPRINT::Flip` keeps both) and through Ctrl+E and Update Footprint on Board
+/// (`fixUuid`; `ExchangeFootprint` gives the new pad the net of the old pad it matches), on the front and the back; no two pads share a uuid.
+#[test]
+fn a_board_files_aperture_pads_keep_their_uuids_and_nets_through_a_flip_and_ctrl_e() {
+    let (text, u1, n1) = with_net_on_a_window(&pcb(&board("netted_src")), "Q1");
+    let (text, u2, n2) = with_net_on_a_window(&text, "Q2");
+    let dir = imported(&text, "netted");
+    let before = pcb(&dir);
+    assert_unique_pad_uuids(&before, "read");
+    let has_net = |t: &str, u: &str, n: &str| t.lines().any(|l| l.contains(&format!("(uuid \"{u}\")")) && l.contains(&format!("\"{n}\")")));
+    assert!(has_net(&before, &u1, &n1) && has_net(&before, &u2, &n2), "the windows' nets as read");
+    let kept = [("Q1", aperture_uuids(&before, "Q1")), ("Q2", aperture_uuids(&before, "Q2"))];
+    for r in ["Q1", "Q2"] {
+        step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+    }
+    let flipped = pcb(&dir);
+    assert_unique_pad_uuids(&flipped, "flipped");
+    for (r, k) in &kept {
+        assert_eq!(&aperture_uuids(&flipped, r), k, "{r}: flipped, the same uuids");
+    }
+    assert!(has_net(&flipped, &u1, &n1) && has_net(&flipped, &u2, &n2), "flipped, the windows keep their nets");
+    // Ctrl+E and Update Footprint on Board, a window (not the netted one) deleted, on the flipped footprints
+    for r in ["Q1", "Q2"] {
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+        let key = BoardFootprintCopy::key_of(r);
+        let (_, design, _) = load(&dir).unwrap();
+        let copy = design.footprint_library.as_ref().unwrap().by_name(&key).unwrap().clone();
+        let window = copy.pads.iter().filter(|p| p.layers == ["F.Paste"]).nth(3).unwrap().id.clone();
+        step(&dir, Cmd::DeletePad { footprint: key.clone(), id: window }, false, "test").unwrap();
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: key }), false, "test").unwrap();
+    }
+    let saved = pcb(&dir);
+    assert_unique_pad_uuids(&saved, "Ctrl+E, a window deleted, saved");
+    for (r, k) in &kept {
+        let now = aperture_uuids(&saved, r);
+        assert_eq!((now.len(), now.iter().filter(|u| k.contains(u)).count()), (8, 8), "{r}: the other eight keep their uuids: {now:?}");
+    }
+    assert!(has_net(&saved, &u1, &n1) && has_net(&saved, &u2, &n2), "saved, the windows keep their nets:\n{}", block(&saved, "Q1"));
+    // and read back, the same
+    let back = pcb(&imported(&saved, "netted_back"));
+    for (r, _) in &kept {
+        assert_eq!(aperture_uuids(&back, r), aperture_uuids(&saved, r), "{r}: read back");
+    }
+    assert!(has_net(&back, &u1, &n1) && has_net(&back, &u2, &n2), "read back, the nets");
+}
+
+/// Every way a footprint's pads on no copper get a uuid gives each its own: three parts updated from one library footprint (the library file's uuids are no part's,
+/// `loadFootprint`), and a duplicate of a footprint updated from the library, of one read from a board file and of one Update Footprint on Board saved
+/// (`FOOTPRINT::Duplicate` gives every child a new uuid).
+#[test]
+fn no_two_pads_share_a_uuid_after_an_update_a_duplicate_or_a_save() {
+    let dir = board("uuids_duplicate");
+    step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "Q3".into() }), false, "test").unwrap();
+    step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: BoardFootprintCopy::key_of("Q3") }), false, "test").unwrap();
+    step(&dir, Cmd::ExchangeFootprints { references: vec!["Q1".into(), "Q2".into()], footprint: None, options: ExchangeOptions::update(), library: Default::default(), library_items: Default::default() }, false, "test").unwrap();
+    assert_unique_pad_uuids(&pcb(&dir), "updated");
+    step(&dir, Cmd::Duplicate { ids: vec!["Q1".into(), "Q3".into()] }, false, "test").unwrap();
+    let text = pcb(&dir);
+    assert_eq!(pad_uuids(&text).len(), 5 * 14, "five footprints of fourteen pads");
+    assert_unique_pad_uuids(&text, "Q1 (updated) and Q3 (saved) duplicated");
+    let dir = imported(&pcb(&board("uuids_duplicate_file_src")), "uuids_duplicate_file");
+    step(&dir, Cmd::Duplicate { ids: vec!["Q2".into()] }, false, "test").unwrap();
+    assert_unique_pad_uuids(&pcb(&dir), "a board file's footprint duplicated");
 }
