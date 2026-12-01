@@ -710,6 +710,7 @@ pub(crate) fn library_facts(root: &[Sexpr]) -> eda_model::footprint::LibraryFoot
         zone_connection: sexpr::find(root, "zone_connect").and_then(|z| sexpr::num(z, 1)).and_then(|v| crate::zone_connection_from_file(v as i64)),
         no_courtyard: false,
         pads: Vec::new(),
+        aperture_pads: Vec::new(),
     }
 }
 

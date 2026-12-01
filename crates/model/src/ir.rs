@@ -3135,6 +3135,14 @@ pub struct PadMaskInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "crate::units::de")]
     pub solder_mask_margin: Option<Nm>,
+    /// `(solder_paste_margin ..)` and `(solder_paste_margin_ratio ..)`: the pad's own paste margin overrides (`PAD::GetLocalSolderPasteMargin`, `..Ratio`; pre-9.0
+    /// files: 0 inherits, `parsePAD`). `None` inherits. The writer gives a library footprint's pad these ([`crate::footprint::LibraryFootprintFacts::pads`]: the board's
+    /// footprint is the library's clone); a board file's pad has them in its edit. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::units::de")]
+    pub solder_paste_margin: Option<Nm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solder_paste_margin_ratio: Option<f64>,
     /// `(tenting ..)` per outer side (`PADSTACK::*OuterLayers().has_solder_mask`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tent_front: Option<bool>,
@@ -4361,6 +4369,7 @@ impl LibraryFootprint {
                 no_courtyard: self.attributes.allow_missing_courtyard && self.courtyard.is_none() && !self.graphics.iter().any(|g| matches!(g.layer(), "F.CrtYd" | "B.CrtYd")),
                 // the pads' layer sets stay what the writer gives each pad's kind, as before
                 pads: Vec::new(),
+                aperture_pads: Vec::new(),
             })),
         }
     }

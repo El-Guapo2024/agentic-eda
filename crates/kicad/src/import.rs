@@ -2840,6 +2840,14 @@ pub(crate) fn pad_mask_info(pad: &[Sexpr], copper: &[String], file_version: i64,
         let m = mm_to_nm(m);
         info.solder_mask_margin = if file_version <= 20240201 && m == Nm::ZERO { None } else { Some(m) };
     }
+    // `parsePAD`'s `T_solder_paste_margin`, `T_solder_paste_margin_ratio`: "In pre-9.0 files "0" meant inherit."
+    if let Some(m) = sexpr::find(pad, "solder_paste_margin").and_then(|f| sexpr::num(f, 1)) {
+        let m = mm_to_nm(m);
+        info.solder_paste_margin = if file_version <= 20240201 && m == Nm::ZERO { None } else { Some(m) };
+    }
+    if let Some(r) = sexpr::find(pad, "solder_paste_margin_ratio").and_then(|f| sexpr::num(f, 1)) {
+        info.solder_paste_margin_ratio = if file_version <= 20240201 && r == 0.0 { None } else { Some(r) };
+    }
     if let Some(t) = sexpr::find(pad, "tenting") {
         let (f, b) = front_back_opt_bool(t);
         info.tent_front = f;
@@ -2905,6 +2913,22 @@ fn layerless_hole(pad: &[Sexpr], fp_side: Side, fp_rot: u32, file_version: i64, 
         !(file_version <= 20240201 && matches!(sexpr::tag(l), Some("solder_mask_margin") | Some("solder_paste_margin") | Some("solder_paste_margin_ratio")) && sexpr::num(l, 1) == Some(0.0))
     }).map(|l| sexpr::to_text(&Sexpr::List(l.to_vec()))).collect();
     Some(eda_model::ir::FootprintHole { pad: p, clearance, layers, tokens })
+}
+
+/// A library footprint's pad on no copper layer (`PAD::IsAperturePad`), as [`eda_model::footprint::AperturePad`] holds it: its geometry read as every pad's is
+/// ([`parse_pad_geometry_opt`], a top-side footprint at no turn), its layers expanded, its other tokens as the file has them. `None` for a pad with copper, one with no
+/// `(layers ..)` (both are copper pads to [`parse_pad_geometry`]) or one this reader cannot place.
+pub(crate) fn aperture_pad(pad: &[Sexpr]) -> Option<eda_model::footprint::AperturePad> {
+    let names: Vec<&str> = sexpr::find(pad, "layers")?.iter().skip(1).filter_map(Sexpr::text).collect();
+    if names.is_empty() || names.iter().any(|l| *l == "*.Cu" || l.ends_with(".Cu")) {
+        return None;
+    }
+    let p = parse_pad_geometry_opt(pad, Side::Top, 0, &mut ImportNotes::default(), true)?;
+    let layers = expand_layer_names(&names, &[]);
+    // what the pad's geometry, layers, net and uuid stand for; the shape's own tokens are written from the geometry (`pad_shape::write_pad_shape`)
+    const OWN: &[&str] = &["at", "size", "rect_delta", "roundrect_rratio", "chamfer_ratio", "chamfer", "drill", "layers", "net", "options", "primitives", "uuid", "tstamp"];
+    let tokens = pad.iter().skip(1).filter_map(Sexpr::as_list).filter(|l| !sexpr::tag(l).is_some_and(|t| OWN.contains(&t))).map(|l| sexpr::to_text(&Sexpr::List(l.to_vec()))).collect();
+    Some(eda_model::footprint::AperturePad { pad: p, layers, tokens })
 }
 
 /// A pad with no copper layer, as the file wrote it, its `(net ..)` taken out and named ([`eda_model::ir::FootprintAuxPad`]); `None` for a pad with copper or no

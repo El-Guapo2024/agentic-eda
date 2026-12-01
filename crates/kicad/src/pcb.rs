@@ -1324,6 +1324,42 @@ pub(crate) fn half_turn_layout(l: &mut eda_model::fp_edit::FieldLayout) {
 use eda_drc::board::{normalize180, written_half_turned};
 pub use eda_drc::board::kicad_footprint_orientation;
 
+/// A library footprint's pad on no copper layer ([`eda_model::footprint::AperturePad`], the `i`-th of its footprint) as `PCB_IO_KICAD_SEXPR::format( const PAD* )` writes it
+/// on the footprint `fp` (already in the file's frame; `turn`: the footprint is written half a turn round, [`written_half_turned`]): the number, type and shape, the
+/// place in the footprint's frame (x mirrored on the bottom, like every pad here) with the board angle (`pad_file_angle`), the size and shape tokens, the drill of a
+/// hole, the layers on the footprint's side, its other tokens, the custom shape's primitives, and a uuid of its own.
+fn write_aperture_pad(out: &mut String, ap: &eda_model::footprint::AperturePad, i: usize, fp: &FootprintInstance, turn: bool) {
+    let mut pad = ap.pad.clone();
+    if turn {
+        half_turn_pad(&mut pad);
+    }
+    let kind = match pad.kind {
+        PadKind::Smd => "smd",
+        PadKind::ThroughHole => "thru_hole",
+        PadKind::NonPlatedHole => "np_thru_hole",
+    };
+    let px = mm(if fp.side == Side::Bottom { -pad.at.0 } else { pad.at.0 });
+    let shape_text = crate::pad_shape::write_pad_shape(pad.shape, pad.roundrect_ratio, &pad.ext, fp.side);
+    write!(out, "\t\t(pad {} {kind} {} (at {px} {} {}) (size {} {})", sexpr_str(&pad.number), crate::pad_shape::shape_token(pad.shape), mm(pad.at.1), crate::pad_file_angle(fp.side, fp.rot, pad.rot), mm(pad.size.0), mm(pad.size.1)).unwrap();
+    out.push_str(&shape_text.delta);
+    out.push_str(&shape_text.corners);
+    // `(drill D)` / `(drill oval W H)` with the shape's offset inside, or an SMD pad's offset alone (`format( PAD )`)
+    let offset = shape_text.offset.map(|(ox, oy)| format!(" (offset {} {})", mm(ox), mm(oy))).unwrap_or_default();
+    match (pad.drill, pad.drill_slot) {
+        (Some(d), _) => write!(out, " (drill {}{offset})", mm(d)).unwrap(),
+        (None, Some((w, h))) => write!(out, " (drill oval {} {}{offset})", mm(w), mm(h)).unwrap(),
+        (None, None) if !offset.is_empty() => write!(out, " (drill{offset})").unwrap(),
+        (None, None) => {}
+    }
+    write!(out, " {}", crate::fp_art_io::pad_layers_token(&[], &ap.layers, fp.side)).unwrap();
+    for token in &ap.tokens {
+        write!(out, " {token}").unwrap();
+    }
+    out.push_str(&shape_text.custom);
+    let uuid = crate::duid_for(&format!("aperture:{}:{i}:{}:{}", fp.id, ap.pad.at.0, ap.pad.at.1), &format!("{}.aperture{i}", fp.id));
+    writeln!(out, " (uuid \"{uuid}\"))").unwrap();
+}
+
 /// One footprint; returns the uuid it was written with (a group's `(members ..)` names it).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_footprint(
@@ -1617,7 +1653,17 @@ pub(crate) fn write_footprint(
             *n += 1;
             *n
         };
-        let pad_extra = pad_text(extra.edit.and_then(|e| e.pad(&pad.number, nth)));
+        // The pad's margins: its edit's, else the library pad's own (`LibraryFootprintFacts::pads`, a footprint whose record holds no file form: the board's footprint
+        // is the library's clone, `format( const PAD* )` writes `GetLocalSolderMaskMargin`, `..SolderPasteMargin`, `..SolderPasteMarginRatio`).
+        let lib_pad = if record_pads.is_none() { lib_pads.and_then(|p| p.get(pad_idx)) } else { None };
+        let pad_edit_now = extra.edit.and_then(|e| e.pad(&pad.number, nth));
+        let margins = lib_pad.map(|l| eda_model::fp_edit::PadEdit {
+            solder_mask_margin: pad_edit_now.and_then(|e| e.solder_mask_margin).or(l.solder_mask_margin),
+            solder_paste_margin: pad_edit_now.and_then(|e| e.solder_paste_margin).or(l.solder_paste_margin),
+            solder_paste_margin_ratio: pad_edit_now.and_then(|e| e.solder_paste_margin_ratio).or(l.solder_paste_margin_ratio),
+            ..eda_model::fp_edit::PadEdit::none(&pad.number, nth)
+        });
+        let pad_extra = pad_text(margins.as_ref().or(pad_edit_now));
         // An edit's Pad Type over the file's: "Edge connector" (`PAD::SetAttribute( PAD_ATTRIB::CONN )`) or a plain SMD pad again (`PadEdit::connector`).
         let connector = extra.edit.and_then(|e| e.pad(&pad.number, nth)).and_then(|e| e.connector).unwrap_or(connector);
         // Our local frame is the part seen from the top; a bottom-side
@@ -1858,6 +1904,14 @@ pub(crate) fn write_footprint(
             write!(out, " (clearance {})", mm(c)).unwrap();
         }
         writeln!(out, " (uuid \"{uuid}\"))").unwrap();
+    }
+
+    // The library footprint's pads on no copper layer (`LibraryFootprintFacts::aperture_pads`: paste windows, mask openings, holes on no copper), for a footprint whose
+    // record holds no file form: KiCad's board footprint is the library's duplicate, every pad with it and each with a new uuid (`PCB_BASE_FRAME::loadFootprint`:
+    // `LoadFootprintWithOptionalNickname( aFootprintId, keepUUID )`, false outside the footprint editor), written as `format( const PAD* )` writes a pad. No net
+    // (`PAD::IsAperturePad`: `CN_LIST::Add` leaves a pad on no copper out of connectivity).
+    for (i, ap) in lib_facts.map(|l| l.aperture_pads.as_slice()).unwrap_or_default().iter().enumerate() {
+        write_aperture_pad(out, ap, i, fp, turn);
     }
 
     // The pads with no copper (`FootprintExtra::aux_pads`: the stencil's openings, mask apertures) as the file had them, while the part is on that footprint and that side;

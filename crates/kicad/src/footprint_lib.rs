@@ -89,10 +89,15 @@ pub fn parse_footprint_file(text: &str, name: &str) -> Result<Footprint, String>
     let mut pad_facts = Vec::new();
     let version = sexpr::find(root, "version").and_then(|v| sexpr::num(v, 1)).map_or(0, |v| v as i64);
     let copper = ["F.Cu".to_string(), "B.Cu".to_string()];
+    // the pads on no copper layer (paste windows, mask openings: `PAD::IsAperturePad`), which KiCad's footprint keeps with the rest (`parsePAD`) and the board's copy has
+    // (`LibraryFootprintFacts::aperture_pads`)
+    let mut aperture_pads = Vec::new();
     for pad in sexpr::find_all(root, "pad") {
         if let Some(p) = parse_pad_geometry(pad, Side::Top, 0, &mut notes) {
             pads.push(p);
             pad_facts.push(crate::import::pad_mask_info(pad, &copper, version, Side::Top));
+        } else if let Some(a) = crate::import::aperture_pad(pad) {
+            aperture_pads.push(a);
         }
     }
     if pads.is_empty() {
@@ -109,6 +114,7 @@ pub fn parse_footprint_file(text: &str, name: &str) -> Result<Footprint, String>
     let mut facts = crate::footprint_import::library_facts(root);
     facts.no_courtyard = art.courtyard.is_empty() && courtyard_outlines.is_empty() && courtyard.is_none();
     facts.pads = pad_facts;
+    facts.aperture_pads = aperture_pads;
     Ok(Footprint { name: name.to_string(), pads, courtyard, model: model_from(root), courtyard_outlines, models3d: models_from(root), art, library: Some(Box::new(facts)) })
 }
 

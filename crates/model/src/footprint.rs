@@ -460,6 +460,30 @@ pub struct LibraryFootprintFacts {
     /// [`Footprint::pads`]; empty when unknown. A net tie's pads are on `F.Cu` alone (no mask opening, no paste), and the board's copy keeps that.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pads: Vec<crate::ir::PadMaskInfo>,
+    /// The footprint's pads on no copper layer ([`AperturePad`]: the stencil windows of an exposed pad, a mask opening drawn as a pad, a hole on no copper), in file
+    /// order. Not in [`Footprint::pads`]: they take no part in connectivity, the ratsnest, routing or the schematic's pins. The writer writes them after the copper pads.
+    /// Additive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aperture_pads: Vec<AperturePad>,
+}
+
+/// A pad of a library footprint on no copper layer (`PAD::IsAperturePad`: `( m_padStack.LayerSet() & LSET::AllCuMask() ).none()`), usually numbered `""`: a paste window
+/// (`(layers "F.Paste")`), a solder mask opening (`(layers "F.Mask")`), a non-plated hole on `*.Mask` alone. KiCad keeps every pad of a footprint (`parsePAD`), copies
+/// them onto the board with it (`PCB_BASE_FRAME::loadFootprint`, `FOOTPRINT::Duplicate`) and writes them back (`PCB_IO_KICAD_SEXPR::format( const PAD* )`); the paste and
+/// mask plots make the stencil and the mask of them. Such a pad has no net and no copper (`CN_LIST::Add( PAD* )`: `if( !pad->IsOnCopperLayer() ) return`), so the
+/// model keeps it apart from the copper pads, as the board's reader keeps a board file's (`FootprintExtra::aux_pads`, `holes`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AperturePad {
+    /// Its geometry, in the footprint's own frame as a top-side library footprint has it: number, type, shape (custom primitives among it), place, size, drill.
+    pub pad: Pad,
+    /// Its `(layers ..)`, wildcards expanded (`*.Mask` is `F.Mask` and `B.Mask`), named as for a top-side footprint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
+    /// Its other tokens as the file wrote them, in file order (its margins, `(pintype ..)`, `(clearance ..)`, ..), without what [`Self::pad`] and [`Self::layers`]
+    /// hold and the net and uuid (the board's footprint gets new ones, `FOOTPRINT::Duplicate`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<String>,
 }
 
 impl LibraryFootprintFacts {
