@@ -1005,8 +1005,9 @@ mod tests {
         let nets = |design: &Design| build(design, &model).pads.iter().map(|p| p.net.clone()).collect::<Vec<_>>();
         assert_eq!(nets(&design), [Some("A".into()), Some("A".into()), Some("unconnected-(U1-Pad2)".into())]);
         let infos = vec![eda_model::ir::PadMaskInfo { net: Some("A".into()), ..Default::default() }, eda_model::ir::PadMaskInfo { net: Some("B".into()), ..Default::default() }, Default::default()];
+        // (a record a board file gave: the importer keeps the footprint's name, `FootprintExtra::is_board_files`)
         let mut file_read = design.clone();
-        file_read.drawings = Some(eda_model::ir::DrawingsSection { footprint_extras: vec![eda_model::ir::FootprintExtra { id: "U1".into(), pads: infos, ..Default::default() }], ..Default::default() });
+        file_read.drawings = Some(eda_model::ir::DrawingsSection { footprint_extras: vec![eda_model::ir::FootprintExtra { id: "U1".into(), source_name: "3PAD".into(), pads: infos, ..Default::default() }], ..Default::default() });
         assert_eq!(nets(&file_read), [Some("A".into()), Some("B".into()), None], "the pads' own; a footprint read from a file has no unconnected-(..) net the board makes");
     }
 }

@@ -925,7 +925,8 @@ fn an_unflashed_via_is_its_hole_on_that_layer() {
 fn a_no_net_head_is_excused_at_a_no_net_pad_of_a_net_tie() {
     let t1 = p(15.0, 10.0);
     let (mut design, model) = board(&[("T1", "TIE2", t1)], &[("GND", &["T1.2"])]);
-    design.drawings.as_mut().unwrap().footprint_extras.push(FootprintExtra { id: "T1".into(), net_tie_pad_groups: vec!["1,2".into()], ..Default::default() });
+    // (a board file's record: the importer keeps the footprint's name, `FootprintExtra::is_board_files`; a no-net pad of a file stays on no net)
+    design.drawings.as_mut().unwrap().footprint_extras.push(FootprintExtra { id: "T1".into(), source_name: "TIE2".into(), net_tie_pad_groups: vec!["1,2".into()], ..Default::default() });
     let (node, _) = eda_pns::from_ir::build_node(&design, &model);
     let r = node.rule_resolver().unwrap();
     let pad2 = node.iter().find(|(_, it)| matches!(it, eda_pns::item::Item::Solid(s) if s.source == "T1.2")).map(|(_, it)| it).unwrap();
