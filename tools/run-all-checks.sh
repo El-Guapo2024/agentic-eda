@@ -217,7 +217,7 @@ print(json.dumps({"cmd": {"op": "replace_board", "text": t[:-1] + edge + ")\n"},
             grep -q '"ok":true' <<< "$reply" ;;
         aperture-pads) # aperture-pads.check.js: Q1 on TDSON-8-1, U1 on WSON-12-1EP and U2 on a WQFN-16-1EP with thermal vias (library footprints with aperture pads), placed
             "$eda" board new "$e2e/aperture-pads-board.yaml" -o "$d" --origin 0,0 && "$eda" board place Q1 --at 10,10 -C "$d" \
-                && "$eda" board place U1 --at 20,10 -C "$d" && "$eda" board place U2 --at 5,14 -C "$d" ;;
+                && "$eda" board place U1 --at 20,10 -C "$d" && "$eda" board place U2 --at 4,4 -C "$d" ;;
         board-io) # board-io.check.js: a hand-written KiCad board read by the importer
             "$eda" import-kicad "$e2e/board-io.kicad_pcb" -o "$d" ;;
         multichannel)
