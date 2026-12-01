@@ -3,7 +3,8 @@
 // all numbered "") loads and draws, and those pads are not among the studio's pads: they have no copper and no net (`PAD::IsAperturePad`, `CN_LIST::Add( PAD* )`),
 // so they are in no pad list, take no part in the ratsnest and show as no unconnected pad. The board file the studio writes has them (the Rust tests hold that).
 // Then Ctrl+E and Update Footprint on Board with nothing edited (task-aperture-pads-2): the Footprint Editor's copy has the pads on no copper and the library pads' own
-// margins (`LoadFootprintFromBoard` clones every pad), its .kicad_mod has them, and the board has them after the save (a second Ctrl+E shows them again).
+// margins (`LoadFootprintFromBoard` clones every pad), its .kicad_mod has them, and the board has them after the save (a second Ctrl+E shows them again); the save
+// renames no net (task-aperture-pads-3: a footprint's record made by the save no longer passes the board off as one read from a KiCad file).
 // Runs on a served board with such a part (tools/run-all-checks.sh makes one from web/studio/e2e/aperture-pads-board.yaml; a copy of a real board works too).
 // run-all-checks: board=aperture-pads
 // `PLAYWRIGHT_MODULE=... node web/studio/e2e/run-check.mjs http://localhost:N/ web/studio/e2e/aperture-pads.check.js`.
@@ -75,6 +76,9 @@
     };
     const written = await boardFile();
     uniqueUuids(written, "the board file before");
+    // the nets the board file declares: a footprint saved from Ctrl+E renames none (KiCad's names of the schematic's nets, `/DRAIN`, stay)
+    const netNames = (text) => text.split("\n").filter((l) => l.startsWith("\t(net ")).map((l) => /"([^"]*)"/.exec(l)?.[1] ?? "").join("|");
+    const nets0 = netNames(written);
     for (const p of parts) {
       const want = apertures[p.footprint];
       if (want === undefined) continue;
@@ -103,6 +107,8 @@
       const m = apertureCount(after, p.ref);
       m === want ? editor.ok(`${p.ref}: after the save the board file has its ${want} pads on no copper`) : editor.fail(`${p.ref}: after the save the board file has ${m} pads on no copper, want ${want}`);
       uniqueUuids(after, `the board file after ${p.ref}'s save`);
+      const nets1 = netNames(after);
+      nets1 === nets0 ? editor.ok(`${p.ref}: after the save the nets keep their names (${nets0.split("|").length})`) : editor.fail(`${p.ref}: the save renamed nets: ${nets0} -> ${nets1}`);
     }
   } catch (e) {
     results.push({ name: "error", ok: false, notes: [`FAIL: ${e?.stack ?? e}`] });
