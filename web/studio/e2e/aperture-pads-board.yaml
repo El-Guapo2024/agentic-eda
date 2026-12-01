@@ -28,14 +28,38 @@ parts:
       - { number: "11", kind: passive }
       - { number: "12", kind: passive }
       - { number: "13", kind: passive }
+  # U2: a WQFN with thermal vias -- pad 17 is five pads (the exposed pad, a B.Cu-only pad, three plated vias), four paste windows; pin 2 on no net
+  # (its pad is on `unconnected-(U2-Pad2)`, which Ctrl+E and a save must keep)
+  - reference: U2
+    value: "WQFN part"
+    footprint: "Package_DFN_QFN:WQFN-16-1EP_3x3mm_P0.5mm_EP1.75x1.75mm_ThermalVias"
+    pins:
+      - { number: "1", kind: passive }
+      - { number: "2", kind: passive }
+      - { number: "3", kind: passive }
+      - { number: "4", kind: passive }
+      - { number: "5", kind: passive }
+      - { number: "6", kind: passive }
+      - { number: "7", kind: passive }
+      - { number: "8", kind: passive }
+      - { number: "9", kind: passive }
+      - { number: "10", kind: passive }
+      - { number: "11", kind: passive }
+      - { number: "12", kind: passive }
+      - { number: "13", kind: passive }
+      - { number: "14", kind: passive }
+      - { number: "15", kind: passive }
+      - { number: "16", kind: passive }
+      - { number: "17", kind: passive }
 nets:
-  - { name: GND, pins: [Q1.1, Q1.2, Q1.3, U1.13, U1.1, U1.12] }
+  - { name: GND, pins: [Q1.1, Q1.2, Q1.3, U1.13, U1.1, U1.12, U2.17, U2.1] }
   - { name: GATE, pins: [Q1.4, U1.2] }
   - { name: DRAIN, pins: [Q1.5, U1.3] }
   - { name: N4, pins: [U1.4, U1.5] }
   - { name: N6, pins: [U1.6, U1.7] }
   - { name: N8, pins: [U1.8, U1.9] }
   - { name: N10, pins: [U1.10, U1.11] }
+  - { name: W3, pins: [U2.3, U2.4, U2.5, U2.6, U2.7, U2.8, U2.9, U2.10, U2.11, U2.12, U2.13, U2.14, U2.15, U2.16] }
 board:
   outline:   # 30 x 20 mm (0.01 mm units)
     - { x: 0, y: 0 }

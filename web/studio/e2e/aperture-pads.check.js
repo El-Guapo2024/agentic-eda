@@ -6,6 +6,8 @@
 // margins (`LoadFootprintFromBoard` clones every pad), its .kicad_mod has them, and the board has them after the save (a second Ctrl+E shows them again); the save
 // renames no net (task-aperture-pads-3: a footprint's record made by the save no longer passes the board off as one read from a KiCad file).
 // Runs on a served board with such a part (tools/run-all-checks.sh makes one from web/studio/e2e/aperture-pads-board.yaml; a copy of a real board works too).
+// Then U2 (a WQFN with thermal vias, pad 17 partly on B.Cu alone, pin 2 on no net): the save keeps that pad on the back and pin 2's `unconnected-(U2-Pad2)`, and a
+// flip keeps every pad's uuid; every uuid of the board file stays once (task-aperture-pads-3, its fourth review).
 // run-all-checks: board=aperture-pads
 // `PLAYWRIGHT_MODULE=... node web/studio/e2e/run-check.mjs http://localhost:N/ web/studio/e2e/aperture-pads.check.js`.
 // It answers through `window.__aperturePadsCheck`: { results: [{ name, ok, notes }], done, ok, wait(ms) }.
@@ -23,7 +25,7 @@
     const canvas = await until(() => document.querySelector(".pcb-canvas-container canvas"), 60000);
     canvas ? loads.ok("the board canvas is up") : loads.fail("no board canvas");
     const st = await fetch("/api/state", { cache: "no-store" }).then((r) => r.json());
-    const parts = st.parts.filter((p) => p.placed && /TDSON-8-1|HTSSOP-28-1EP|WSON-12-1EP/.test(p.footprint ?? ""));
+    const parts = st.parts.filter((p) => p.placed && /TDSON-8-1|HTSSOP-28-1EP|WSON-12-1EP|WQFN-16-1EP/.test(p.footprint ?? ""));
     parts.length ? loads.ok(`${parts.length} parts on footprints with aperture pads: ${parts.map((p) => p.ref).join(" ")}`) : loads.fail("no part on a footprint with aperture pads");
 
     const pads = step("no aperture pad among the studio's pads");
@@ -45,7 +47,7 @@
     const editor = step("Ctrl+E and Update Footprint on Board keep the pads on no copper and the pads' margins");
     const json = (url, init) => fetch(url, { cache: "no-store", ...init }).then((r) => r.json());
     const cmd = (c) => json("/api/cmd", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cmd: c, strict: false }) });
-    const apertures = { "Package_TO_SOT_SMD:TDSON-8-1": 9, "Package_SON:WSON-12-1EP_3x3mm_P0.5mm_EP1.5x2.5mm": 4 };
+    const apertures = { "Package_TO_SOT_SMD:TDSON-8-1": 9, "Package_SON:WSON-12-1EP_3x3mm_P0.5mm_EP1.5x2.5mm": 4, "Package_DFN_QFN:WQFN-16-1EP_3x3mm_P0.5mm_EP1.75x1.75mm_ThermalVias": 4 };
     const copyOf = async (ref) => {
       const opened = await cmd({ op: "fp_editor", verb: "open_from_board", reference: ref });
       if (opened.ok === false) return { error: JSON.stringify(opened.message ?? opened) };
@@ -65,20 +67,23 @@
     };
     const padLines = (text) => text.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("(pad "));
     const apertureCount = (text, ref) => padLines(footprintText(text, ref)).filter((l) => l.startsWith('(pad "" ') && !/\(layers [^)]*\.Cu"/.test(l)).length;
+    // every `(uuid "..")` of the board file once: KiCad gives each item a uuid of its own (`fixUuid`, `KIID()`, `FOOTPRINT::Duplicate`)
     const uniqueUuids = (text, what) => {
       const seen = new Set(), dup = [];
-      for (const l of padLines(text)) {
-        const u = /\(uuid "([^"]+)"\)/.exec(l)?.[1];
-        if (u && seen.has(u)) dup.push(u);
-        if (u) seen.add(u);
+      for (const m of text.matchAll(/\(uuid "([^"]+)"\)/g)) {
+        if (seen.has(m[1])) dup.push(m[1]);
+        seen.add(m[1]);
       }
-      dup.length ? editor.fail(`${what}: pads sharing a uuid: ${dup.join(" ")}`) : editor.ok(`${what}: ${seen.size} pad uuids, each once`);
+      dup.length ? editor.fail(`${what}: items sharing a uuid: ${dup.join(" ")}`) : editor.ok(`${what}: ${seen.size} uuids, each once`);
     };
     const written = await boardFile();
     uniqueUuids(written, "the board file before");
     // the nets the board file declares: a footprint saved from Ctrl+E renames none (KiCad's names of the schematic's nets, `/DRAIN`, stay)
     const netNames = (text) => text.split("\n").filter((l) => l.startsWith("\t(net ")).map((l) => /"([^"]*)"/.exec(l)?.[1] ?? "").join("|");
     const nets0 = netNames(written);
+    // U2 (WQFN with thermal vias): its pad 17 on the back copper alone, and pin 2's pad on a net of its own (`unconnected-(U2-Pad2)`), through the save below
+    const backOnly = (text, ref, layer) => padLines(footprintText(text, ref)).filter((l) => l.includes(`(layers "${layer}")`)).length;
+    const pin2Net = (text, ref) => /\(net (?:\d+ )?"([^"]*)"\)/.exec(padLines(footprintText(text, ref)).find((l) => l.startsWith('(pad "2" ')) ?? "")?.[1] ?? "";
     for (const p of parts) {
       const want = apertures[p.footprint];
       if (want === undefined) continue;
@@ -107,8 +112,32 @@
       const m = apertureCount(after, p.ref);
       m === want ? editor.ok(`${p.ref}: after the save the board file has its ${want} pads on no copper`) : editor.fail(`${p.ref}: after the save the board file has ${m} pads on no copper, want ${want}`);
       uniqueUuids(after, `the board file after ${p.ref}'s save`);
+      if (/WQFN/.test(p.footprint)) {
+        const b0 = backOnly(written, p.ref, "B.Cu"), b1 = backOnly(after, p.ref, "B.Cu");
+        b0 === 1 && b1 === 1 ? editor.ok(`${p.ref}: its pad on B.Cu alone stays on B.Cu`) : editor.fail(`${p.ref}: pads on B.Cu alone before ${b0}, after ${b1}`);
+        const n0 = pin2Net(written, p.ref), n1 = pin2Net(after, p.ref);
+        n0.startsWith("unconnected-(") && n1 === n0 ? editor.ok(`${p.ref}: pad 2 keeps ${n0}`) : editor.fail(`${p.ref}: pad 2's net ${n0} -> ${n1}`);
+      }
       const nets1 = netNames(after);
       nets1 === nets0 ? editor.ok(`${p.ref}: after the save the nets keep their names (${nets0.split("|").length})`) : editor.fail(`${p.ref}: the save renamed nets: ${nets0} -> ${nets1}`);
+    }
+
+    // a flip keeps every child's uuid (`FOOTPRINT::Flip`), and puts the pad on B.Cu alone on F.Cu
+    const flip = step("a flip of U2 keeps its pads' uuids and turns its pad on B.Cu alone over");
+    const u2 = parts.find((p) => p.ref === "U2");
+    if (!u2) flip.fail("no U2 on this board");
+    else {
+      const padUuids = (text) => padLines(footprintText(text, "U2")).map((l) => /\(uuid "([^"]+)"\)/.exec(l)?.[1]).filter(Boolean).sort().join(" ");
+      const before = await boardFile();
+      const flipped = await cmd({ op: "flip", part: "U2" });
+      flipped.ok !== false ? flip.ok("flipped") : flip.fail(`flip: ${JSON.stringify(flipped.message ?? flipped)}`);
+      const after = await boardFile();
+      padUuids(after) === padUuids(before) ? flip.ok(`U2's ${padUuids(after).split(" ").length} pad uuids kept`) : flip.fail(`U2's pad uuids changed: ${padUuids(before)} -> ${padUuids(after)}`);
+      backOnly(after, "U2", "F.Cu") === 1 ? flip.ok("its pad on B.Cu alone is on F.Cu alone") : flip.fail(`pads on F.Cu alone after the flip: ${backOnly(after, "U2", "F.Cu")}`);
+      const seen = new Set(), dup = [];
+      for (const m of after.matchAll(/\(uuid "([^"]+)"\)/g)) { if (seen.has(m[1])) dup.push(m[1]); seen.add(m[1]); }
+      dup.length ? flip.fail(`items sharing a uuid after the flip: ${dup.join(" ")}`) : flip.ok(`${seen.size} uuids, each once`);
+      netNames(after) === nets0 ? flip.ok("the nets keep their names") : flip.fail("the flip renamed nets");
     }
   } catch (e) {
     results.push({ name: "error", ok: false, notes: [`FAIL: ${e?.stack ?? e}`] });
