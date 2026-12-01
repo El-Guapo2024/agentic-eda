@@ -516,7 +516,8 @@ fn copper_uuids(text: &str, reference: &str) -> Vec<String> {
 }
 
 /// D: a board file's footprint keeps every copper pad's uuid through Ctrl+E and Update Footprint on Board and a flip after it (`fixUuid`; `FOOTPRINT::Flip` keeps each
-/// child's uuid), on the front and the back, and the board written twice is the same.
+/// child's uuid), on the front and the back, and the board written twice is the same; and through a flip alone and a flip then a save (a back footprint is written
+/// half a turn round: the uuid was made from the pad's place in that frame, so a flip to the front gave it another).
 #[test]
 fn a_board_files_copper_pads_keep_their_uuids_through_ctrl_e_a_save_and_a_flip() {
     let dir = imported(&pcb(&board("copper_uuids_src")), "copper_uuids");
@@ -542,6 +543,26 @@ fn a_board_files_copper_pads_keep_their_uuids_through_ctrl_e_a_save_and_a_flip()
         assert_eq!(a, b, "{r}: saved and flipped");
     }
     assert_unique_pad_uuids(&flipped, "saved and flipped");
+    // the other order, and a flip alone, from the file as read
+    for (name, save_after) in [("flip_alone", false), ("flip_then_save", true)] {
+        let dir = imported(&pcb(&board(&format!("copper_uuids_{name}_src"))), &format!("copper_uuids_{name}"));
+        let before = pcb(&dir);
+        for r in ["Q1", "Q2"] {
+            step(&dir, Cmd::Flip { part: r.into() }, false, "test").unwrap();
+            if save_after {
+                step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+                step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: BoardFootprintCopy::key_of(r) }), false, "test").unwrap();
+            }
+        }
+        let after = pcb(&dir);
+        assert_eq!(pcb(&dir), after, "{name}: written again, the same");
+        for r in ["Q1", "Q2"] {
+            let (mut a, mut b) = (copper_uuids(&after, r), copper_uuids(&before, r));
+            a.sort();
+            b.sort();
+            assert_eq!(a, b, "{name}: {r}'s copper pads keep their uuids");
+        }
+    }
 }
 
 /// G: Update Footprint from Library (pads matched as `matchItemsBySimilarity<PAD>` matches them) leaves a board file's pads on no copper their uuids, front and back,
