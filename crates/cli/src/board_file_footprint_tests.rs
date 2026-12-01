@@ -8,19 +8,28 @@ use eda_ops::fp_editor::FpEditorCmd;
 use eda_ops::Cmd;
 use std::path::{Path, PathBuf};
 
-/// The file `rel` of KiCad's source tree: under `KICAD_SRC_DIR`, else under a `~/src/kicad-src-*` that has it (a tree checked out without its demos has no
-/// `demos/`), when one is there.
+/// The file `rel` of KiCad's source tree: when `KICAD_SRC_DIR`, `KICAD10_SRC_DIR` or `KICAD_QA_DATA` (for `qa/data/..`) is set, under one of them -- and a failure,
+/// not a skip, when it is under none (the gate sets them: a test that found nothing must not pass; a tree checked out without its demos has no `demos/`, the
+/// gate's `KICAD10_SRC_DIR` has them); with none set, under a `~/src/kicad-src-*` that has it, `None` (skipped) when none does.
 fn kicad_file(rel: &str) -> Option<PathBuf> {
-    let mut roots: Vec<PathBuf> = std::env::var_os("KICAD_SRC_DIR").map(PathBuf::from).into_iter().collect();
+    let set: Vec<PathBuf> = ["KICAD_SRC_DIR", "KICAD10_SRC_DIR"].iter().filter_map(|v| std::env::var_os(v)).map(PathBuf::from).map(|r| r.join(rel)).chain(
+        std::env::var_os("KICAD_QA_DATA").map(PathBuf::from).and_then(|q| rel.strip_prefix("qa/data/").map(|r| q.join(r))),
+    ).collect();
+    let configured = ["KICAD_SRC_DIR", "KICAD10_SRC_DIR", "KICAD_QA_DATA"].iter().any(|v| std::env::var_os(v).is_some());
     let src = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("src");
-    roots.push(src.join("kicad-src-8303b2ad"));
     let mut others: Vec<PathBuf> = std::fs::read_dir(&src).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("kicad-src-"))).collect();
     others.sort();
-    roots.extend(others);
-    roots.into_iter().map(|r| r.join(rel)).find(|p| p.is_file())
+    if configured {
+        let found = set.iter().find(|p| p.is_file()).cloned();
+        assert!(found.is_some(), "{rel} is under none of KICAD_SRC_DIR, KICAD10_SRC_DIR, KICAD_QA_DATA: {set:?}");
+        return found;
+    }
+    let found = others.into_iter().map(|r| r.join(rel)).find(|p| p.is_file());
+    found
 }
 
-/// A board directory read from KiCad's file `rel` (under its source tree), as File > Open of a KiCad board makes it; `None` (the test skipped) without the tree.
+/// A board directory read from KiCad's file `rel` (under its source tree), as File > Open of a KiCad board makes it; `None` (the test skipped) without the tree
+/// and with no variable naming one.
 fn imported_kicad(rel: &str, name: &str) -> Option<PathBuf> {
     let Some(src) = kicad_file(rel) else {
         eprintln!("skipped: {rel} not found (set KICAD_SRC_DIR)");
@@ -253,4 +262,31 @@ fn duplicate_and_paste_of_a_board_files_footprint_repeat_no_uuid() {
     let pasted = pcb(&dir);
     assert_eq!(references(&pasted).len(), references(&before).len() + 3);
     assert_eq!(repeated_uuids(&pasted), [], "C1 and R1 pasted");
+}
+
+/// Ctrl+E then Update Footprint on Board with no edit keeps every pad's net, a pin on no net of the schematic's too (its `unconnected-(U1-Pad2)`, which the board
+/// writes for it): `ExchangeFootprint` gives each new pad the old pad's net (`newPad->SetNetCode( oldPad->GetNetCode() )`). A WQFN with thermal vias: pad 17 is
+/// five pads, one of them on the back copper alone.
+#[test]
+fn ctrl_e_and_save_keep_an_unconnected_pins_net() {
+    let dir = super::tests::scratch("board_file_fp_unconnected_pin");
+    let yaml = dir.join("wqfn.yaml");
+    let pins: String = (1..=17).map(|n| format!("      - {{ number: \"{n}\", kind: passive }}\n")).collect();
+    std::fs::write(
+        &yaml,
+        format!(
+            "parts:\n  - reference: U1\n    value: \"WQFN part\"\n    footprint: \"Package_DFN_QFN:WQFN-16-1EP_3x3mm_P0.5mm_EP1.75x1.75mm_ThermalVias\"\n    pins:\n{pins}nets:\n  - {{ name: GND, pins: [U1.17, U1.1] }}\n  - {{ name: A, pins: [U1.3, U1.4] }}\nboard:\n  outline:\n    - {{ x: 0, y: 0 }}\n    - {{ x: 3000, y: 0 }}\n    - {{ x: 3000, y: 2000 }}\n    - {{ x: 0, y: 2000 }}\n"
+        ),
+    )
+    .unwrap();
+    let dir = new_board(&yaml, "unconnected_pin", &[("U1", "6,4")]);
+    let pad_net = |t: &str, n: &str| -> Vec<String> { pad_lines(block(t, "U1")).into_iter().filter(|l| l.starts_with(&format!("(pad \"{n}\" "))).map(|l| l.split("(net ").nth(1).map(|r| r.split("\")").next().unwrap().to_string()).unwrap_or_default()).collect() };
+    let before = pcb(&dir);
+    assert!(pad_net(&before, "2")[0].contains("unconnected-(U1-Pad2)"), "{:?}", pad_net(&before, "2"));
+    ctrl_e_and_save(&dir, "U1");
+    let after = pcb(&dir);
+    for n in ["1", "2", "3", "17"] {
+        assert_eq!(pad_net(&after, n), pad_net(&before, n), "pad {n}'s net");
+    }
+    assert_eq!(net_names(&after), net_names(&before), "the board's nets");
 }

@@ -718,3 +718,68 @@ fn no_two_pads_share_a_uuid_after_an_update_a_duplicate_or_a_save() {
     step(&dir, Cmd::Duplicate { ids: vec!["Q2".into()] }, false, "test").unwrap();
     assert_unique_pad_uuids(&pcb(&dir), "a board file's footprint duplicated");
 }
+
+/// The uuid every board written before task-aperture-pads-3 gave the copper pad `number` (its `k`-th... the pads here have distinct numbers) of the back footprint
+/// `reference` made here: made from its place in the frame the footprint is written in, half a turn from its own (`pcb::write_footprint`'s `turn`).
+fn old_back_pad_uuid(reference: &str, number: &str, at: (eda_model::ir::Nm, eda_model::ir::Nm)) -> String {
+    eda_kicad::uuid_from_seed(&format!("pad:{reference}:{number}:{}:{}", -at.0, -at.1))
+}
+
+/// A saved DRC exclusion names a pad by the uuid the board file gave it (`DrcExclusion::items`, matched by uuid alone): the pads of a back footprint keep the
+/// uuids every earlier build wrote (f56edc9f's seed), so an exclusion saved then still matches -- written now, flipped (`FOOTPRINT::Flip` keeps them) and back.
+#[test]
+fn a_back_footprints_pads_keep_the_uuids_a_saved_drc_exclusion_names() {
+    let dir = board("exclusion_uuids");
+    let (_, _, model) = load(&dir).unwrap();
+    let lib_pads: Vec<(String, (eda_model::ir::Nm, eda_model::ir::Nm))> = model.footprint_of(model.part("Q3").unwrap()).unwrap().pads.iter().map(|p| (p.number.clone(), p.at)).collect();
+    let want: Vec<(String, String)> = lib_pads.iter().map(|(n, at)| (n.clone(), old_back_pad_uuid("Q3", n, *at))).collect();
+    let pad_uuid = |t: &str, n: &str| pad_line(t, "Q3", n).split("(uuid \"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let exclusion = eda_model::ir::DrcExclusion { check: "clearance".into(), items: vec![want[0].1.clone()], ids: vec![format!("Q3.{}", want[0].0)], positions_nm: vec![], comment: String::new() };
+    let check = |t: &str, what: &str| {
+        for (n, u) in &want {
+            assert_eq!(&pad_uuid(t, n), u, "{what}: Q3.{n} has the uuid boards were written with");
+        }
+        assert!(exclusion.matches("clearance", &[pad_uuid(t, &want[0].0)]), "{what}: the saved exclusion still matches");
+    };
+    check(&pcb(&dir), "written");
+    step(&dir, Cmd::Flip { part: "Q3".into() }, false, "test").unwrap();
+    check(&pcb(&dir), "flipped to the front");
+    step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: "Q3".into() }), false, "test").unwrap();
+    step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: BoardFootprintCopy::key_of("Q3") }), false, "test").unwrap();
+    check(&pcb(&dir), "flipped, Ctrl+E and saved");
+    step(&dir, Cmd::Flip { part: "Q3".into() }, false, "test").unwrap();
+    check(&pcb(&dir), "flipped back");
+    assert_unique_pad_uuids(&pcb(&dir), "flipped back");
+}
+
+/// A board file's mask-only non-plated hole (`FootprintExtra::holes`) on a back footprint keeps its uuid through a flip, as its pads do.
+#[test]
+fn a_back_footprints_mask_only_hole_keeps_its_uuid_through_a_flip() {
+    let hole = "(pad \"\" np_thru_hole circle (at 0 3.2) (size 1 1) (drill 1) (layers \"*.Mask\") (uuid \"00000000-0000-0000-0000-0000000000cc\"))";
+    let dir = imported(&with_pad_before_the_windows(&pcb(&board("hole_flip_src")), "Q2", hole), "hole_flip");
+    let hole_uuid = |t: &str| block(t, "Q2").lines().map(str::trim).find(|l| l.contains("np_thru_hole")).unwrap_or_else(|| panic!("{}", block(t, "Q2"))).split("(uuid \"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let before = hole_uuid(&pcb(&dir));
+    step(&dir, Cmd::Flip { part: "Q2".into() }, false, "test").unwrap();
+    assert_eq!(hole_uuid(&pcb(&dir)), before, "flipped to the front");
+    step(&dir, Cmd::Flip { part: "Q2".into() }, false, "test").unwrap();
+    assert_eq!(hole_uuid(&pcb(&dir)), before, "flipped back");
+}
+
+/// H: a pad the reader cannot place written `(at x y)` with no angle, on a turned footprint flipped: it gets the angle the footprint's new orientation gives it --
+/// the one a pad the reader can place, written alike (`(at x y)`, angle 0 on the board), gets.
+#[test]
+fn a_pad_that_cannot_be_placed_and_has_no_angle_gets_one_with_a_flip() {
+    let odd = "(pad \"\" smd rect (at 1.5 2) (layers \"B.Paste\") (uuid \"00000000-0000-0000-0000-0000000000dd\"))";
+    let twin = "(pad \"\" smd rect (at 1.7 2.4) (size 0.2 0.2) (layers \"B.Paste\") (uuid \"00000000-0000-0000-0000-0000000000ee\"))";
+    let src = with_pad_before_the_windows(&with_pad_before_the_windows(&pcb(&board("unplaced_angle_src")), "Q2", odd), "Q2", twin);
+    let dir = imported(&src, "unplaced_angle");
+    step(&dir, Cmd::Flip { part: "Q2".into() }, false, "test").unwrap();
+    let text = pcb(&dir);
+    let b = block(&text, "Q2");
+    let line = |u: &str| b.lines().map(str::trim).find(|l| l.contains(u)).unwrap().to_string();
+    let angle = |l: &str| nums(l, "at").get(2).copied().map(|a| (a.rem_euclid(360.0) * 1000.0).round() as i64);
+    let (odd, twin) = (line("0000000000dd"), line("0000000000ee"));
+    assert!(odd.contains("(layers \"F.Paste\")"), "{odd}");
+    assert!(angle(&odd).is_some(), "flipped, it has an angle: {odd}");
+    assert_eq!(angle(&odd), angle(&twin), "the angle a placed pad written alike gets: {odd} / {twin}");
+}
