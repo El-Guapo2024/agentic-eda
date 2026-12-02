@@ -203,7 +203,7 @@ impl FromToCache {
             if it.class != Class::Pad {
                 continue;
             }
-            let reference = it.footprint.as_ref().map(|f| f.reference.clone()).unwrap_or_default();
+            let reference = it.footprint.as_ref().map(|f| f.shown_reference().to_string()).unwrap_or_default();
             let number = match it.prop("Pad Number") {
                 Some(crate::rule_item::Prop::Str(n)) => n.clone(),
                 _ => String::new(),

@@ -1512,6 +1512,12 @@ mod footprint_facts_tests {
         assert!(holds(&rb, "A.getField('Reference') == 'R1'", &r5), "{:?}", r5.footprint.as_ref().unwrap().fields);
         assert!(holds(&rb, "A.Reference == 'R1'", &r5));
         assert!(holds(&rb, "A.getField('Value') == '10k'", &r5));
+        // its pads see the same reference: `A.Reference` of a pad, `memberOfFootprint` (KiCad tests `GetReference()`)
+        let pads: Vec<Rc<RuleItem>> = (0..board.pads.len()).filter_map(|i| rb.pad_item_at(i)).collect();
+        let pad = pads.iter().find(|p| p.footprint.as_ref().is_some_and(|f| f.reference == "R5")).unwrap().clone();
+        assert!(holds(&rb, "A.Reference == 'R1'", &pad));
+        assert!(holds(&rb, "A.memberOfFootprint('R1')", &pad));
+        assert!(!holds(&rb, "A.memberOfFootprint('R5')", &pad));
         let r6 = rb.footprint_item("R6").unwrap();
         assert!(holds(&rb, "A.getField('Value') == 'R6'", &r6), "{:?}", r6.footprint.as_ref().unwrap().fields);
         assert!(holds(&rb, "A.Value == 'R6'", &r6));

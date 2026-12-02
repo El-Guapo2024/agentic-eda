@@ -85,6 +85,14 @@ pub struct FootprintFacts {
     pub classes: Vec<String>,
 }
 
+impl FootprintFacts {
+    /// `FOOTPRINT::GetReference()`: the Reference field's text as the board writes it (a pasted copy that kept its original reference shows that one), else the
+    /// footprint's id. `reference` stays the footprint's id, the key its facts are found by.
+    pub fn shown_reference(&self) -> &str {
+        self.fields.iter().find(|(n, _)| n == "Reference").map_or(self.reference.as_str(), |(_, t)| t.as_str())
+    }
+}
+
 /// The local settings an item overrides the rules with (`GetClearanceOverrides`, `GetZoneConnectionOverrides`, `GetLocalThermalGapOverride`,
 /// `GetLocalSpokeWidthOverride`, `GetLocalSolderMaskMargin`, `GetLocalSolderPasteMargin(Ratio)`): the value and where it comes from ("pad", "footprint R1", "zone").
 /// Lengths are nanometres.

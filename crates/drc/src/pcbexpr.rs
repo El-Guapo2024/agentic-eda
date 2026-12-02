@@ -640,7 +640,7 @@ impl VarRef {
 /// The properties of a footprint that a pad or a graphic of it can be asked for (`Reference`, `Value`, `Library Link`).
 fn footprint_prop(fp: &FootprintFacts, name: &str) -> Option<Prop> {
     match name.to_lowercase().as_str() {
-        "reference" => Some(Prop::Str(fp.reference.clone())),
+        "reference" => Some(Prop::Str(fp.shown_reference().to_string())),
         "library link" => Some(Prop::Str(fp.fpid.clone())),
         "value" => fp.fields.iter().find(|(n, _)| n == "Value").map(|(_, t)| Prop::Str(t.clone())),
         _ => None,
@@ -931,7 +931,7 @@ fn footprint_selected(fp: &FootprintFacts, selector: &str) -> bool {
     if let Some(name) = class_selector(selector) {
         return fp.classes.iter().any(|c| c == name);
     }
-    if wx_matches(&fp.reference, selector) {
+    if wx_matches(fp.shown_reference(), selector) {
         return true;
     }
     selector.contains(':') && wx_matches(&fp.fpid, selector)
