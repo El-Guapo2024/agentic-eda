@@ -298,10 +298,14 @@
       await type(nameBox, `${TABLE_LIB}b`);
       document.querySelector('[data-library-file-table] input[value="project"]')?.click();
       button(document, "Create")?.click();
-      await until(() => !document.querySelector("#lt-name"), 6000);
+      // (the step tests something only if the tables did change: the dialog closed and the new library is a row of the board's table)
+      if (!t(await until(() => !document.querySelector("#lt-name"), 6000), `New Library created ${TABLE_LIB}b (${document.querySelector(".lt-error")?.textContent ?? ""})`)) return;
+      const tables = await json("/api/library_tables");
+      const rows = JSON.stringify(tables);
+      if (!t(rows.includes(`"${TABLE_LIB}b"`), `${TABLE_LIB}b is in the library tables`)) return;
       t(searchBox()?.value === "R_0603_1608Metric", `the search text stays (${searchBox()?.value})`);
       await sleep(1500);
-    }
+    } else return;
     const again = await until(() => document.querySelector(`[role=treeitem][data-name="${CSS.escape(ro)}"]`), 20000);
     if (!t(again, "after the tables changed, the tree finds it again with the text unchanged")) return;
     again.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));

@@ -43,7 +43,8 @@ export interface LibraryTreeProps {
   /** An installed library's group opened: fetch its items. */
   onLoadLibrary?: (lib: string) => void;
   /** The search box has text: make sure every library's names are available. */
-  onSearch?: () => void;
+  /** The search box's text, on every change (the index is asked for while it has text). */
+  onSearch?: (query: string) => void;
   searchIndex?: "idle" | "loading" | "ready";
   selected: readonly string[];
   /** The item open in the editor (drawn bold). */
@@ -144,7 +145,7 @@ export function LibraryTree({ kind, title, items, installed = NO_LIBS, loaded = 
 
   // The search box asks for every library's names the first time it has text (KiCad's tree searches all of them).
   useEffect(() => {
-    if (q && onSearch) onSearch();
+    onSearch?.(q);
   }, [q, onSearch]);
 
   const click = (name: string, e: React.MouseEvent) => {

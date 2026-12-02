@@ -51,12 +51,21 @@ const knownItems = new Map<string, string[]>();
 const knownEverything = new Map<LibraryKind, Record<string, string[]>>();
 
 const resetListeners = new Set<() => void>();
+// Bumped by every reset: an answer to an ask made before it is of the old tables and is not kept (a ready answer delivered after the reset must not
+// put a library taken out of the tables back).
+let generation = 0;
+
+/** The tables' generation: an answer to an ask made under an older one is stale. */
+export function installedGeneration(): number {
+  return generation;
+}
 
 /**
  * Forget every answer: the library tables changed (a library was added, a path edited, a variable defined), so what the server lists is not what was asked
  * before. The next ask goes to the server; the trees that are on screen are told (`onInstalledLibrariesReset`) to ask again.
  */
 export function resetInstalledLibraries(): void {
+  generation += 1;
   libraryLists.clear();
   itemLists.clear();
   everything.clear();
@@ -75,8 +84,9 @@ export function onInstalledLibrariesReset(listener: () => void): () => void {
 /** The installed libraries' names (and counts where cheap), sorted; empty when KiCad is not installed. */
 export function fetchInstalledLibraries(kind: LibraryKind): Promise<InstalledLibrary[]> {
   return once(libraryLists, kind, async () => {
+    const g = generation;
     const libs = (await get<{ libraries: InstalledLibrary[]; error?: string }>(`/api/library/index?kind=${kind}`)).libraries;
-    knownLibraries.set(kind, libs);
+    if (g === generation) knownLibraries.set(kind, libs);
     return libs;
   });
 }
@@ -95,12 +105,12 @@ export function onInstalledItemsUpdated(listener: (kind: LibraryKind, lib: strin
 export const VERDICT_POLL_MS = 1000;
 export const VERDICT_POLL_LIMIT_MS = 180000;
 
-function takeItems(kind: LibraryKind, lib: string, r: ItemsAnswer): string[] {
+function takeItems(kind: LibraryKind, lib: string, r: ItemsAnswer, g: number): string[] {
   // a folder library with a file that did not read: its names are listed, and the status bar warns (`GetLibraryLoadErrors`); a footprint library's file the
   // reader refuses is left out and said the same way (`FP_CACHE::Load`, UI-LEFT-2 LL6)
   if (r.load_error) reportLoadErrors([{ lib, error: r.load_error }]);
   else clearLoadError(lib);
-  knownItems.set(`${kind}/${lib}`, r.names);
+  if (g === generation) knownItems.set(`${kind}/${lib}`, r.names);
   return r.names;
 }
 
@@ -108,12 +118,12 @@ function takeItems(kind: LibraryKind, lib: string, r: ItemsAnswer): string[] {
  * A library whose KiCad verdict is still to come (`"verdict": "pending"`: the server's parts indexer asks kicad-cli on a thread of its own, never on the request
  * loop): asked again until the verdict has landed, then its names are the kept answer and the trees are told (`onInstalledItemsUpdated`).
  */
-async function followVerdict(kind: LibraryKind, lib: string, first: string[]): Promise<void> {
+async function followVerdict(kind: LibraryKind, lib: string, first: string[], g: number): Promise<void> {
   const key = `${kind}/${lib}`;
   const t0 = Date.now();
   while (Date.now() - t0 < VERDICT_POLL_LIMIT_MS) {
     await new Promise((resolve) => setTimeout(resolve, VERDICT_POLL_MS));
-    if (!itemLists.has(key)) return; // forgotten (the tables changed): the next ask starts over
+    if (g !== generation || !itemLists.has(key)) return; // forgotten (the tables changed): the next ask starts over
     let r: ItemsAnswer;
     try {
       r = await get<ItemsAnswer>(`/api/library/items?kind=${kind}&lib=${encodeURIComponent(lib)}`);
@@ -121,7 +131,8 @@ async function followVerdict(kind: LibraryKind, lib: string, first: string[]): P
       continue;
     }
     if (r.verdict === "pending") continue;
-    const names = takeItems(kind, lib, r);
+    if (g !== generation) return;
+    const names = takeItems(kind, lib, r, g);
     itemLists.set(key, Promise.resolve(names));
     if (names.join("\u0001") !== first.join("\u0001")) for (const l of [...itemListeners]) l(kind, lib, names);
     return;
@@ -131,9 +142,10 @@ async function followVerdict(kind: LibraryKind, lib: string, first: string[]): P
 /** The bare item names of one installed library (`Lib` -> `["R", "C", ...]`; the tree key is `Lib:Name`). */
 export function fetchInstalledItems(kind: LibraryKind, lib: string): Promise<string[]> {
   return once(itemLists, `${kind}/${lib}`, async () => {
+    const g = generation;
     const r = await get<ItemsAnswer>(`/api/library/items?kind=${kind}&lib=${encodeURIComponent(lib)}`);
-    const names = takeItems(kind, lib, r);
-    if (r.verdict === "pending") void followVerdict(kind, lib, names);
+    const names = takeItems(kind, lib, r, g);
+    if (r.verdict === "pending" && g === generation) void followVerdict(kind, lib, names, g);
     return names;
   });
 }
@@ -141,10 +153,11 @@ export function fetchInstalledItems(kind: LibraryKind, lib: string): Promise<str
 /** Every installed library's item names, for the search box. The server builds this on a thread of its own and answers `pending` until it is done. */
 export function fetchAllInstalledItems(kind: LibraryKind, pollMs = 600): Promise<Record<string, string[]>> {
   return once(everything, kind, async () => {
+    const g = generation;
     for (;;) {
       const r = await get<{ status: "pending" | "ready"; libraries?: Record<string, string[]>; error?: string }>(`/api/library/all?kind=${kind}`);
       if (r.status === "ready" && r.libraries) {
-        knownEverything.set(kind, r.libraries);
+        if (g === generation) knownEverything.set(kind, r.libraries);
         return r.libraries;
       }
       await new Promise((resolve) => setTimeout(resolve, pollMs));

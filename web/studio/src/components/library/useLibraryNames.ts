@@ -39,7 +39,8 @@ export interface LibraryNames {
   load: (lib: string) => void;
   /** The search box needs every library's names: "loading" while the server builds them. */
   searchIndex: "idle" | "loading" | "ready";
-  ensureSearchIndex: () => void;
+  /** The search box's text changed (`query`; none: the text it last gave): every library's names are asked for while it has text. */
+  ensureSearchIndex: (query?: string) => void;
 }
 
 export function useLibraryNames(kind: LibraryKind): LibraryNames {
@@ -57,7 +58,11 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
   const loadingRef = useRef(new Set<string>());
   const searchStarted = useRef(searchIndex !== "idle");
   // (the reset listener below restarts a search under way: it is registered before `ensureSearchIndex` is made)
-  const ensureSearchIndexRef = useRef<() => void>(() => {});
+  const ensureSearchIndexRef = useRef<(query?: string) => void>(() => {});
+  // the search box's text (the tree gives it on every change), and the tables' generation the answers in hand belong to: a handler of an ask made before a
+  // reset does nothing
+  const query = useRef("");
+  const generation = useRef(0);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -119,15 +124,15 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
   useEffect(
     () =>
       onInstalledLibrariesReset(() => {
-        // a search under way (the box has text: it started the index) searches the new tables at once -- KiCad's SyncLibraryTree keeps the filter applied;
-        // left idle, the tree showed nothing until the text changed
-        const searching = searchStarted.current;
+        // a search under way (the box has text) searches the new tables at once -- KiCad's SyncLibraryTree keeps the filter applied; left idle, the tree
+        // showed nothing until the text changed. An empty box asks for nothing (every library's names are large).
+        generation.current += 1;
         searchStarted.current = false;
         loadingRef.current.clear();
         setLoading(new Set());
         setLoaded(new Map());
         setSearchIndex("idle");
-        if (searching) ensureSearchIndexRef.current();
+        if (query.current) ensureSearchIndexRef.current();
         fetchInstalledLibraries(kind)
           .then((libs) => {
             if (alive.current) setInstalled(libs);
@@ -154,31 +159,36 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
       if (loadedRef.current.has(lib) || loadingRef.current.has(lib)) return;
       loadingRef.current.add(lib);
       setLoading(new Set(loadingRef.current));
+      const g = generation.current;
       fetchInstalledItems(kind, lib)
         .then((names) => {
-          if (alive.current) setLoaded((prev) => new Map(prev).set(lib, names));
+          if (alive.current && g === generation.current) setLoaded((prev) => new Map(prev).set(lib, names));
         })
         .catch(() => {
           /* the library vanished or the server is busy: the group stays empty and can be opened again */
         })
         .finally(() => {
+          if (g !== generation.current) return; // the reset cleared what was loading
           loadingRef.current.delete(lib);
           if (alive.current) setLoading(new Set(loadingRef.current));
         });
     },
     [kind]
   );
-  const ensureSearchIndex = useCallback(() => {
-    if (searchStarted.current) return;
+  const ensureSearchIndex = useCallback((text?: string) => {
+    if (text !== undefined) query.current = text;
+    if (!query.current || searchStarted.current) return;
     searchStarted.current = true;
     setSearchIndex("loading");
+    const g = generation.current;
     fetchAllInstalledItems(kind)
       .then((all) => {
-        if (!alive.current) return;
+        if (!alive.current || g !== generation.current) return;
         setLoaded((prev) => new Map([...prev, ...Object.entries(all)]));
         setSearchIndex("ready");
       })
       .catch(() => {
+        if (g !== generation.current) return;
         searchStarted.current = false;
         if (alive.current) setSearchIndex("idle");
       });
