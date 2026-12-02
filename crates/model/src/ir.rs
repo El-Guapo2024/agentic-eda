@@ -3288,7 +3288,7 @@ impl Design {
         // The pad's own clearance and its footprint's are kept apart until the end (the pad's wins).
         let (mut pad_clearance, mut fp_clearance, mut facts) = (None, None, PadZoneFacts::default());
         // (a record of a footprint made here that holds no zone facts -- only the items Update Footprint on Board put on it, say -- leaves the published library's to apply)
-        let own_facts = |e: &&FootprintExtra| e.holds_file_form() || !e.pads.is_empty() || e.clearance.is_some() || e.zone_connection.is_some();
+        let own_facts = |e: &&FootprintExtra| e.holds_zone_facts();
         if let Some(extra) = dr.and_then(|d| d.footprint_extras.iter().find(|e| e.id == fp_id)).filter(own_facts) {
             let pad = if extra.pads.len() == pad_count { extra.pads.get(pad_idx) } else { None };
             pad_clearance = pad.and_then(|p| p.clearance);
@@ -3601,6 +3601,13 @@ impl FootprintExtra {
     /// the symbol and the footprint's edit, as for one with no record.
     pub fn holds_file_form(&self) -> bool {
         !self.source_name.is_empty() && !self.from_library
+    }
+
+    /// Whether the record holds the footprint's zone facts (its pads' facts, its clearance or zone connection, or its file's forms), which `Design::pad_zone_facts`
+    /// takes over the library's: not one that only keeps what the board gave a footprint made here (the items Update Footprint on Board put on it, the uuids a flip,
+    /// a rename or an exchange kept), which leaves the library's to apply as no record does.
+    pub fn holds_zone_facts(&self) -> bool {
+        self.holds_file_form() || !self.pads.is_empty() || self.clearance.is_some() || self.zone_connection.is_some()
     }
 
     /// Whether the record is a board file's: it keeps the uuid the file gave the footprint (an exchange keeps it too) or the file's own forms

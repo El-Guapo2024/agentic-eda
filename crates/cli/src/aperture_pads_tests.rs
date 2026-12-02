@@ -1375,3 +1375,25 @@ fn flip_items_and_a_swap_across_sides_keep_the_pads_uuids() {
     }
     assert_unique_uuids(&text, "flipped and swapped");
 }
+
+/// A record that only keeps pad uuids (a flip's, `crate::pad_uuids`) is no record to Edit Footprint's save: the footprint's clearance and zone connection are not copied
+/// into it (where `Design::pad_zone_facts` would take them over the library's), as for the same footprint never flipped.
+#[test]
+fn a_record_of_kept_pad_uuids_takes_no_zone_facts_from_a_ctrl_e_save() {
+    let dir = board_with("kept_uuids_zone_facts", &[("Q1", 0, Side::Top), ("Q2", 0, Side::Top)], &[]);
+    std::fs::write(dir.join("libs").join("Lib.pretty").join("TDSON-8-1.kicad_mod"), TDSON.replacen("\t(attr smd)\n", "\t(attr smd)\n\t(clearance 0.3)\n\t(zone_connect 2)\n", 1)).unwrap();
+    assert!(block(&pcb(&dir), "Q1").contains("(clearance 0.3)"), "the library's clearance");
+    step(&dir, Cmd::Flip { part: "Q1".into() }, false, "test").unwrap();
+    step(&dir, Cmd::Flip { part: "Q1".into() }, false, "test").unwrap();
+    let record = |r: &str| load(&dir).unwrap().1.drawings.and_then(|d| d.footprint_extras.into_iter().find(|e| e.id == r));
+    assert!(record("Q1").is_some_and(|e| !e.child_uuids.is_empty()) && record("Q2").is_none(), "Q1 keeps its pads' uuids in a record");
+    for r in ["Q1", "Q2"] {
+        step(&dir, Cmd::FpEditor(FpEditorCmd::OpenFromBoard { reference: r.into() }), false, "test").unwrap();
+        step(&dir, Cmd::FpEditor(FpEditorCmd::SaveToBoard { footprint: BoardFootprintCopy::key_of(r) }), false, "test").unwrap();
+    }
+    let facts = |r: &str| record(r).map(|e| (e.clearance, e.zone_connection));
+    assert_eq!(facts("Q1"), facts("Q2").or(Some((None, None))), "Q1's record takes no zone facts, as Q2's");
+    assert_eq!(facts("Q1"), Some((None, None)));
+    let text = pcb(&dir);
+    assert!(block(&text, "Q1").contains("(clearance 0.3)") && block(&text, "Q2").contains("(clearance 0.3)"), "both still written with the library's");
+}

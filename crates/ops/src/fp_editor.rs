@@ -882,7 +882,8 @@ impl Board<'_> {
         extra.solder_mask_margin = fp.settings.solder_mask_margin;
         extra.allow_soldermask_bridges = fp.attributes.allow_soldermask_bridges;
         extra.net_tie_pad_groups = fp.settings.net_tie_pad_groups.clone();
-        if old_record.is_some() || new.pads.is_empty() {
+        // (a record that holds the footprint's zone facts; one that only keeps uuids is no record here: the facts stay the library's, `pad_zone_facts`)
+        if old_record.as_ref().is_some_and(FootprintExtra::holds_zone_facts) || new.pads.is_empty() {
             extra.clearance = fp.settings.clearance;
             extra.zone_connection = fp.zone_connection;
         }
