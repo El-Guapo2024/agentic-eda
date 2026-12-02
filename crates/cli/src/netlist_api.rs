@@ -19,7 +19,7 @@ use std::path::Path;
 const ROOT_SHEETFILE: &str = "board.kicad_sch";
 
 /// `req` with the library footprints the netlist names: each one's library copy (`m_frame->LoadFootprint( aFootprintId )`), the `Lib:Name` a bare (legacy)
-/// name is found under (`LoadFootprintWithOptionalNickname`: the libraries in alphabetical order), whether there is a footprint library at all, and the root
+/// name is found under (`LoadFootprintWithOptionalNickname`: the libraries in `GetLibraryNames`' order, numbers by value and letters without case), whether there is a footprint library at all, and the root
 /// sheet's file. A name the libraries do not have is left out: the updater says so in KiCad's words. A file that cannot be read is left to the updater too.
 pub(crate) fn filled<F: LibSource + ?Sized>(req: &ImportNetlist, model: &ConstraintModel, footprints: &F, deleted: &dyn Fn(&str) -> bool) -> ImportNetlist {
     let mut out = req.clone();
@@ -31,7 +31,8 @@ pub(crate) fn filled<F: LibSource + ?Sized>(req: &ImportNetlist, model: &Constra
     names.sort();
     names.dedup();
     let mut libraries: Vec<String> = listed.iter().map(|l| l.name.clone()).collect();
-    libraries.sort();
+    // `GetLibraryNames`: `StrNumSort( ret, CASE_SENSITIVITY::INSENSITIVE )` -- `Lib9` before `Lib10`, `alpha` before `Mine`
+    libraries.sort_by(|a, b| crate::library_search::natural_cmp(a, b));
     for name in names {
         let full = if name.contains(':') {
             name.clone()

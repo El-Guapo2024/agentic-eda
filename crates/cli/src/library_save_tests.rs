@@ -561,6 +561,30 @@ fn a_bare_footprint_name_skips_a_library_whose_footprint_of_that_name_is_marked_
     assert!(filled.found_as.get("Chip").is_none() && filled.not_found.contains("Chip"), "both marked: not found");
 }
 
+/// The libraries a bare footprint name is looked for in are in KiCad's order: `GetLibraryNames` sorts them with `StrNumSort( ..., INSENSITIVE )` -- numbers by
+/// value, letters without case -- so `Lib9` comes before `Lib10`, and `alpha` before `Mine` (a byte order put `Lib10` and `Mine` first).
+#[test]
+fn a_bare_footprint_name_is_looked_for_in_the_libraries_in_kicads_natural_caseless_order() {
+    let dir = board_with_footprint_library("libsave_netlist_bare_order");
+    for nick in ["Lib10", "Lib9"] {
+        let added = library_tables::add_library(&dir, format!(r#"{{"kind":"footprint","path":"${{KIPRJMOD}}/libs/{nick}","create":true}}"#).as_bytes());
+        assert_eq!(added["ok"], true, "{added}");
+        std::fs::write(dir.join("libs").join(format!("{nick}.pretty")).join("Chip.kicad_mod"), CHIP).unwrap();
+    }
+    let netlist = r#"(export (version "E") (components (comp (ref "U5") (value "c") (footprint "Chip"))) (nets))"#;
+    let import = eda_ops::netlist_update::ImportNetlist::new(netlist, "t.net", Default::default());
+    let fill = |dir: &Path| {
+        let (_, design, model) = board::load(dir).unwrap();
+        let libs = library_tables::libs(dir, Kind::Footprint);
+        crate::netlist_api::filled(&import, &model, &*libs, &|n| crate::library_place::footprint_marked_deleted(&design, n))
+    };
+    assert_eq!(fill(&dir).found_as.get("Chip").map(String::as_str), Some("Lib9:Chip"), "Lib9 before Lib10 (numbers by value) and Mine");
+    let added = library_tables::add_library(&dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/alpha","create":true}"#);
+    assert_eq!(added["ok"], true, "{added}");
+    std::fs::write(dir.join("libs").join("alpha.pretty").join("Chip.kicad_mod"), CHIP).unwrap();
+    assert_eq!(fill(&dir).found_as.get("Chip").map(String::as_str), Some("alpha:Chip"), "alpha before Lib9 and Mine (letters without case)");
+}
+
 /// A library's file that is there and cannot be parsed is not "no footprint with this name" (for which the editor starts a blank one): the read says why,
 /// and the open is refused -- `PCB_BASE_FRAME::LoadFootprint` gives nothing on the `IO_ERROR`, `LoadFootprintFromLibrary` leaves the editor as it was.
 #[test]

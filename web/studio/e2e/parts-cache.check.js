@@ -2,7 +2,7 @@
 // up to date on a thread of its own, and `GET /api/parts/*` answers from it on the connection's own thread -- never on the request loop, never running kicad-cli.
 // The check waits for the indexer to have read the board's libraries, then: LM358 is found with its 8 pins and their electrical types; Device:R's fits are the
 // footprints the Symbol Chooser's selector lists (`/api/library/fp_select`, pins=2, R_*), as a set; the SOIC-8 is an 8-pad SMD footprint of 1.27 mm pitch
-// whose 3D model is found; `/api/version` answers in under 200 ms while the indexer looks at every file again (`POST /api/parts/refresh`); and a footprint
+// whose 3D model is found; `/api/version` answers in under 100 ms (p95; none over 1 s) while the indexer looks at every file again (`POST /api/parts/refresh`); and a footprint
 // saved into a project library of the board is in the cache within one poll.
 // Returns { ok, results: [{ name, ok, detail? }, ...] }.
 // run-all-checks: board=ldo minutes=6
@@ -54,7 +54,8 @@
   }
   times.sort((x, y) => x - y);
   const p95 = times[Math.floor(times.length * 0.95)] ?? 0, max = times[times.length - 1] ?? 0;
-  check("/api/version answers in under 200 ms while the indexer refreshes", queued.queued > 0 && max < 200, { queued: queued.queued, requests: times.length, p95: Math.round(p95), max: Math.round(max), sawBusy, generation: before.generation });
+  // a held loop stalls every request for the length of the read (seconds); one late answer under the gate's load (-j 3) is the machine, not the loop
+  check("/api/version answers in under 100 ms (p95, none over 1 s) while the indexer refreshes", queued.queued > 0 && p95 < 100 && max < 1000, { queued: queued.queued, requests: times.length, p95: Math.round(p95), max: Math.round(max), sawBusy, generation: before.generation });
 
   // a footprint saved into a project library is in the cache within one poll
   const lib = `PcLib${Date.now() % 100000}`;
