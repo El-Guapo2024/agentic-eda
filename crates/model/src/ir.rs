@@ -3610,6 +3610,12 @@ impl FootprintExtra {
         self.holds_file_form() || !self.pads.is_empty() || self.clearance.is_some() || self.zone_connection.is_some()
     }
 
+    /// Whether the record keeps nothing but the uuids of the footprint's children (`child_uuids`: what a flip, a rename or an exchange kept, `crate`-level ops'
+    /// `pad_uuids`) and its frame: a footprint made here with such a record is one with no record to everything else.
+    pub fn only_keeps_uuids(&self) -> bool {
+        FootprintExtra { child_uuids: Default::default(), ..self.clone() } == FootprintExtra { id: self.id.clone(), library_frame: self.library_frame, ..Default::default() }
+    }
+
     /// Whether the record is a board file's: it keeps the uuid the file gave the footprint (an exchange keeps it too) or the file's own forms
     /// ([`Self::holds_file_form`]). A record the board made for a footprint made here (Update Footprint on Board, Update / Change / Place Footprint, a pad
     /// renumber) is not: such a footprint is still the schematic's, its nets named by it and a pin on no net on a net of its own (`unconnected-(..)`).
