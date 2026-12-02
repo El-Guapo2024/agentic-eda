@@ -363,8 +363,9 @@ fn a_library_footprint_marked_deleted_is_not_placed_exchanged_or_found() {
     assert!(!filled.library.contains_key("Mine:Chip") && !filled.library_items.contains_key("Mine:Chip"), "the import carries no copy of it");
     // the chooser's preview, the library's listing, CvPcb's viewer and Auto-associate find nothing
     assert!(crate::library_search::details(&dir, Kind::Footprint, "Mine:Chip")["error"].is_string(), "the chooser's preview finds nothing");
-    let listed = |dir: &Path| crate::library_search::entries(dir, Kind::Footprint, "Mine", &Default::default())["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let listed = |dir: &Path| crate::library_search::entries(dir, Kind::Footprint, "Mine", &Default::default(), false)["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert!(listed(&dir).is_empty(), "{:?}", listed(&dir));
+    assert_eq!(crate::library_search::entries(&dir, Kind::Footprint, "Mine", &Default::default(), true)["entries"][0]["name"], "Chip", "the studio's ask keeps it (its choosers leave it out by the marks)");
     assert_eq!(crate::library_search::deleted_json(&dir, Kind::Footprint), json!({ "deleted": ["Mine:Chip"], "in_files": ["Mine:Chip"] }), "the choosers' marks");
     assert_eq!(crate::cvpcb_api::footprint(&dir, "Mine:Chip")["error"], "Footprint 'Mine:Chip' not found.");
     assert!(!crate::cvpcb_api::footprint_exists(&*libs, &design, "Mine:Chip"));
@@ -404,6 +405,7 @@ fn a_library_symbol_marked_deleted_is_not_placed_or_changed_to() {
     assert!(board::load(&dir).unwrap().2.symbols.iter().any(|s| s.lib_id == "Mine:Alpha"), "the model resolved the deleted symbol from its file");
     let before = design_text(&dir);
     let refused_cmds = [
+        // (also Repeat's add_symbol of the placed U3: a known consequence, see dog-board-todo)
         add("U8", "Mine:Alpha"),
         add("U8", " Mine:Alpha "),
         Cmd::AddPowerSymbol { lib_id: "Mine:Alpha".into(), at, rot_millideg: 0, net: "VCC".into(), pin: "1".into(), annotate: None },
@@ -418,7 +420,7 @@ fn a_library_symbol_marked_deleted_is_not_placed_or_changed_to() {
         assert_eq!(design_text(&dir), before, "{cmd:?}: nothing applied");
     }
     assert!(crate::library_search::details(&dir, Kind::Symbol, "Mine:Alpha")["error"].is_string(), "the chooser's preview finds nothing");
-    let listed = |dir: &Path| crate::library_search::entries(dir, Kind::Symbol, "Mine", &Default::default())["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let listed = |dir: &Path| crate::library_search::entries(dir, Kind::Symbol, "Mine", &Default::default(), false)["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(listed(&dir), ["Zeta"]);
     assert_eq!(crate::library_search::deleted_json(&dir, Kind::Symbol), json!({ "deleted": ["Mine:Alpha"], "in_files": ["Mine:Alpha"] }), "the choosers' marks");
     // the schematic's place preview (the symbol on the cursor) is refused too
@@ -429,6 +431,46 @@ fn a_library_symbol_marked_deleted_is_not_placed_or_changed_to() {
     assert!(crate::library_search::details(&dir, Kind::Symbol, "Mine:Alpha")["error"].is_null());
     assert_eq!(listed(&dir).len(), 2);
     crate::board::step(&dir, add("U8", "Mine:Alpha"), false, "ui").unwrap();
+}
+
+/// A `Lib:Name` the intent defines itself is the design's own copy, which wins over a library's (`ConstraintModel::intent_definitions`): a library item of that
+/// name Delete marked does not make it refused, and its file is not read for it.
+#[test]
+fn a_name_the_intent_defines_itself_is_not_refused_when_the_library_item_of_that_name_is_marked_deleted() {
+    use eda_model::units::mm;
+    let edit_intent = |dir: &Path, f: &dyn Fn(&mut eda_model::ConstraintModel)| {
+        let path = dir.join("intent.yaml");
+        let mut model: eda_model::ConstraintModel = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        f(&mut model);
+        std::fs::write(&path, serde_yaml::to_string(&model).unwrap()).unwrap();
+    };
+    // a footprint: the intent's "Mine:Chip" (the 2PAD pads), the library's file another
+    let dir = board_with_footprint_library("libsave_intent_fp_deleted");
+    edit_intent(&dir, &|m| {
+        let mut own = m.footprints[0].clone();
+        own.name = "Mine:Chip".into();
+        m.footprints.push(own);
+    });
+    crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Mine:Chip".into() }, false, "ui").unwrap();
+    let (_, design, model) = board::load(&dir).unwrap();
+    assert!(model.intent_definitions.contains("Mine:Chip") && crate::library_place::footprint_marked_deleted(&design, "Mine:Chip"));
+    let place = Cmd::PlaceFootprint { footprint: "Mine:Chip".into(), at: eda_model::ir::Point { x: mm(10.0), y: mm(15.0) }, reference: String::new(), value: String::new(), definition: None };
+    assert!(crate::library_place::refuse_deleted(&place, &design, &model).is_ok());
+    let libs = library_tables::libs(&dir, Kind::Footprint);
+    assert!(crate::library_place::rewrite_for_tests(&place, &design, &model, &*libs, &*libs).is_none(), "the file is not read for it");
+    assert!(crate::library_place::footprint_found("Mine:Chip", "U2", &design, &model, &*libs), "found: the intent's");
+    crate::board::step(&dir, place, false, "ui").unwrap();
+    // a symbol: the intent's "Mine:Alpha"
+    let dir = board_with_symbol_library("libsave_intent_sym_deleted");
+    edit_intent(&dir, &|m| m.parts[1].symbol = Some("Mine:Alpha".into()));
+    let resolved = board::load(&dir).unwrap().2.symbols.into_iter().find(|s| s.lib_id == "Mine:Alpha").expect("resolved from the file");
+    edit_intent(&dir, &|m| {
+        m.parts[1].symbol = None;
+        m.symbols.push(resolved.clone());
+    });
+    crate::board::step(&dir, Cmd::DeleteLibrarySymbol { lib_id: "Mine:Alpha".into() }, false, "ui").unwrap();
+    let add = Cmd::AddSymbol { id: "U8".into(), lib_id: "Mine:Alpha".into(), at: eda_model::ir::Point { x: mm(50.8), y: mm(50.8) }, rot_millideg: 0, value: String::new(), footprint: String::new(), unit: 1, annotate: None };
+    crate::board::step(&dir, add, false, "ui").unwrap();
 }
 
 /// A library's file that is there and cannot be parsed is not "no footprint with this name" (for which the editor starts a blank one): the read says why,

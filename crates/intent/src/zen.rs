@@ -185,6 +185,7 @@ pub fn import_zen(path: &Path) -> Result<ConstraintModel, Vec<CheckResult>> {
         parts,
         nets,
         intent_net_names: Default::default(),
+        intent_definitions: Default::default(),
         symbol_links: Default::default(),
         clusters,
         placement_rules: Vec::new(),

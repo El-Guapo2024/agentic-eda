@@ -56,6 +56,13 @@ function toItem(lib: string, w: WireItem): ChooserItem {
   return { id: `${lib}:${w.name}`, lib, name: w.name, description: w.description ?? "", units: w.units, pins: w.pins ?? w.pads, power: w.power, score: w.score, ...(w.fields ? { fields: w.fields } : {}), ...(w.sublib !== undefined ? { sublib: w.sublib } : {}) };
 }
 
+/**
+ * The studio asks for a library's entries and the search with the names Delete marked kept in (`marked=1`; the server leaves them out for any other caller): the
+ * choosers leave them out themselves by the marks they keep asking for (`fetchDeletedMarks`), so an answer kept for the page stays right when a mark comes or
+ * goes (an undone Delete), and the library trees, which hide marked names by their own list, get every item's description and fields.
+ */
+const MARKED = "&marked=1";
+
 const entriesCache = new Map<string, Promise<ChooserItem[]>>();
 
 /** One installed library's items (`GET /api/library/entries`), asked once per library and filter. */
@@ -63,7 +70,7 @@ export function fetchEntries(kind: ChooserKind, lib: string, filter?: ChooserFil
   const key = `${kind}\u0001${lib}\u0001${filterQuery(filter)}`;
   const hit = entriesCache.get(key);
   if (hit) return hit;
-  const p = get<{ entries: WireItem[]; load_error?: string; error?: string }>(`/api/library/entries?kind=${kind}&lib=${encodeURIComponent(lib)}${filterQuery(filter)}`).then((r) => {
+  const p = get<{ entries: WireItem[]; load_error?: string; error?: string }>(`/api/library/entries?kind=${kind}&lib=${encodeURIComponent(lib)}${filterQuery(filter)}${MARKED}`).then((r) => {
     // a library read with errors lists the symbols that read; the warning says the rest (`GetLibraryLoadErrors`)
     if (kind === "symbol") {
       if (r.load_error) reportLoadErrors([{ lib, error: r.load_error }]);
@@ -139,7 +146,7 @@ export async function searchInstalled(kind: ChooserKind, query: string, filter?:
     power_libraries?: string[];
     load_errors?: { lib: string; error: string }[];
     error?: string;
-  }>(`/api/library/search?kind=${kind}&q=${encodeURIComponent(query)}${filterQuery(filter)}${columns && columns.length > 0 ? `&cols=${encodeURIComponent(columns.join("\t"))}` : ""}`, signal);
+  }>(`/api/library/search?kind=${kind}&q=${encodeURIComponent(query)}${filterQuery(filter)}${MARKED}${columns && columns.length > 0 ? `&cols=${encodeURIComponent(columns.join("\t"))}` : ""}`, signal);
   if (r.load_errors) reportLoadErrors(r.load_errors);
   return {
     status: r.status,
@@ -211,17 +218,14 @@ export interface DeletedMarks {
 
 const lastMarks = new Map<ChooserKind, string>();
 
-/** The marks of `kind` now. The server leaves marked names out of a library's entries, its search and the footprint selector: when the marks change, what this
- *  page kept of those answers is dropped (an undone Delete lists its name again). */
-export async function fetchDeletedMarks(kind: ChooserKind): Promise<DeletedMarks> {
-  const r = await get<{ deleted: string[]; in_files: string[]; error?: string }>(`/api/library/deleted?kind=${kind}`);
+/** The marks of `kind` now. The server leaves marked footprints out of the footprint selector's answer: when the footprint marks change, what this page kept
+ *  of those answers is dropped (an undone Delete lists its name again). The entries and the search are asked with the marked names kept in (`MARKED`). */
+export async function fetchDeletedMarks(kind: ChooserKind, signal?: AbortSignal): Promise<DeletedMarks> {
+  const r = await get<{ deleted: string[]; in_files: string[]; error?: string }>(`/api/library/deleted?kind=${kind}`, signal);
   const sig = JSON.stringify(r.deleted);
   const before = lastMarks.get(kind);
   lastMarks.set(kind, sig);
-  if (before !== undefined && before !== sig) {
-    for (const key of [...entriesCache.keys()]) if (key.startsWith(`${kind}\u0001`)) entriesCache.delete(key);
-    if (kind === "footprint") footprintSelections.clear();
-  }
+  if (before !== undefined && before !== sig && kind === "footprint") footprintSelections.clear();
   return { deleted: new Set(r.deleted), inFiles: new Set(r.in_files) };
 }
 

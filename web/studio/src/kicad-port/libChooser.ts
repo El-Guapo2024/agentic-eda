@@ -559,6 +559,16 @@ export function composeGroups(given: ComposeInput): ChooserGroup[] {
   return orderGroups(groups, searching);
 }
 
+/**
+ * What the selection after a search is taken for (`showResults` selects the best match once per answer): the search, how far the answer is, and the marks of
+ * deleted names it is listed under. `null` while the marks are not known: nothing is listed then, and the answer is selected from once they are (a key kept
+ * from that window would never select it).
+ */
+export function searchSelectionKey(query: string, results: { indexed: number; libraries: readonly unknown[] }, deleted: ReadonlySet<string> | null): string | null {
+  if (deleted === null) return null;
+  return `${query}\u0001${results.indexed}\u0001${results.libraries.length}\u0001${[...deleted].sort().join("\u0002")}`;
+}
+
 // ------------------------------------------------------------------------------------------------------------------------------------- rows
 
 export type ChooserRow =

@@ -15,6 +15,7 @@ import {
   keyOfItem,
   moveSelection,
   parseQuery,
+  searchSelectionKey,
   sourceLibrary,
   splitId,
   visibleRows,
@@ -82,6 +83,8 @@ const DEBOUNCE_MS = 200;
 const MARKS_POLL_MS = 2000;
 /** After this many failed asks the chooser lists what the libraries hold (it keeps asking). */
 const MARKS_FAILURES_OPEN = 3;
+/** A marks request not answered in this long is abandoned and counts as a failure. */
+const MARKS_TIMEOUT_MS = 4000;
 const NO_MARKS: DeletedMarks = { deleted: new Set(), inFiles: new Set() };
 const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 
@@ -168,8 +171,13 @@ export function useChooser(o: ChooserOptions): Chooser {
     }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight: AbortController | undefined;
     const ask = (failures: number) => {
-      fetchDeletedMarks(kind).then(
+      // a request that hangs counts as a failed one
+      const ctl = new AbortController();
+      const hang = setTimeout(() => ctl.abort(), MARKS_TIMEOUT_MS);
+      inFlight = ctl;
+      fetchDeletedMarks(kind, ctl.signal).finally(() => clearTimeout(hang)).then(
         (m) => {
           if (cancelled) return;
           setMarks((prev) => (prev && sameSet(prev.deleted, m.deleted) && sameSet(prev.inFiles, m.inFiles) ? prev : m));
@@ -186,6 +194,7 @@ export function useChooser(o: ChooserOptions): Chooser {
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      inFlight?.abort();
     };
   }, [active, kind, generation]);
   // a later answer that marks the selected item: it is no longer selected
@@ -356,13 +365,14 @@ export function useChooser(o: ChooserOptions): Chooser {
     if (!active) return;
     if (searching) {
       if (results === null || moved.current) return;
-      const sig = `${debounced}\u0001${results.indexed}\u0001${results.libraries.length}`;
-      if (sig === seen.current) return;
+      // (nothing is listed until the marks are in: the answer is selected from once they are)
+      const sig = searchSelectionKey(debounced, results, marks?.deleted ?? null);
+      if (sig === null || sig === seen.current) return;
       seen.current = sig;
       setSelectedKey(initialSelection(groups, debounced, null).select);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, searching, results, debounced, groups]);
+  }, [active, searching, results, debounced, groups, marks]);
 
   // Back to no search: the item last used, in its library, once that is loaded.
   const preselected = useRef<string | null>(null);

@@ -168,12 +168,6 @@ fn design_path(dir: &Path) -> PathBuf {
     dir.join("design.json")
 }
 
-/// The design a directory holds, read from `design.json` alone: no model is built (what a reader of the design's own sections -- its library marks -- needs).
-pub(crate) fn read_design(dir: &Path) -> Result<eda_model::ir::Design, Vec<CheckResult>> {
-    let text = std::fs::read_to_string(design_path(dir)).map_err(|e| fail("board_no_design", "design.json", format!("the board has no design: {e}")))?;
-    serde_json::from_str(&text).map_err(|e| fail("board_bad_design", "design.json", format!("the design is unreadable: {e}")))
-}
-
 /// Load the board a directory holds.
 pub(crate) fn load(dir: &Path) -> Result<(Meta, eda_model::ir::Design, ConstraintModel), Vec<CheckResult>> {
     let meta: Meta = serde_json::from_str(
@@ -232,6 +226,8 @@ pub(crate) fn build_model(dir: &Path, meta: &Meta, design: &eda_model::ir::Desig
     // The intent's parts that were renamed here (Edit Reference, Annotate, Reannotate) have their new reference before anything is keyed by one: the
     // nets below, the libraries, the instance footprints and the art.
     eda_model::fp_assign::apply_part_renames(design, &mut model);
+    // what the intent defines itself, before anything is resolved from the libraries (`ConstraintModel::intent_definitions`)
+    model.intent_definitions = model.symbols.iter().map(|s| s.lib_id.clone()).chain(model.footprints.iter().map(|f| f.name.clone())).collect();
     crate::resolve_footprint_libraries_of(dir, &mut model);
     crate::resolve_symbol_libraries_of(dir, &mut model);
     // Once a schematic `Cmd` has run on this board, its own derived net

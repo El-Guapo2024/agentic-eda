@@ -73,7 +73,8 @@ pub(crate) fn with_installed_definitions(dir: &Path, cmd: &Cmd, design: &Design,
 /// A symbol marked deleted is refused even where a placed symbol still uses it (the load resolves a placed part's lib_id from the file, which knows nothing of
 /// the mark). This is a deliberate difference from KiCad for symbols: KiCad's schematic places from the library files, not the Symbol Editor's unsaved
 /// buffer, so there a deleted-but-unsaved symbol is still placed; the studio places from the design's buffer (an edited, unsaved copy is what is placed), so
-/// it follows the buffer's deletes too. A name the design holds its own copy of again (re-added after the delete) is not deleted. A Footprint field edit (`EditSymbolFields`, `SetSymbolFields`) is not refused either: the field takes the text and the board stays as it was
+/// it follows the buffer's deletes too. A name the design holds its own copy of again (re-added after the delete) is not deleted, and neither is one the intent
+/// defines itself (`ConstraintModel::intent_definitions`: the design's copy wins over a library's; nothing reads the file for it). A Footprint field edit (`EditSymbolFields`, `SetSymbolFields`) is not refused either: the field takes the text and the board stays as it was
 /// ([`footprint_found`] finds nothing), as `replaceFootprint` leaves a footprint it cannot find.
 pub(crate) fn refuse_deleted(cmd: &Cmd, design: &Design, model: &ConstraintModel) -> Result<(), Vec<eda_model::CheckResult>> {
     let mut refused: Vec<eda_model::CheckResult> = Vec::new();
@@ -83,12 +84,12 @@ pub(crate) fn refuse_deleted(cmd: &Cmd, design: &Design, model: &ConstraintModel
 
 fn deleted_names(cmd: &Cmd, design: &Design, model: &ConstraintModel, out: &mut Vec<eda_model::CheckResult>) {
     let footprint = |name: &str, out: &mut Vec<eda_model::CheckResult>| {
-        if footprint_marked_deleted(design, name) && !out.iter().any(|c| c.location.as_deref() == Some(name)) {
+        if footprint_marked_deleted(design, name) && !model.intent_definitions.contains(name) && !out.iter().any(|c| c.location.as_deref() == Some(name)) {
             out.push(deleted_footprint(name));
         }
     };
     let symbol = |lib_id: &str, out: &mut Vec<eda_model::CheckResult>| {
-        if symbol_marked_deleted(design, lib_id) && !out.iter().any(|c| c.location.as_deref() == Some(lib_id)) {
+        if symbol_marked_deleted(design, lib_id) && !model.intent_definitions.contains(lib_id) && !out.iter().any(|c| c.location.as_deref() == Some(lib_id)) {
             out.push(deleted_symbol(lib_id));
         }
     };
@@ -178,11 +179,94 @@ pub(crate) fn symbol_marked_deleted(design: &Design, lib_id: &str) -> bool {
 
 /// Every name of `kind` marked deleted ([`footprint_marked_deleted`], [`symbol_marked_deleted`]) in the design `dir` holds, read from `design.json` alone: what
 /// the library listings (the choosers' entries and search, the footprint selector, the previews, CvPcb) leave out. None where there is no design.
+///
+/// Every listing and preview asks this (the choosers' entries, search and its re-asks, the footprint selector, the previews, the choosers' marks poll), so it
+/// reads only the names the marks need -- each library's item names and its `deleted` list, serde skipping the rest of the file -- and keeps the answer
+/// while `design.json`'s length and time stay the same.
 pub(crate) fn deleted_marks(dir: &Path, kind: Kind) -> std::collections::BTreeSet<String> {
-    let Ok(design) = crate::board::read_design(dir) else { return Default::default() };
-    deleted_marks_in(&design, kind)
+    let path = dir.join("design.json");
+    let Ok(meta) = std::fs::metadata(&path) else { return Default::default() };
+    let stamp = (meta.len(), meta.modified().ok());
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (MarksStamp, std::sync::Arc<Marks>)>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let hit = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path).filter(|(s, _)| *s == stamp).map(|(_, m)| m.clone());
+    let marks = match hit {
+        Some(m) => m,
+        None => {
+            let Some(m) = read_marks(&path) else { return Default::default() };
+            let m = std::sync::Arc::new(m);
+            cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path, (stamp, m.clone()));
+            m
+        }
+    };
+    match kind {
+        Kind::Footprint => marks.footprints.clone(),
+        Kind::Symbol => marks.symbols.clone(),
+    }
 }
 
+type MarksStamp = (u64, Option<std::time::SystemTime>);
+
+/// The names marked deleted of each kind (as [`deleted_marks_in`] gives them).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Marks {
+    pub(crate) footprints: std::collections::BTreeSet<String>,
+    pub(crate) symbols: std::collections::BTreeSet<String>,
+}
+
+/// [`Marks`] out of `design.json`, read for the library sections' names alone (serde skips every other field).
+pub(crate) fn read_marks(path: &Path) -> Option<Marks> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        #[serde(default)]
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Copy {
+        footprint: Named,
+    }
+    #[derive(serde::Deserialize)]
+    struct Fp {
+        #[serde(default)]
+        footprints: Vec<Named>,
+        #[serde(default)]
+        board_copies: Vec<Copy>,
+        #[serde(default)]
+        deleted: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct SymId {
+        #[serde(default)]
+        lib_id: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Sym {
+        #[serde(default)]
+        symbols: Vec<SymId>,
+        #[serde(default)]
+        deleted: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Only {
+        #[serde(default)]
+        footprint_library: Option<Fp>,
+        #[serde(default)]
+        symbol_library: Option<Sym>,
+    }
+    let only: Only = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let mut out = Marks::default();
+    if let Some(l) = only.footprint_library {
+        // `footprint_marked_deleted`: a name the design holds a copy of (an entry, or a board copy's key) is not deleted
+        let held = |n: &String| l.footprints.iter().any(|f| &f.name == n) || (eda_model::ir::BoardFootprintCopy::reference_of_key(n).is_some() && l.board_copies.iter().any(|c| &c.footprint.name == n));
+        out.footprints = l.deleted.iter().filter(|n| !held(n)).cloned().collect();
+    }
+    if let Some(l) = only.symbol_library {
+        out.symbols = l.deleted.iter().filter(|n| !l.symbols.iter().any(|s| &s.lib_id == *n)).cloned().collect();
+    }
+    Some(out)
+}
+
+#[cfg(test)]
 pub(crate) fn deleted_marks_in(design: &Design, kind: Kind) -> std::collections::BTreeSet<String> {
     match kind {
         Kind::Footprint => design.footprint_library.as_ref().map(|l| l.deleted.iter().filter(|n| footprint_marked_deleted(design, n)).cloned().collect()).unwrap_or_default(),
@@ -292,7 +376,8 @@ fn rewrite<S: LibSource + ?Sized, F: LibSource + ?Sized>(cmd: &Cmd, design: &Des
             let (mut library, mut library_items) = (library.clone(), library_items.clone());
             let mut added = false;
             for name in names {
-                if library.contains_key(&name) {
+                // (a name Delete marked is not read from its file: the intent's own definition, the one such a name may still have, is the model's)
+                if library.contains_key(&name) || footprint_marked_deleted(design, &name) {
                     continue;
                 }
                 if let Some(copy) = crate::library_search::installed_engine_footprint(footprints, &name) {
@@ -322,6 +407,10 @@ fn rewrite<S: LibSource + ?Sized, F: LibSource + ?Sized>(cmd: &Cmd, design: &Des
         Cmd::PlaceFootprint { footprint, at, reference, value, definition: None } => {
             // The library's footprint (`PCB_BASE_FRAME::LoadFootprint`): the verb takes the pads of one the model knows already (the intent's, a library's it resolved, the
             // built-in table) from the model, and the rest -- what the engine footprint does not carry -- from this (UI-LEFT PP5). A name no library has: nothing to bring.
+            // (a name Delete marked is not read from its file: the intent's own definition, the one such a name may still have, is the model's)
+            if footprint_marked_deleted(design, footprint.trim()) {
+                return None;
+            }
             let definition = crate::library_search::installed_footprint(footprints, footprint.trim())?;
             Some(Cmd::PlaceFootprint { footprint: footprint.clone(), at: *at, reference: reference.clone(), value: value.clone(), definition: Some(definition) })
         }
@@ -338,12 +427,16 @@ fn installed_library_footprint<F: LibSource + ?Sized>(footprints: &F, name: &str
 /// Does something have the footprint `wanted` for the part `id`: a library of the tables, the Footprint Editor, or the model itself (another part's, a built-in package)?
 /// `Some(library entry)` where a library has it (the command carries that copy), `Some(None)` where the model or the editor has it, `None` where nothing does.
 fn find_footprint<F: LibSource + ?Sized>(wanted: &str, id: &str, design: &Design, model: &ConstraintModel, footprints: &F) -> Option<Option<eda_model::Footprint>> {
-    // a name Delete took out of its library is not found, though its file stays until the library's Save ("Cannot update %s (footprint '%s' not found).")
-    if footprint_marked_deleted(design, wanted) {
+    // a name Delete took out of its library is not found, though its file stays until the library's Save ("Cannot update %s (footprint '%s' not found)."),
+    // unless the intent defines it itself (the design's copy wins): then the model has it and the file is not read
+    let marked = footprint_marked_deleted(design, wanted);
+    if marked && !model.intent_definitions.contains(wanted) {
         return None;
     }
-    if let Some(copy) = crate::library_search::installed_engine_footprint(footprints, wanted) {
-        return Some(Some(copy));
+    if !marked {
+        if let Some(copy) = crate::library_search::installed_engine_footprint(footprints, wanted) {
+            return Some(Some(copy));
+        }
     }
     let value = model.part(id).and_then(|p| p.value.clone());
     let probe = eda_model::Part { reference: id.to_string(), mpn: None, lcsc: None, value, package: None, footprint: Some(wanted.to_string()), symbol: None, datasheet: None, pins: vec![], body_nm: None, edge: None };
@@ -445,6 +538,51 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("Amplifier_Operational.kicad_sym"), LM358).unwrap();
         root
+    }
+
+    /// The marks the listings read from `design.json` alone ([`read_marks`]) are the ones the whole design gives ([`deleted_marks_in`]): a name the design holds a
+    /// copy of again is not marked.
+    #[test]
+    fn the_marks_read_alone_are_the_designs() {
+        let text = r#"{"schema":1,"provenance":{"engine_version":"0","intent_hash":"x","seed":0,"stage_hashes":[]},
+            "footprint_library":{"footprints":[{"name":"Mine:Back"}],"deleted":["Mine:Gone","Mine:Back"]},
+            "symbol_library":{"symbols":[],"deleted":["Mine:Alpha"]}}"#;
+        let root = std::env::temp_dir().join(format!("eda-marks-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("design.json"), text).unwrap();
+        let marks = read_marks(&root.join("design.json")).expect("read");
+        let design: Design = serde_json::from_str(text).unwrap();
+        assert_eq!((deleted_marks_in(&design, Kind::Footprint), deleted_marks_in(&design, Kind::Symbol)), (marks.footprints.clone(), marks.symbols.clone()), "the whole design's marks");
+        assert_eq!(marks.footprints.iter().map(String::as_str).collect::<Vec<_>>(), ["Mine:Gone"]);
+        assert_eq!(marks.symbols.iter().map(String::as_str).collect::<Vec<_>>(), ["Mine:Alpha"]);
+        assert_eq!(deleted_marks(&root, Kind::Footprint), marks.footprints, "and cached");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Timing of the marks' read against a whole `Design`'s parse: `EDA_MARKS_DIR=<a board folder> cargo test --release -p eda-cli --bin eda marks_timing --
+    /// --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn marks_timing() {
+        let dir = std::path::PathBuf::from(std::env::var("EDA_MARKS_DIR").expect("EDA_MARKS_DIR"));
+        let path = dir.join("design.json");
+        let time = |label: &str, f: &dyn Fn()| {
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                f();
+            }
+            eprintln!("{label}: {:?} per call", t.elapsed() / 20);
+        };
+        time("whole Design parse (read + serde)", &|| {
+            let _: Design = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        });
+        time("marks alone (read + serde of the names)", &|| {
+            read_marks(&path).unwrap();
+        });
+        deleted_marks(&dir, Kind::Footprint);
+        time("deleted_marks, cached (stat only)", &|| {
+            deleted_marks(&dir, Kind::Footprint);
+        });
     }
 
     #[test]

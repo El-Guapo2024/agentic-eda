@@ -17,6 +17,7 @@ import {
   PLACED_LABEL,
   RECENT_LABEL,
   scoreItemTerms,
+  searchSelectionKey,
   scoreItems,
   searchTerm,
   sourceLibrary,
@@ -194,6 +195,15 @@ test("a name Delete took out of its library is listed nowhere: recent, placed, p
   assert.equal(noFile.find((g) => g.lib === "Amplifier_Operational")!.count, 3, "a deleted name no file holds (a renamed New footprint) was never counted");
   const searched = composeGroups(input({ query: "lm", results: [{ name: "Amplifier_Operational", score: 40, items: [lm358] }, { name: "Device", score: 5, items: [{ ...r, score: 5 }, { ...c, score: 3 }] }], deleted }));
   assert.deepEqual(searched.map((g) => [g.lib, g.items.map((i) => i.id)]), [["Device", ["Device:C"]]], "a library whose only match is deleted is not listed");
+});
+
+test("a search's answer is selected from only once the marks of deleted names are known, and again when they change", () => {
+  const answer = { indexed: 3, libraries: [{}, {}] };
+  assert.equal(searchSelectionKey("lm", answer, null), null, "marks unknown: no key is kept");
+  const none = searchSelectionKey("lm", answer, new Set());
+  assert.ok(none !== null);
+  assert.notEqual(searchSelectionKey("lm", answer, new Set(["Device:R"])), none, "a change of marks is a new list to select from");
+  assert.equal(searchSelectionKey("lm", answer, new Set()), none);
 });
 
 test("an installed library that was opened lists its items and is no longer lazy; pinned libraries come first", () => {

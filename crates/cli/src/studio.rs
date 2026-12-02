@@ -1098,13 +1098,16 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
                 None => json!({ "error": "kind is footprint or symbol" }),
                 Some(kind) => {
                     let filter = crate::library_search::Filter::parse(&query_value(target, "pins"), &query_value(target, "fp_filters"), &query_value(target, "power")).with_columns(&query_value(target, "cols"));
+                    // `marked=1` (the studio): the names Delete marked are kept in, the choosers leave them out by the marks they ask for
+                    // (`/api/library/deleted`), the trees by their own list; any other caller (an agent) gets them left out
+                    let keep_marked = query_value(target, "marked") == "1";
                     match path {
-                        "/api/library/entries" => crate::library_search::entries(dir, kind, &query_value(target, "lib"), &filter),
+                        "/api/library/entries" => crate::library_search::entries(dir, kind, &query_value(target, "lib"), &filter, keep_marked),
                         // every library's items with their descriptions and fields, for the library editors' trees (UI-LEFT-3 L3-5)
                         "/api/library/entries_all" => crate::library_search::entries_all(dir, kind),
                         "/api/library/search" => {
                             let limit = query_value(target, "limit").parse::<usize>().ok().filter(|&n| n > 0).map_or(crate::library_search::SEARCH_LIMIT, |n| n.min(2000));
-                            crate::library_search::search(dir, kind, &query_value(target, "q"), &filter, limit)
+                            crate::library_search::search(dir, kind, &query_value(target, "q"), &filter, limit, keep_marked)
                         }
                         _ => crate::library_search::details(dir, kind, &query_value(target, "id")),
                     }

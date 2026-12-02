@@ -364,11 +364,11 @@ fn a_file_only_kicads_parser_refuses_is_not_listed_and_its_library_says_so() {
     assert!(v.get("verdict").is_none(), "{v}");
     assert_eq!(strings(&v["names"]), ["Chip", "Other"], "{v}");
     assert_eq!(v["load_error"].as_str().unwrap_or_default(), format!("Unable to read file '{}'\n{}", pretty.join("Strict.kicad_mod").display(), crate::library_verdict::KICAD_REFUSES));
-    let e = crate::library_search::entries(&dir, Kind::Footprint, "Fp", &crate::library_search::Filter::default());
+    let e = crate::library_search::entries(&dir, Kind::Footprint, "Fp", &crate::library_search::Filter::default(), false);
     let listed: Vec<String> = e["entries"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap().to_string()).collect();
     assert_eq!(listed, ["Chip", "Other"], "the chooser lists it no more");
     let found = loop {
-        let r = crate::library_search::search(&dir, Kind::Footprint, "Strict", &crate::library_search::Filter::default(), 50);
+        let r = crate::library_search::search(&dir, Kind::Footprint, "Strict", &crate::library_search::Filter::default(), 50, false);
         if r["status"] == "ready" {
             break r;
         }

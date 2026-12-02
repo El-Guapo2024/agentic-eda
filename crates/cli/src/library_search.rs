@@ -877,8 +877,10 @@ pub(crate) fn entries_all(dir: &Path, kind: Kind) -> Value {
     entries_all_in(kind, &*crate::library_tables::libs(dir, kind))
 }
 
-pub(crate) fn entries(dir: &Path, kind: Kind, lib: &str, filter: &Filter) -> Value {
-    entries_in(kind, &*crate::library_tables::libs(dir, kind), lib, &filter.without_deleted(dir, kind))
+/// `keep_marked`: the names Delete marked are listed too (the studio's choosers leave them out by `/api/library/deleted`); otherwise they are left out.
+pub(crate) fn entries(dir: &Path, kind: Kind, lib: &str, filter: &Filter, keep_marked: bool) -> Value {
+    let filter = if keep_marked { filter.clone() } else { filter.without_deleted(dir, kind) };
+    entries_in(kind, &*crate::library_tables::libs(dir, kind), lib, &filter)
 }
 
 /// The most items one search sends.
@@ -1114,8 +1116,10 @@ pub(crate) fn footprint_select(dir: &Path, filter: &Filter, zero_filters: bool) 
     footprint_select_in(&*crate::library_tables::libs(dir, Kind::Footprint), &filter.without_deleted(dir, Kind::Footprint), zero_filters, SELECT_LIMIT)
 }
 
-pub(crate) fn search(dir: &Path, kind: Kind, query: &str, filter: &Filter, limit: usize) -> Value {
-    search_in(kind, &*crate::library_tables::libs(dir, kind), query, &filter.without_deleted(dir, kind), limit)
+/// `keep_marked`: as [`entries`].
+pub(crate) fn search(dir: &Path, kind: Kind, query: &str, filter: &Filter, limit: usize, keep_marked: bool) -> Value {
+    let filter = if keep_marked { filter.clone() } else { filter.without_deleted(dir, kind) };
+    search_in(kind, &*crate::library_tables::libs(dir, kind), query, &filter, limit)
 }
 
 /// A symbol of the installed libraries, cut out of its library file and parsed alone: the editable definition (units, body styles, keywords,
@@ -1219,14 +1223,12 @@ pub(crate) fn deleted_json(dir: &Path, kind: Kind) -> Value {
 pub(crate) fn details(dir: &Path, kind: Kind, id: &str) -> Value {
     // A name Delete took out of its library is not found, though its file holds it until the library's Save (`library_place::refuse_deleted`): the chooser's
     // preview has nothing to draw.
-    if let Ok(design) = crate::board::read_design(dir) {
+    if crate::library_place::deleted_marks(dir, kind).contains(id) {
         let gone = match kind {
-            Kind::Footprint => crate::library_place::footprint_marked_deleted(&design, id).then(|| crate::library_place::deleted_footprint(id)),
-            Kind::Symbol => crate::library_place::symbol_marked_deleted(&design, id).then(|| crate::library_place::deleted_symbol(id)),
+            Kind::Footprint => crate::library_place::deleted_footprint(id),
+            Kind::Symbol => crate::library_place::deleted_symbol(id),
         };
-        if let Some(gone) = gone {
-            return json!({ "error": crate::board::reasons(&[gone]) });
-        }
+        return json!({ "error": crate::board::reasons(&[gone]) });
     }
     details_in(kind, &*crate::library_tables::libs(dir, kind), id)
 }
