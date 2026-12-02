@@ -29,7 +29,11 @@ pub(crate) fn place_preview(dir: &Path, body: &[u8]) -> Value {
         Err(e) => return e,
     };
     // the definition of an installed symbol goes in with the command, as `board::step_quiet` puts it in before the commit
-    let cmd = crate::library_place::with_installed_definitions(dir, &cmd, &design, &model).unwrap_or(cmd);
+    let cmd = match crate::library_place::with_installed_definitions(dir, &cmd, &design, &model) {
+        Ok(rewritten) => rewritten.unwrap_or(cmd),
+        // a library item Delete took out of its library is not placed (`library_place::refuse_deleted`)
+        Err(e) => return json!({ "ok": false, "message": crate::board::reasons(&e) }),
+    };
     // Import Sheet's contents in the hand (`placeSheetContents` starts a move of what it read; UI-LEFT S17): the file is read into the command, as the commit reads it
     let cmd = match crate::sheet_import::with_loaded_file(&cmd, dir) {
         Ok(read) => read.unwrap_or(cmd),

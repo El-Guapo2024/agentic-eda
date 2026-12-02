@@ -2136,7 +2136,7 @@ fn all_failures(board: &Board, model: &ConstraintModel) -> usize {
 fn step_quiet(dir: &Path, cmd: &Cmd, strictness: Strictness, baseline: Option<eda_model::ir::Design>) -> Result<(String, &'static str), Vec<CheckResult>> {
     let (meta, mut design, mut model) = load(dir)?;
     // A symbol or footprint out of a library of the library tables goes in with its definition (`crate::library_place`).
-    let with_definitions = crate::library_place::with_installed_definitions(dir, cmd, &design, &model);
+    let with_definitions = crate::library_place::with_installed_definitions(dir, cmd, &design, &model)?;
     let cmd = with_definitions.as_ref().unwrap_or(cmd);
     // The Footprint Editor opening a library's footprint the design has no copy of: the library's file goes in with the open (`crate::library_place`).
     let with_opened = crate::library_place::with_opened_footprint(dir, cmd, &design)?;

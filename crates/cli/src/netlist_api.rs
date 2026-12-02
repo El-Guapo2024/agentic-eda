@@ -21,7 +21,7 @@ const ROOT_SHEETFILE: &str = "board.kicad_sch";
 /// `req` with the library footprints the netlist names: each one's library copy (`m_frame->LoadFootprint( aFootprintId )`), the `Lib:Name` a bare (legacy)
 /// name is found under (`LoadFootprintWithOptionalNickname`: the libraries in alphabetical order), whether there is a footprint library at all, and the root
 /// sheet's file. A name the libraries do not have is left out: the updater says so in KiCad's words. A file that cannot be read is left to the updater too.
-pub(crate) fn filled<F: LibSource + ?Sized>(req: &ImportNetlist, model: &ConstraintModel, footprints: &F) -> ImportNetlist {
+pub(crate) fn filled<F: LibSource + ?Sized>(req: &ImportNetlist, model: &ConstraintModel, footprints: &F, deleted: &dyn Fn(&str) -> bool) -> ImportNetlist {
     let mut out = req.clone();
     out.root_sheetfile = ROOT_SHEETFILE.to_string();
     let listed = footprints.listed(Kind::Footprint);
@@ -41,7 +41,8 @@ pub(crate) fn filled<F: LibSource + ?Sized>(req: &ImportNetlist, model: &Constra
             out.found_as.insert(name.clone(), full.clone());
             full
         };
-        if out.definitions.contains_key(&full) || out.library.contains_key(&full) {
+        // a name Delete took out of its library is not read from its file, which stays until the library's Save (KiCad: "footprint not found")
+        if out.definitions.contains_key(&full) || out.library.contains_key(&full) || deleted(&full) {
             continue;
         }
         let Some(engine) = crate::library_search::installed_engine_footprint(footprints, &full) else { continue };
@@ -64,7 +65,7 @@ pub(crate) fn test(dir: &Path, body: &[u8]) -> Value {
         Ok(loaded) => loaded,
         Err(e) => return json!({ "ok": false, "message": board::reasons(&e) }),
     };
-    let req = filled(&req, &model, &*crate::library_tables::libs(dir, Kind::Footprint));
+    let req = filled(&req, &model, &*crate::library_tables::libs(dir, Kind::Footprint), &|name| crate::library_place::footprint_marked_deleted(&design, name));
     let report = eda_ops::netlist_update::test_netlist(design, &model, meta.snap_nm, meta.spacing_nm, &req);
     report_json(&report)
 }

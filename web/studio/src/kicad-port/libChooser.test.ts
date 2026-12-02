@@ -174,6 +174,26 @@ test("with no query the tree is: recently used, already placed, the project's li
   assert.equal(groups.find((g) => g.lib === "eda")!.project, true);
 });
 
+test("a name Delete took out of its library is listed nowhere: recent, placed, project, a loaded library, a search's answer, an unloaded library's count", () => {
+  const deleted = new Set(["Device:R", "Amplifier_Operational:LM358"]);
+  const groups = composeGroups(
+    input({
+      recent: [r, c],
+      placed: [lm358, c],
+      project: [r],
+      installed: [{ name: "Device", count: undefined }, { name: "Amplifier_Operational", count: 3 }],
+      loaded: new Map([["Device", [r, c]]]),
+      deleted,
+    })
+  );
+  const ids = groups.flatMap((g) => g.items.map((i) => i.id));
+  assert.ok(!ids.includes("Device:R") && !ids.includes("Amplifier_Operational:LM358"), JSON.stringify(ids));
+  assert.deepEqual(groups.find((g) => g.lib === "Device")!.items.map((i) => i.id), ["Device:C"]);
+  assert.equal(groups.find((g) => g.lib === "Amplifier_Operational")!.count, 2, "the unloaded library's count less its deleted name");
+  const searched = composeGroups(input({ query: "lm", results: [{ name: "Amplifier_Operational", score: 40, items: [lm358] }, { name: "Device", score: 5, items: [{ ...r, score: 5 }, { ...c, score: 3 }] }], deleted }));
+  assert.deepEqual(searched.map((g) => [g.lib, g.items.map((i) => i.id)]), [["Device", ["Device:C"]]], "a library whose only match is deleted is not listed");
+});
+
 test("an installed library that was opened lists its items and is no longer lazy; pinned libraries come first", () => {
   const groups = composeGroups(input({ loaded: new Map([["Device", [r, c]]]), pinned: new Set(["Device", "74xx"]) }));
   assert.deepEqual(groups.map((g) => g.lib), ["74xx", "Device", "4xxx", "Amplifier_Operational"], "pinned first, each by name");

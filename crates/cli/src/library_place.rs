@@ -24,6 +24,10 @@
 //!     `PutLibrarySymbol` of the library's symbol ([`with_opened_symbol`]), the same for the Symbol Editor.
 //!
 //! A symbol the model already resolves (the intent's own, one it already uses, one the design keeps) is left alone: the design's copy wins.
+//!
+//! A `Lib:Name` Delete or Rename took out of its library (`FootprintLibrarySection::deleted`, `SymbolLibrarySection::deleted`) is gone, though its file holds it
+//! until the library's Save: a place of it, an exchange onto it and a change to it are refused ([`refuse_deleted`]), and nothing reads it back from the file
+//! (KiCad deletes a footprint's file at once and a symbol's buffer: `LoadFootprint` / `GetLibSymbol` find nothing).
 
 use crate::library_index::{Kind, LibSource};
 use eda_model::ir::Design;
@@ -51,11 +55,55 @@ fn places_from_libraries(cmd: &Cmd) -> bool {
 
 /// `cmd` with the definitions of the library symbols and footprints it names, or `None` when there is nothing to add. `dir` is the board's folder: its
 /// library tables say where the libraries are.
-pub(crate) fn with_installed_definitions(dir: &Path, cmd: &Cmd, design: &Design, model: &ConstraintModel) -> Option<Cmd> {
+/// Refused (nothing of the command applied) when it places, puts on a part or changes to a library item Delete marked ([`refuse_deleted`]).
+pub(crate) fn with_installed_definitions(dir: &Path, cmd: &Cmd, design: &Design, model: &ConstraintModel) -> Result<Option<Cmd>, Vec<eda_model::CheckResult>> {
     if !places_from_libraries(cmd) {
-        return None;
+        return Ok(None);
     }
-    rewrite(cmd, design, model, &*crate::library_tables::libs(dir, Kind::Symbol), &*crate::library_tables::libs(dir, Kind::Footprint))
+    refuse_deleted(cmd, design, model)?;
+    Ok(rewrite(cmd, design, model, &*crate::library_tables::libs(dir, Kind::Symbol), &*crate::library_tables::libs(dir, Kind::Footprint)))
+}
+
+/// `cmd`, refused when it reads out of a library an item Delete (or Rename) took out of it, whose file stays until the library's Save: a place of the footprint
+/// (`PlaceFootprint`), an exchange of parts onto it (`ExchangeFootprints`: Change Footprint to it, or Update Footprint of a part on it), a place of the symbol
+/// (`AddSymbol`, `AddPowerSymbol`) or a change to it (Change Symbols, Edit Symbol Library Links, a variant's symbol) -- one error per name, the whole
+/// command refused, a batch too. In KiCad the footprint's file is gone at once (`FOOTPRINT_EDIT_FRAME::DeleteFootprintFromLibrary`) and `LoadFootprint` finds
+/// nothing ("footprint not found"); the symbol's buffer is gone (`LIB_BUFFER::DeleteBuffer`) and `GetLibSymbol` finds nothing.
+///
+/// A symbol the intent's model defines itself is not a library's and is not refused (the design's own copy of a deleted name is gone with the Delete: a
+/// placed symbol's copy too, the project library being the schematic's library symbols here). A Footprint field edit (`EditSymbolFields`, `SetSymbolFields`) is not refused either: the field takes the text and the board stays as it was
+/// ([`footprint_found`] finds nothing), as `replaceFootprint` leaves a footprint it cannot find.
+pub(crate) fn refuse_deleted(cmd: &Cmd, design: &Design, model: &ConstraintModel) -> Result<(), Vec<eda_model::CheckResult>> {
+    let mut refused: Vec<eda_model::CheckResult> = Vec::new();
+    deleted_names(cmd, design, model, &mut refused);
+    if refused.is_empty() { Ok(()) } else { Err(refused) }
+}
+
+fn deleted_names(cmd: &Cmd, design: &Design, model: &ConstraintModel, out: &mut Vec<eda_model::CheckResult>) {
+    let footprint = |name: &str, out: &mut Vec<eda_model::CheckResult>| {
+        if footprint_marked_deleted(design, name) && !out.iter().any(|c| c.location.as_deref() == Some(name)) {
+            out.push(deleted_footprint(name));
+        }
+    };
+    let symbol = |lib_id: &str, out: &mut Vec<eda_model::CheckResult>| {
+        if symbol_marked_deleted(design, lib_id) && lacks_definition(lib_id, design, model) && !out.iter().any(|c| c.location.as_deref() == Some(lib_id)) {
+            out.push(deleted_symbol(lib_id));
+        }
+    };
+    match cmd {
+        Cmd::Batch { cmds } => cmds.iter().for_each(|c| deleted_names(c, design, model, out)),
+        Cmd::OnSheet { cmd, .. } | Cmd::InGroup { cmd, .. } | Cmd::OverrideLocks { cmd } => deleted_names(cmd, design, model, out),
+        Cmd::PlaceFootprint { footprint: name, .. } => footprint(name.trim(), out),
+        Cmd::ExchangeFootprints { references, footprint: to, .. } => match to {
+            Some(f) => footprint(f.trim(), out),
+            None => references.iter().filter_map(|r| model.part(r)).for_each(|p| footprint(&eda_model::footprint::library_lookup_name(p, &model.footprints), out)),
+        },
+        Cmd::AddSymbol { lib_id, .. } | Cmd::AddPowerSymbol { lib_id, .. } => symbol(lib_id, out),
+        Cmd::SetSymbolLibIds { changes, .. } => changes.iter().for_each(|(_, to)| symbol(to, out)),
+        Cmd::SetVariantSymbol { lib_id: Some(lib_id), .. } => symbol(lib_id.trim(), out),
+        Cmd::SchEdit(eda_ops::sch_edit::SchCmd::ChangeSymbol { lib_id, .. }) => symbol(lib_id.trim(), out),
+        _ => {}
+    }
 }
 
 /// `open_footprint_for_edit` of a footprint the design has no copy of, out of a library of the library tables (`Lib:Name`: `Name.kicad_mod` in the folder
@@ -252,7 +300,7 @@ fn rewrite<S: LibSource + ?Sized, F: LibSource + ?Sized>(cmd: &Cmd, design: &Des
             })
         }
         Cmd::ImportNetlist(req) => {
-            let filled = crate::netlist_api::filled(req, model, footprints);
+            let filled = crate::netlist_api::filled(req, model, footprints, &|name| footprint_marked_deleted(design, name));
             (filled != *req).then_some(Cmd::ImportNetlist(filled))
         }
         Cmd::PlaceFootprint { footprint, at, reference, value, definition: None } => {
@@ -274,6 +322,10 @@ fn installed_library_footprint<F: LibSource + ?Sized>(footprints: &F, name: &str
 /// Does something have the footprint `wanted` for the part `id`: a library of the tables, the Footprint Editor, or the model itself (another part's, a built-in package)?
 /// `Some(library entry)` where a library has it (the command carries that copy), `Some(None)` where the model or the editor has it, `None` where nothing does.
 fn find_footprint<F: LibSource + ?Sized>(wanted: &str, id: &str, design: &Design, model: &ConstraintModel, footprints: &F) -> Option<Option<eda_model::Footprint>> {
+    // a name Delete took out of its library is not found, though its file stays until the library's Save ("Cannot update %s (footprint '%s' not found).")
+    if footprint_marked_deleted(design, wanted) {
+        return None;
+    }
     if let Some(copy) = crate::library_search::installed_engine_footprint(footprints, wanted) {
         return Some(Some(copy));
     }
@@ -297,6 +349,10 @@ pub(crate) fn library_copy<F: LibSource + ?Sized>(name: &str, design: &Design, f
         let mut copy = entry.to_engine_footprint();
         copy.name = name.to_string();
         return Some(LibraryCopy { footprint: copy, facts: eda_model::fp_compare::LibraryFacts::of_library_footprint(entry) });
+    }
+    // a name Delete took out of its library has no library copy, though its file stays until the library's Save
+    if footprint_marked_deleted(design, name) {
+        return None;
     }
     let footprint = crate::library_search::installed_engine_footprint(footprints, name)?;
     // The installed file as the editor reads it, for the values the engine copy drops. A file the editor refuses keeps no facts: every override of the

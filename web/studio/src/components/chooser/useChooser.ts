@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchEntries, searchInstalled, warmUpSearch, type ChooserFilter, type SearchAnswer } from "../../api/libraryChooserClient";
 import { askInstalledLibraries, installedGeneration, type InstalledLibrary } from "../../api/libraryIndexClient";
+import { fetchFootprintLibraryNames, fetchSymbolEditorNames } from "../../api/client";
 import { useLibrariesGeneration } from "../../state/liveLibraries";
 import {
   composeGroups,
@@ -78,6 +79,7 @@ export interface Chooser {
 }
 
 const DEBOUNCE_MS = 200;
+const NONE_DELETED: ReadonlySet<string> = new Set();
 
 /** The libraries that were open when a chooser was last closed (`m_LibTree.open_libs`), per tree (`treeKey`), for this page's life. */
 const rememberedOpen = new Map<string, Set<string>>();
@@ -147,6 +149,26 @@ export function useChooser(o: ChooserOptions): Chooser {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, kind]);
+
+  // What Delete and Rename took out of a library (its file holds it until the library's Save): the chooser lists it nowhere, as the library trees do not
+  // (`withoutDeleted`). KiCad deletes a footprint's file at once and a symbol's buffer, so its chooser never sees one. Asked as the dialog opens: a modal
+  // chooser, nothing is deleted while it is up.
+  const [deleted, setDeleted] = useState<ReadonlySet<string>>(NONE_DELETED);
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    (kind === "footprint" ? fetchFootprintLibraryNames() : fetchSymbolEditorNames())
+      .then((r) => {
+        const gone = r.deleted ?? [];
+        if (!cancelled) setDeleted((prev) => (prev.size === gone.length && gone.every((n) => prev.has(n)) ? prev : new Set(gone)));
+      })
+      .catch(() => {
+        /* the backend is busy: list what the libraries hold */
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [active, kind]);
 
   // Closing: the libraries that were open are open the next time (`m_LibTree.open_libs`).
@@ -293,9 +315,10 @@ export function useChooser(o: ChooserOptions): Chooser {
         results: listed ? listed.libraries : null,
         pinned,
         shownColumns,
+        deleted,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kind, searching, debounced, o.recent, o.placed, o.project, o.extra, shownInstalled, loaded, listed, pinned, kept, shownColumns]
+    [kind, searching, debounced, o.recent, o.placed, o.project, o.extra, shownInstalled, loaded, listed, pinned, kept, shownColumns, deleted]
   );
   const rows = useMemo(() => visibleRows(groups, { groups: openGroups, items: openItems, searching }, kind), [groups, openGroups, openItems, searching, kind]);
 

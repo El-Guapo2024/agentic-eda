@@ -84,6 +84,32 @@
     return !!t(await until(() => !dialog(title), 6000), `${title}: ${name} made and put in the project's table`);
   };
   const run = async (id) => { const r = await E.run(id); await sleep(300); return r; };
+  /** The Footprint Chooser of Place Footprint (PCB tab) with the library `lib` opened: the ids it lists of that library, or null when it did not open. Cancelled
+   *  after, with Place Footprint ended, and back on the Footprint tab. */
+  const chooserListsOf = async (lib) => {
+    await clickTab("PCB");
+    if (E.state().placeFootprint !== "idle") { await E.run("common.Interactive.cancel"); await until(() => E.state().placeFootprint === "idle", 3000); }
+    await E.run("pcbnew.EditorControl.placeFootprint");
+    const root = await until(() => document.querySelector("[data-footprint-chooser]"), 6000);
+    let listed = null;
+    if (root) {
+      const group = () => root.querySelector(`[data-chooser-tree] [data-library="${CSS.escape(lib)}"]`);
+      if (await until(() => group(), 20000)) {
+        if (group().getAttribute("aria-expanded") !== "true") group().click();
+        // opened and its items in (the count is "…" while they load)
+        if (await until(() => group()?.getAttribute("aria-expanded") === "true" && !group().textContent.includes("…"), 10000)) {
+          await sleep(400);
+          listed = [...root.querySelectorAll(`[data-chooser-tree] [data-id]`)].map((r) => r.dataset.id).filter((id) => id.startsWith(`${lib}:`));
+        }
+      }
+      root.querySelector("[data-chooser-cancel]")?.click();
+      await sleep(300);
+    }
+    await E.run("common.Interactive.cancel");
+    await until(() => E.state().placeFootprint === "idle", 3000);
+    await clickTab("Footprint");
+    return listed;
+  };
   /** The prompt of Rename ("Change Symbol Name" / "Change Footprint Name"): the new name typed and Rename clicked. */
   const answerRename = async (title, name) => {
     const d = await until(() => dialog(title), 4000);
@@ -197,10 +223,19 @@
     t(await until(async () => (await json("/api/footprint_library")).project.includes(renamed), 5000), "renamed in the design");
     t((await items("footprint", FP)).includes("Untitled"), "the folder keeps the old file until Save");
     t((await modified("footprint")).items.includes(renamed), "the renamed footprint is modified");
+    // the old name, marked deleted though its file is there, is gone everywhere the library tree hides it: the Footprint Chooser does not list it, and a place
+    // of it is refused (KiCad's file is gone: `LoadFootprint` finds nothing)
+    t((await json("/api/footprint_library")).deleted?.includes(id), "the old name is marked deleted");
+    const listed = await chooserListsOf(FP);
+    t(listed !== null && !listed.includes(id), `the Footprint Chooser does not list ${id}: ${JSON.stringify(listed)}`);
+    const placed = await cmd({ op: "place_footprint", footprint: id, at: { x: 0, y: 0 } });
+    t(placed.ok === false && /deleted/.test(JSON.stringify(placed)), `a place of it is refused: ${JSON.stringify(placed).slice(0, 200)}`);
     await selectItem(renamed);
     const r = await run("common.Control.save");
     t(r.ok, `Save: ${JSON.stringify(r).slice(0, 160)}`);
     t(await until(async () => JSON.stringify(await items("footprint", FP)) === JSON.stringify(["LbChip"]), 5000), `the folder: ${JSON.stringify(await items("footprint", FP))}`);
+    const after = await until(async () => { const l = await chooserListsOf(FP); return l?.includes(renamed) ? l : null; }, 20000, 500);
+    t(after && !after.includes(id), `saved, the chooser lists the new name only: ${JSON.stringify(after)}`);
   });
 
   await scenario("footprint: the loaded footprint's file changed on disk reloads it unasked when it is not modified", async (t) => {

@@ -1185,6 +1185,17 @@ pub(crate) fn details_in<S: LibSource + ?Sized>(kind: Kind, src: &S, id: &str) -
 }
 
 pub(crate) fn details(dir: &Path, kind: Kind, id: &str) -> Value {
+    // A name Delete took out of its library is not found, though its file holds it until the library's Save (`library_place::refuse_deleted`): the chooser's
+    // preview has nothing to draw.
+    if let Ok((_, design, _)) = crate::board::load(dir) {
+        let gone = match kind {
+            Kind::Footprint => crate::library_place::footprint_marked_deleted(&design, id).then(|| crate::library_place::deleted_footprint(id)),
+            Kind::Symbol => crate::library_place::symbol_marked_deleted(&design, id).then(|| crate::library_place::deleted_symbol(id)),
+        };
+        if let Some(gone) = gone {
+            return json!({ "error": crate::board::reasons(&[gone]) });
+        }
+    }
     details_in(kind, &*crate::library_tables::libs(dir, kind), id)
 }
 

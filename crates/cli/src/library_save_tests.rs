@@ -318,6 +318,76 @@ fn a_library_symbol_marked_deleted_is_not_opened_from_its_file() {
     assert_eq!(in_design(&dir, "Mine:Zeta").pins.len(), 1);
 }
 
+fn design_text(dir: &Path) -> String {
+    serde_json::to_string(&board::load(dir).unwrap().1).unwrap()
+}
+
+/// A library footprint Delete marked (its file stays until the library's Save) is not placed, not exchanged onto a part, and not found by Update PCB, the compare
+/// tools or the chooser's preview. They used to read the file: the board got a footprint the next library Save deletes. In KiCad the file is gone at once
+/// (`FOOTPRINT_EDIT_FRAME::DeleteFootprintFromLibrary`): `PCB_BASE_FRAME::LoadFootprint` finds nothing, the place does nothing and the exchange reports the
+/// footprint not found. A refused command changes nothing, in a batch too.
+#[test]
+fn a_library_footprint_marked_deleted_is_not_placed_exchanged_or_found() {
+    use eda_model::units::mm;
+    let dir = board_with_footprint_library("libsave_place_deleted");
+    crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Mine:Chip".into() }, false, "ui").unwrap();
+    assert!(dir.join("libs").join("Mine.pretty").join("Chip.kicad_mod").is_file(), "the file stays until the library's Save");
+    let place = Cmd::PlaceFootprint { footprint: "Mine:Chip".into(), at: eda_model::ir::Point { x: mm(10.0), y: mm(15.0) }, reference: String::new(), value: String::new(), definition: None };
+    let change = Cmd::ExchangeFootprints { references: vec!["U1".into()], footprint: Some("Mine:Chip".into()), options: eda_ops::ExchangeOptions::change(), library: Default::default(), library_items: Default::default() };
+    let moved = Cmd::MoveTo { part: "U2".into(), x: mm(12.0), y: mm(12.0) };
+    let before = design_text(&dir);
+    for cmd in [place.clone(), change.clone(), Cmd::Batch { cmds: vec![moved.clone(), place.clone()] }, Cmd::Batch { cmds: vec![moved, change.clone()] }] {
+        let refused = crate::board::step(&dir, cmd.clone(), false, "ui").map(|_| ()).unwrap_err();
+        assert!(crate::board::reasons(&refused).contains("deleted"), "{cmd:?}: {}", crate::board::reasons(&refused));
+        assert_eq!(design_text(&dir), before, "{cmd:?}: nothing applied");
+    }
+    let (_, design, model) = board::load(&dir).unwrap();
+    let libs = library_tables::libs(&dir, Kind::Footprint);
+    assert!(crate::library_place::library_copy("Mine:Chip", &design, &*libs).is_none(), "the compare tools find no library copy");
+    assert!(!crate::library_place::footprint_found("Mine:Chip", "U1", &design, &model, &*libs), "Update PCB / a Footprint field edit finds nothing to put on the part");
+    assert!(crate::library_search::details(&dir, Kind::Footprint, "Mine:Chip")["error"].is_string(), "the chooser's preview finds nothing");
+    // undone, the footprint is the library's again: found, placed and put on a part
+    crate::board::undo(&dir, "ui", None).unwrap();
+    let (_, design, model) = board::load(&dir).unwrap();
+    assert!(crate::library_place::library_copy("Mine:Chip", &design, &*libs).is_some());
+    assert!(crate::library_place::footprint_found("Mine:Chip", "U1", &design, &model, &*libs));
+    assert!(crate::library_search::details(&dir, Kind::Footprint, "Mine:Chip")["error"].is_null());
+    crate::board::step(&dir, place, false, "ui").unwrap();
+    crate::board::step(&dir, change, false, "ui").unwrap();
+}
+
+/// The symbol sibling of `a_library_footprint_marked_deleted_is_not_placed_exchanged_or_found`: a symbol Delete marked is not placed (Add Symbol, Place Power),
+/// not changed to (Change Symbols, Set Symbol Lib IDs, a variant's symbol) and not previewed by the chooser -- `SYMBOL_LIBRARY_MANAGER`'s buffer of the library
+/// no longer has it, so `GetBufferedSymbol` / `LoadSymbol` find nothing.
+#[test]
+fn a_library_symbol_marked_deleted_is_not_placed_or_changed_to() {
+    use eda_model::units::mm;
+    let dir = board_with_symbol_library("libsave_sym_place_deleted");
+    let at = eda_model::ir::Point { x: mm(50.8), y: mm(50.8) };
+    let add = |id: &str, lib_id: &str| Cmd::AddSymbol { id: id.into(), lib_id: lib_id.into(), at, rot_millideg: 0, value: String::new(), footprint: String::new(), unit: 1, annotate: None };
+    crate::board::step(&dir, add("U9", "Mine:Zeta"), false, "ui").unwrap();
+    crate::board::step(&dir, Cmd::DeleteLibrarySymbol { lib_id: "Mine:Alpha".into() }, false, "ui").unwrap();
+    let before = design_text(&dir);
+    let refused_cmds = [
+        add("U8", "Mine:Alpha"),
+        Cmd::AddPowerSymbol { lib_id: "Mine:Alpha".into(), at, rot_millideg: 0, net: "VCC".into(), pin: "1".into(), annotate: None },
+        Cmd::SchEdit(eda_ops::sch_edit::SchCmd::ChangeSymbol { id: "U9".into(), lib_id: "Mine:Alpha".into() }),
+        Cmd::SetSymbolLibIds { changes: vec![("Mine:Zeta".into(), "Mine:Alpha".into())], update_fields: false },
+        Cmd::SetVariantSymbol { variant: "Alt".into(), id: "U9".into(), lib_id: Some("Mine:Alpha".into()) },
+        Cmd::Batch { cmds: vec![Cmd::MoveTo { part: "U2".into(), x: mm(12.0), y: mm(12.0) }, add("U8", "Mine:Alpha")] },
+    ];
+    for cmd in refused_cmds {
+        let refused = crate::board::step(&dir, cmd.clone(), false, "ui").map(|_| ()).unwrap_err();
+        assert!(crate::board::reasons(&refused).contains("deleted"), "{cmd:?}: {}", crate::board::reasons(&refused));
+        assert_eq!(design_text(&dir), before, "{cmd:?}: nothing applied");
+    }
+    assert!(crate::library_search::details(&dir, Kind::Symbol, "Mine:Alpha")["error"].is_string(), "the chooser's preview finds nothing");
+    // undone, the symbol is the library's again
+    crate::board::undo(&dir, "ui", None).unwrap();
+    assert!(crate::library_search::details(&dir, Kind::Symbol, "Mine:Alpha")["error"].is_null());
+    crate::board::step(&dir, add("U8", "Mine:Alpha"), false, "ui").unwrap();
+}
+
 /// A library's file that is there and cannot be parsed is not "no footprint with this name" (for which the editor starts a blank one): the read says why,
 /// and the open is refused -- `PCB_BASE_FRAME::LoadFootprint` gives nothing on the `IO_ERROR`, `LoadFootprintFromLibrary` leaves the editor as it was.
 #[test]

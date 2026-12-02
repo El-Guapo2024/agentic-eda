@@ -143,7 +143,7 @@ fn a_qa_schematics_netlist_imported_is_that_schematics_board_to_kicad_cli() {
     // the dry run says what the update does
     let (meta, design, model) = load(&dir).unwrap();
     let libs = crate::library_tables::libs(&dir, crate::library_index::Kind::Footprint);
-    let filled = crate::netlist_api::filled(&ImportNetlist::new(&text, "test_global_promotion_2.net", options), &model, &*libs);
+    let filled = crate::netlist_api::filled(&ImportNetlist::new(&text, "test_global_promotion_2.net", options), &model, &*libs, &|_| false);
     let dry = eda_ops::netlist_update::test_netlist(design, &model, meta.snap_nm, meta.spacing_nm, &filled);
     let lines: Vec<&str> = dry.lines.iter().map(|l| l.text.as_str()).collect();
     eprintln!("Load and Test Netlist:\n{}", lines.join("\n"));

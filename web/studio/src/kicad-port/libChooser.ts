@@ -462,6 +462,34 @@ export interface ComposeInput {
   pinned: ReadonlySet<string>;
   /** The tree's shown columns (Select Columns...): their values are search words of the items the browser scores. */
   shownColumns?: readonly string[];
+  /**
+   * What Delete and Rename took out of a library (`Lib:Name`, the names endpoints' `deleted`), whose file holds it until the library's Save: listed nowhere.
+   * KiCad deletes a footprint's file at once (`FOOTPRINT_EDIT_FRAME::DeleteFootprintFromLibrary`) and a symbol's buffer (`LIB_BUFFER::DeleteBuffer`).
+   */
+  deleted?: ReadonlySet<string>;
+}
+
+/** The count of a library not loaded yet, less its names marked deleted (the index counts its files). */
+function unloadedCount(lib: string, count: number | undefined, deleted: ReadonlySet<string> | undefined): number | undefined {
+  if (count === undefined || !deleted) return count;
+  const gone = [...deleted].filter((d) => d.startsWith(`${lib}:`)).length;
+  return Math.max(0, count - gone);
+}
+
+/** [`ComposeInput`] less the items it marks deleted (every group; a search's library left with none is dropped). */
+function withoutDeletedItems(input: ComposeInput): ComposeInput {
+  const gone = input.deleted;
+  if (!gone || gone.size === 0) return input;
+  const keep = (items: readonly ChooserItem[]) => (items.some((i) => gone.has(i.id)) ? items.filter((i) => !gone.has(i.id)) : items);
+  return {
+    ...input,
+    recent: keep(input.recent),
+    placed: input.placed && keep(input.placed),
+    project: input.project && keep(input.project),
+    extra: input.extra && { label: input.extra.label, items: keep(input.extra.items) },
+    loaded: new Map([...input.loaded].map(([lib, items]) => [lib, keep(items)])),
+    results: input.results && input.results.map((r) => ({ ...r, items: keep(r.items) })).filter((r) => r.items.length > 0),
+  };
 }
 
 /**
@@ -469,7 +497,8 @@ export interface ComposeInput {
  * (its items once loaded). With a query: the groups of the browser, scored and with the items that scored; the installed libraries from the server's
  * answer, in order of their best item; a group with no item left is hidden (`GetChildren` drops a node whose score is 0).
  */
-export function composeGroups(input: ComposeInput): ChooserGroup[] {
+export function composeGroups(given: ComposeInput): ChooserGroup[] {
+  const input = withoutDeletedItems(given);
   const { kind, query } = input;
   const searching = parseQuery(query).length > 0;
   const groups: ChooserGroup[] = [];
@@ -521,7 +550,7 @@ export function composeGroups(input: ComposeInput): ChooserGroup[] {
         }
         continue;
       }
-      groups.push({ lib: lib.name, description: lib.description, pinned: input.pinned.has(lib.name), items: items ? [...items] : [], count: items ? items.length : lib.count, lazy: !items, score: 0 });
+      groups.push({ lib: lib.name, description: lib.description, pinned: input.pinned.has(lib.name), items: items ? [...items] : [], count: items ? items.length : unloadedCount(lib.name, lib.count, input.deleted), lazy: !items, score: 0 });
     }
   }
   return orderGroups(groups, searching);
