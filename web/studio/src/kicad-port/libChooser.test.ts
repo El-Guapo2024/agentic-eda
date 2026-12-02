@@ -18,6 +18,7 @@ import {
   RECENT_LABEL,
   scoreItemTerms,
   searchSelectionKey,
+  footprintSelectionKey,
   scoreItems,
   searchTerm,
   sourceLibrary,
@@ -195,6 +196,15 @@ test("a name Delete took out of its library is listed nowhere: recent, placed, p
   assert.equal(noFile.find((g) => g.lib === "Amplifier_Operational")!.count, 3, "a deleted name no file holds (a renamed New footprint) was never counted");
   const searched = composeGroups(input({ query: "lm", results: [{ name: "Amplifier_Operational", score: 40, items: [lm358] }, { name: "Device", score: 5, items: [{ ...r, score: 5 }, { ...c, score: 3 }] }], deleted }));
   assert.deepEqual(searched.map((g) => [g.lib, g.items.map((i) => i.id)]), [["Device", ["Device:C"]]], "a library whose only match is deleted is not listed");
+});
+
+test("a footprint selector's answer is kept by the footprint marks it was given under", () => {
+  const none = footprintSelectionKey(new Set(), 2, ["R_*"]);
+  assert.equal(footprintSelectionKey(new Set(), 2, ["R_*"]), none);
+  assert.notEqual(footprintSelectionKey(new Set(["Mine:Chip"]), 2, ["R_*"]), none, "a Delete is a new ask");
+  assert.equal(footprintSelectionKey(new Set(["B:x", "A:y"]), 2, ["R_*"]), footprintSelectionKey(new Set(["A:y", "B:x"]), 2, ["R_*"]), "in any order");
+  assert.notEqual(footprintSelectionKey(null, 2, ["R_*"]), none, "marks not known: a key of their own");
+  assert.notEqual(footprintSelectionKey(new Set(), 3, ["R_*"]), none);
 });
 
 test("a search's answer is selected from only once the marks of deleted names are known, and again when they change", () => {

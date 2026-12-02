@@ -36,13 +36,26 @@ pub(crate) fn filled<F: LibSource + ?Sized>(req: &ImportNetlist, model: &Constra
         let full = if name.contains(':') {
             name.clone()
         } else {
-            let Some(lib) = libraries.iter().find(|lib| footprints.lib_path(Kind::Footprint, lib).is_ok_and(|p| p.join(format!("{name}.kicad_mod")).is_file())) else { continue };
+            // (`LoadFootprintWithOptionalNickname`: a library whose footprint of the name Delete marked does not have it; the next one may)
+            let has = |lib: &&String| footprints.lib_path(Kind::Footprint, lib).is_ok_and(|p| p.join(format!("{name}.kicad_mod")).is_file());
+            let Some(lib) = libraries.iter().filter(has).find(|lib| !deleted(&format!("{lib}:{name}"))) else {
+                // only marked ones have it: not found, though the board's model may still know it
+                if libraries.iter().any(|lib| has(&lib)) {
+                    out.not_found.insert(name.clone());
+                }
+                continue;
+            };
             let full = format!("{lib}:{name}");
             out.found_as.insert(name.clone(), full.clone());
             full
         };
-        // a name Delete took out of its library is not read from its file, which stays until the library's Save (KiCad: "footprint not found")
-        if out.definitions.contains_key(&full) || out.library.contains_key(&full) || deleted(&full) {
+        // a name Delete took out of its library is not found, though its file stays until the library's Save, and the board's model may still know it (a part
+        // on it): the updater says "not found" (KiCad's file is gone)
+        if deleted(&full) {
+            out.not_found.insert(full);
+            continue;
+        }
+        if out.definitions.contains_key(&full) || out.library.contains_key(&full) {
             continue;
         }
         let Some(engine) = crate::library_search::installed_engine_footprint(footprints, &full) else { continue };

@@ -569,6 +569,15 @@ export function searchSelectionKey(query: string, results: { indexed: number; li
   return `${query}\u0001${results.indexed}\u0001${results.libraries.length}\u0001${[...deleted].sort().join("\u0002")}`;
 }
 
+/**
+ * The key a footprint selector's answer (`/api/library/fp_select`, which leaves out the footprints Delete marked) is kept under: the symbol's pin count and
+ * filters, and the footprint marks it was given under, so a Delete or an undone one is a new ask. `null` marks (not known): a key of their own.
+ */
+export function footprintSelectionKey(deleted: ReadonlySet<string> | null, pins: number, fpFilters: readonly string[]): string {
+  const marks = deleted === null ? "?" : [...deleted].sort().join("\u0002");
+  return `${marks}\u0001${pins}\u0001${fpFilters.join(" ")}`;
+}
+
 // ------------------------------------------------------------------------------------------------------------------------------------- rows
 
 export type ChooserRow =

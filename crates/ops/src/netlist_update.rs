@@ -126,12 +126,17 @@ pub struct ImportNetlist {
     /// The file name the root sheet has (`FOOTPRINT::GetSheetfile` of a footprint on the root sheet: the board's own `.kicad_sch`), which the server fills in.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub root_sheetfile: String,
+    /// The footprint ids the libraries do not have though a file of that name is still there: a library footprint Delete marked (its file goes at the
+    /// library's Save; KiCad's is gone at once). `LoadFootprint` finds nothing for them -- not the board's model either, which may still know one a part is
+    /// on -- so a part on one is "not found" (`Cannot add %s (footprint '%s' not found).`). Filled by the server.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub not_found: std::collections::BTreeSet<String>,
 }
 
 impl ImportNetlist {
     /// A command for the netlist `text` read from `name`, with the dialog's default choices and nothing filled in.
     pub fn new(text: &str, name: &str, options: NetlistOptions) -> Self {
-        ImportNetlist { text: text.to_string(), name: name.to_string(), options, at: None, definitions: BTreeMap::new(), library: BTreeMap::new(), library_items: BTreeMap::new(), found_as: BTreeMap::new(), libraries: true, root_sheetfile: String::new() }
+        ImportNetlist { text: text.to_string(), name: name.to_string(), options, at: None, definitions: BTreeMap::new(), library: BTreeMap::new(), library_items: BTreeMap::new(), found_as: BTreeMap::new(), libraries: true, root_sheetfile: String::new(), not_found: Default::default() }
     }
 }
 
@@ -558,6 +563,9 @@ impl<'c> Updater<'c> {
     /// library holds it (`None` for a footprint the model already knows), and the `Lib:Name` it is known by.
     fn library_footprint(&self, b: &Board<'_>, fpid: &str) -> Option<(String, Footprint, Option<LibraryFootprint>)> {
         let name = if fpid.contains(':') { fpid.to_string() } else { self.cmd.found_as.get(fpid).cloned().unwrap_or_else(|| fpid.to_string()) };
+        if self.cmd.not_found.contains(&name) || self.cmd.not_found.contains(fpid) {
+            return None;
+        }
         if let Some(def) = self.cmd.definitions.get(&name) {
             let mut fp = self.cmd.library.get(&name).cloned().unwrap_or_else(|| def.to_engine_footprint());
             fp.name = name.clone();

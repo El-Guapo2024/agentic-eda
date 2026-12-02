@@ -501,6 +501,66 @@ fn a_marked_name_the_intent_or_the_board_also_defines_is_still_not_found() {
     assert!(crate::board::reasons(&refused).contains("deleted"), "{}", crate::board::reasons(&refused));
 }
 
+/// Import Netlist with a footprint Delete marked: U1 is on Mine:Chip (so the board's model knows it, read for the part on it), and the netlist adds U5 on it,
+/// moves U2 onto it and adds U6 on 2PAD. KiCad's file is gone: "Cannot add U5 (footprint 'Mine:Chip' not found).", U2 is reported and left as it is, U6 is
+/// added -- in the dry run (Load and Test Netlist) and in the import itself.
+#[test]
+fn an_imported_netlist_does_not_put_parts_on_a_footprint_marked_deleted() {
+    let dir = board_with_footprint_library("libsave_netlist_deleted");
+    let change = Cmd::ExchangeFootprints { references: vec!["U1".into()], footprint: Some("Mine:Chip".into()), options: eda_ops::ExchangeOptions::change(), library: Default::default(), library_items: Default::default() };
+    crate::board::step(&dir, change, false, "ui").unwrap();
+    crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Mine:Chip".into() }, false, "ui").unwrap();
+    assert!(board::load(&dir).unwrap().2.footprints.iter().any(|f| f.name == "Mine:Chip"), "the model knows it, for U1");
+    let netlist = r#"(export (version "E")
+  (components
+    (comp (ref "U1") (value "a") (footprint "Mine:Chip"))
+    (comp (ref "U2") (value "b") (footprint "Mine:Chip"))
+    (comp (ref "U5") (value "c") (footprint "Mine:Chip"))
+    (comp (ref "U6") (value "d") (footprint "2PAD")))
+  (nets
+    (net (code "1") (name "GND") (node (ref "U1") (pin "1")) (node (ref "U2") (pin "1")) (node (ref "U6") (pin "1")))))"#;
+    let options = eda_ops::netlist_update::NetlistOptions { by_timestamp: false, ..Default::default() };
+    let body = json!({ "text": netlist, "name": "t.net", "options": options }).to_string();
+    let dry = crate::netlist_api::test(&dir, body.as_bytes());
+    let lines: Vec<String> = dry["lines"].as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap_or("").to_string()).collect();
+    assert!(lines.iter().any(|l| l == "Cannot add U5 (footprint 'Mine:Chip' not found)."), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "Cannot update U2 (footprint 'Mine:Chip' not found)."), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("Add U6")), "{lines:?}");
+    let mut import = eda_ops::netlist_update::ImportNetlist::new(netlist, "t.net", options);
+    import.at = Some(eda_model::ir::Point { x: eda_model::units::mm(10.0), y: eda_model::units::mm(40.0) });
+    let _ = crate::board::step(&dir, Cmd::ImportNetlist(import), false, "ui");
+    let (_, _, model) = board::load(&dir).unwrap();
+    assert!(model.part("U5").is_none(), "U5 is not added");
+    assert!(model.part("U6").is_some(), "U6 is added");
+    assert_eq!(model.part("U2").and_then(|p| p.footprint.clone()).as_deref(), Some("2PAD"), "U2 is left on its footprint");
+    assert_eq!(model.part("U1").and_then(|p| p.footprint.clone()).as_deref(), Some("Mine:Chip"), "U1 stays");
+}
+
+/// A legacy (bare) footprint name is found in the first library, alphabetically, that has it (`LoadFootprintWithOptionalNickname`); one whose footprint of that
+/// name Delete marked does not have it, so the next library's is taken, and with none left the name is not found.
+#[test]
+fn a_bare_footprint_name_skips_a_library_whose_footprint_of_that_name_is_marked_deleted() {
+    let dir = board_with_footprint_library("libsave_netlist_bare");
+    let added = library_tables::add_library(&dir, br#"{"kind":"footprint","path":"${KIPRJMOD}/libs/Other","create":true}"#);
+    assert_eq!(added["ok"], true, "{added}");
+    std::fs::write(dir.join("libs").join("Other.pretty").join("Chip.kicad_mod"), CHIP).unwrap();
+    let netlist = r#"(export (version "E") (components (comp (ref "U5") (value "c") (footprint "Chip"))) (nets))"#;
+    let import = eda_ops::netlist_update::ImportNetlist::new(netlist, "t.net", Default::default());
+    let fill = |dir: &Path| {
+        let (_, design, model) = board::load(dir).unwrap();
+        let libs = library_tables::libs(dir, Kind::Footprint);
+        crate::netlist_api::filled(&import, &model, &*libs, &|n| crate::library_place::footprint_marked_deleted(&design, n))
+    };
+    assert_eq!(fill(&dir).found_as.get("Chip").map(String::as_str), Some("Mine:Chip"), "the first library, alphabetically");
+    crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Mine:Chip".into() }, false, "ui").unwrap();
+    let filled = fill(&dir);
+    assert_eq!(filled.found_as.get("Chip").map(String::as_str), Some("Other:Chip"), "Mine's is marked: the next library's");
+    assert!(filled.not_found.is_empty());
+    crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Other:Chip".into() }, false, "ui").unwrap();
+    let filled = fill(&dir);
+    assert!(filled.found_as.get("Chip").is_none() && filled.not_found.contains("Chip"), "both marked: not found");
+}
+
 /// A library's file that is there and cannot be parsed is not "no footprint with this name" (for which the editor starts a blank one): the read says why,
 /// and the open is refused -- `PCB_BASE_FRAME::LoadFootprint` gives nothing on the `IO_ERROR`, `LoadFootprintFromLibrary` leaves the editor as it was.
 #[test]

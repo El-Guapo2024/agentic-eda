@@ -3,7 +3,7 @@
 // libraries are 220 MB of symbols and 179 MB of footprints, so nothing here asks for a library whole: items as names and descriptions, a drawing for
 // the selected item only. Each answer is kept for the page's life (the server keeps its own cache too).
 import type { ChooserItem, ChooserKind } from "../kicad-port/libChooser";
-import { splitId } from "../kicad-port/libChooser";
+import { footprintSelectionKey, splitId } from "../kicad-port/libChooser";
 import { withDefaults } from "../kicad-port/libraryDefaults";
 import { clearLoadError, refreshLoadErrors, reportLoadErrors } from "../state/libraryLoadErrors";
 import { ApiError } from "./client";
@@ -216,16 +216,10 @@ export interface DeletedMarks {
   inFiles: ReadonlySet<string>;
 }
 
-const lastMarks = new Map<ChooserKind, string>();
-
-/** The marks of `kind` now. The server leaves marked footprints out of the footprint selector's answer: when the footprint marks change, what this page kept
- *  of those answers is dropped (an undone Delete lists its name again). The entries and the search are asked with the marked names kept in (`MARKED`). */
+/** The marks of `kind` now. The entries and the search are asked with the marked names kept in (`MARKED`); the footprint selector's answers are kept by the
+ *  footprint marks they were given under (`footprintSelectionKey`). */
 export async function fetchDeletedMarks(kind: ChooserKind, signal?: AbortSignal): Promise<DeletedMarks> {
   const r = await get<{ deleted: string[]; in_files: string[]; error?: string }>(`/api/library/deleted?kind=${kind}`, signal);
-  const sig = JSON.stringify(r.deleted);
-  const before = lastMarks.get(kind);
-  lastMarks.set(kind, sig);
-  if (before !== undefined && before !== sig && kind === "footprint") footprintSelections.clear();
   return { deleted: new Set(r.deleted), inFiles: new Set(r.in_files) };
 }
 
@@ -258,7 +252,10 @@ export interface FootprintSelection {
  */
 export async function fetchFootprintSelection(pins: number, fpFilters: readonly string[], signal?: AbortSignal): Promise<FootprintSelection> {
   const zero = fpFilters.length === 0;
-  const key = `${pins}\u0001${fpFilters.join(" ")}`;
+  // The server leaves the footprints Delete marked out of this answer: a kept answer is one of the marks in force now (asked each time: the Symbol Chooser runs
+  // no marks poll of footprints), so an undone or a new Delete is seen at the next ask.
+  const marks = await fetchDeletedMarks("footprint", signal).catch(() => null);
+  const key = footprintSelectionKey(marks?.deleted ?? null, pins, fpFilters);
   const hit = footprintSelections.get(key);
   if (hit) return { status: "ready", footprints: hit };
   let q = `zero=${zero ? 1 : 0}`;

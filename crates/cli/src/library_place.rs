@@ -168,7 +168,8 @@ pub(crate) fn with_opened_symbol(dir: &Path, cmd: &Cmd, design: &Design) -> Resu
 }
 
 /// Is the library footprint `name` one Delete (or Rename) took out of its library, whose file only the library's next Save removes
-/// (`FootprintLibrarySection::deleted`)? Such a name is not found: the design holds no copy of it and the file is not read back.
+/// (`FootprintLibrarySection::deleted`)? Such a name is not found: the design holds no copy of it, and its file is not read as the source of a place, an
+/// exchange, an import, a listing or a preview (the board loader still reads it for a part already on it, for that part's own footprint).
 pub(crate) fn footprint_marked_deleted(design: &Design, name: &str) -> bool {
     design.footprint_library.as_ref().is_some_and(|l| l.deleted.iter().any(|d| d == name) && l.by_name(name).is_none())
 }
@@ -217,9 +218,16 @@ fn marks_cache() -> &'static MarksCache {
 
 type MarksStamp = (u64, Option<std::time::SystemTime>, u64, i64, i64);
 
+#[cfg(unix)]
 fn marks_stamp(meta: &std::fs::Metadata) -> MarksStamp {
     use std::os::unix::fs::MetadataExt;
     (meta.len(), meta.modified().ok(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+}
+
+/// (elsewhere: the length and time alone)
+#[cfg(not(unix))]
+fn marks_stamp(meta: &std::fs::Metadata) -> MarksStamp {
+    (meta.len(), meta.modified().ok(), 0, 0, 0)
 }
 
 /// The names marked deleted of each kind (as [`deleted_marks_in`] gives them).
@@ -391,7 +399,7 @@ fn rewrite<S: LibSource + ?Sized, F: LibSource + ?Sized>(cmd: &Cmd, design: &Des
             let (mut library, mut library_items) = (library.clone(), library_items.clone());
             let mut added = false;
             for name in names {
-                // (a name Delete marked is not read from its file: the intent's own definition, the one such a name may still have, is the model's)
+                // (a name Delete marked is not read from its file; the exchange onto it was refused, `refuse_deleted`)
                 if library.contains_key(&name) || footprint_marked_deleted(design, &name) {
                     continue;
                 }
@@ -422,7 +430,7 @@ fn rewrite<S: LibSource + ?Sized, F: LibSource + ?Sized>(cmd: &Cmd, design: &Des
         Cmd::PlaceFootprint { footprint, at, reference, value, definition: None } => {
             // The library's footprint (`PCB_BASE_FRAME::LoadFootprint`): the verb takes the pads of one the model knows already (the intent's, a library's it resolved, the
             // built-in table) from the model, and the rest -- what the engine footprint does not carry -- from this (UI-LEFT PP5). A name no library has: nothing to bring.
-            // (a name Delete marked is not read from its file: the intent's own definition, the one such a name may still have, is the model's)
+            // (a name Delete marked is not read from its file; its place was refused, `refuse_deleted`)
             if footprint_marked_deleted(design, footprint.trim()) {
                 return None;
             }
