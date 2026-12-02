@@ -1360,8 +1360,8 @@ fn a_pad_uuid_a_record_keeps_is_written_once_over_the_board() {
 }
 
 /// A pad uuid two records keep (a board an earlier build saved with one twice) is given to one footprint once, when the design is read -- the lower reference,
-/// as the writer gave it -- and stays that footprint's: a rename that makes the other the lower reference does not move it (KiCad renews a repeated uuid as it
-/// loads the board, and a uuid stays with its item from then on).
+/// as the writer gave it -- and stays that footprint's: a rename that makes the other the lower reference does not move it (as after KiCad's Repair Board,
+/// `RepairDuplicateItemUuids`, a renewed uuid stays with its item).
 #[test]
 fn a_pad_uuid_two_records_keep_stays_with_one_footprint_through_a_rename() {
     let dir = board_with("kept_uuid_twice", &[("Q1", 0, Side::Top), ("Q2", 0, Side::Top)], &[]);

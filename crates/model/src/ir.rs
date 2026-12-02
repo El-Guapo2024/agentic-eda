@@ -5730,19 +5730,20 @@ impl<'de> Deserialize<'de> for Design {
 }
 
 impl Design {
-    /// Leaves every pad uuid the footprints' records keep (`FootprintExtra::child_uuids`, `pad:<n>#<k>`) kept by one footprint for one pad: the lowest
-    /// reference keeps it (the footprint the writer gave it to, so the written board does not change), at its first place, and the others forget it (their
-    /// pad is made its own uuid from its place). Run as the design is read: a uuid kept twice (a design an earlier build saved) then stays with that footprint,
-    /// where the writer's choice of the lowest reference would follow a rename or a delete to the other one -- KiCad renews a repeated uuid as it loads a board,
-    /// and from then on the uuid is that item's. Returns how many were forgotten.
+    /// Leaves every pad uuid the footprints' records keep (`FootprintExtra::child_uuids`, `pad:<n>#<k>`) kept by one footprint: the lowest reference keeps it
+    /// (the footprint the writer gave it to, so the written board does not change) and the other records forget it (their pad is made its own uuid from its
+    /// place). Run as the design is read: a uuid two records keep (a design an earlier build saved) then stays with that footprint, where the writer's choice of
+    /// the lowest reference would follow a rename or a delete to the other one. KiCad's parser takes a file's uuids as they are; a repeated one is renewed by
+    /// Repair Board (`BOARD::RepairDuplicateItemUuids`, the earlier item in board order keeps it), after which it is that item's. A uuid one record keeps at two
+    /// places is left as it is (which of them is a pad the footprint still has is not known here). Returns how many were forgotten.
     pub fn give_kept_pad_uuids_one_owner(&mut self) -> usize {
         let Some(d) = self.drawings.as_mut() else { return 0 };
-        let mut owner: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+        let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         for e in &d.footprint_extras {
-            for (place, u) in e.child_uuids.iter().filter(|(p, _)| p.starts_with("pad:")) {
-                let o = owner.entry(u.clone()).or_insert_with(|| (e.id.clone(), place.clone()));
-                if e.id < o.0 {
-                    *o = (e.id.clone(), place.clone());
+            for (_, u) in e.child_uuids.iter().filter(|(p, _)| p.starts_with("pad:")) {
+                let o = owner.entry(u.clone()).or_insert_with(|| e.id.clone());
+                if e.id < *o {
+                    *o = e.id.clone();
                 }
             }
         }
@@ -5750,7 +5751,7 @@ impl Design {
         for e in &mut d.footprint_extras {
             let id = e.id.clone();
             e.child_uuids.retain(|place, u| {
-                let keep = !place.starts_with("pad:") || owner.get(u.as_str()).is_none_or(|(r, p)| *r == id && p == place);
+                let keep = !place.starts_with("pad:") || owner.get(u.as_str()).is_none_or(|r| *r == id);
                 forgotten += usize::from(!keep);
                 keep
             });
@@ -5798,9 +5799,11 @@ impl Design {
 
 #[cfg(test)]
 mod tests {
-    /// A pad uuid kept twice is kept once after a read: by the lowest reference, at its first place; other uuids and non-pad children untouched.
+    use super::*;
+
+    /// A pad uuid two records keep is kept by one after a read: the lowest reference, at every place it keeps it; other uuids and non-pad children untouched.
     #[test]
-    fn a_pad_uuid_kept_twice_is_kept_by_one_footprint_at_one_place_after_a_read() {
+    fn a_pad_uuid_two_records_keep_is_kept_by_one_footprint_after_a_read() {
         let mut d = sample();
         let extra = |id: &str, kept: &[(&str, &str)]| {
             let mut e = FootprintExtra { id: id.into(), library_frame: true, ..Default::default() };
@@ -5815,8 +5818,8 @@ mod tests {
         let read: Design = serde_json::from_slice(&d.canonical_bytes().unwrap()).unwrap();
         let kept = |id: &str| read.drawings.as_ref().unwrap().footprint_extras.iter().find(|e| e.id == id).unwrap().child_uuids.clone();
         let r1 = kept("R1");
-        assert_eq!(r1.get("pad:1#1").map(String::as_str), Some("u-shared"), "R1 keeps it at its first place");
-        assert_eq!(r1.get("pad:2#1"), None, "not twice in one footprint");
+        assert_eq!(r1.get("pad:1#1").map(String::as_str), Some("u-shared"), "R1 keeps it");
+        assert_eq!(r1.get("pad:2#1").map(String::as_str), Some("u-shared"), "at both its places, as the writer wrote it");
         assert_eq!(r1.get("pad:3#1").map(String::as_str), Some("u-r1"));
         let r2 = kept("R2");
         assert_eq!(r2.get("pad:1#1"), None, "R2 forgets it");
@@ -5825,8 +5828,6 @@ mod tests {
         let mut again = read.clone();
         assert_eq!(again.give_kept_pad_uuids_one_owner(), 0, "read once is read");
     }
-
-    use super::*;
 
     fn sample() -> Design {
         Design {
