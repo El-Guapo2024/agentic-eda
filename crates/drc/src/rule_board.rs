@@ -337,7 +337,7 @@ impl<'a> RuleBoard<'a> {
             let facts = FootprintFacts {
                 reference: fp.id.clone(),
                 fpid: fpid.clone(),
-                fields: footprint_fields(&fp.id, &value, self.design.footprint_edit(&fp.id), extra, link),
+                fields: footprint_fields(&fp.id, &value, self.design.footprint_edit(&fp.id), extra, link, &part.map(|p| eda_model::fp_items_place::written_name(self.model, p)).unwrap_or_default()),
                 flipped,
                 courtyard_front: if flipped { Vec::new() } else { outlines.clone() },
                 courtyard_back: if flipped { outlines.clone() } else { Vec::new() },
@@ -1255,30 +1255,35 @@ fn assignment_condition(a: &eda_model::component_classes::ClassAssignment) -> St
     exprs.join(if a.all { " && " } else { " || " })
 }
 
-/// `FOOTPRINT::GetField( name )`'s fields, in `m_fields` order: the Reference, the Value, then the Datasheet, the Description and the user fields. A footprint read
-/// from a file has the ones the file gave it (its `Datasheet` and `Description` properties kept among its tokens, its user fields as Footprint Properties' fields); one
-/// made here has its own user fields and the symbol's other fields, as Update PCB from Schematic gives them (`updateFootprintParameters`; `eda_kicad`'s writer writes
-/// them so). There is no "Footprint" field: the library link is `A.Library_Link`.
+/// `FOOTPRINT::GetField( name )`'s fields: exactly the ones `eda_kicad`'s writer writes for the footprint (`write_footprint`), in its order -- the Reference, the
+/// Value, the Footprint Properties edit's fields; the symbol's other fields as Update PCB from Schematic gives them (`updateFootprintParameters`) to a footprint whose
+/// record holds no file form, a field the edit has or one the symbol gives no text that the library footprint's record has left out; then the `(property ..)` tokens
+/// of a record of the footprint the board writes (`written_name`), a field the edit has left out, and of a library footprint's record a field the symbol gives text
+/// to. So a field is the one KiCad reads back, never a second of the same name. There is no "Footprint" field: the library link is `A.Library_Link`.
 fn footprint_fields(
     reference: &str,
     value: &str,
     edit: Option<&eda_model::fp_edit::FootprintEdit>,
     extra: Option<&eda_model::ir::FootprintExtra>,
     link: Option<&eda_model::SymbolLink>,
+    written_name: &str,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![("Reference".into(), reference.to_string()), ("Value".into(), value.to_string())];
-    if let Some(e) = extra {
-        out.extend(e.tokens.iter().filter_map(|t| property_token(t)));
-    }
     let own: &[eda_model::fp_edit::UserField] = edit.map(|e| e.fields.as_slice()).unwrap_or_default();
-    // (as the writer gives them, `eda_kicad::pcb::write_footprint`: to a footprint whose record holds no file form -- none, or one the board made, a flip's or a
-    // rename's kept pad uuids among them)
+    let own_field = |name: &str| own.iter().any(|f| f.name == name);
+    out.extend(own.iter().map(|f| (f.name.clone(), f.text.clone())));
+    let record = extra.filter(|e| e.source_name == written_name);
+    let record_properties: Vec<(String, String)> = record.map(|e| e.tokens.iter().filter_map(|t| property_token(t)).collect()).unwrap_or_default();
+    // (a library footprint's record holds the library's fields: one the symbol gives no text is the library's)
+    let library_field = |name: &str| record.is_some_and(|e| e.from_library) && record_properties.iter().any(|(n, _)| n == name);
     if extra.is_none_or(|e| !e.holds_file_form()) {
         if let Some(link) = link {
-            out.extend(link.fields.iter().filter(|(name, _)| !own.iter().any(|f| f.name == *name)).cloned());
+            out.extend(link.fields.iter().filter(|(name, text)| !own_field(name) && !(text.is_empty() && library_field(name))).cloned());
         }
     }
-    out.extend(own.iter().map(|f| (f.name.clone(), f.text.clone())));
+    // (a library footprint's record: a field the symbol gives text to is the symbol's, above)
+    let symbol_field = |name: &str| record.is_some_and(|e| e.from_library) && link.is_some_and(|l| l.fields.iter().any(|(n, text)| n == name && !text.is_empty()));
+    out.extend(record_properties.iter().filter(|(name, _)| !own_field(name) && !symbol_field(name)).cloned());
     out
 }
 
@@ -1719,11 +1724,35 @@ mod footprint_facts_tests {
         let mut kept = eda_model::ir::FootprintExtra { id: "Q1".into(), library_frame: true, ..Default::default() };
         kept.child_uuids.insert("pad:1#1".into(), "00000000-0000-4000-8000-000000000001".into());
         for extra in [None, Some(&kept)] {
-            let fields = footprint_fields("Q1", "V", None, extra, Some(&link));
+            let fields = footprint_fields("Q1", "V", None, extra, Some(&link), "Lib:Q");
             assert!(fields.contains(&("MPN".into(), "BSC028".into())) && fields.contains(&("Datasheet".into(), "ds.pdf".into())), "{extra:?}: {fields:?}");
         }
         let file = eda_model::ir::FootprintExtra { id: "Q1".into(), source_name: "Lib:Q".into(), tokens: vec!["(property \"MPN\" \"FROMFILE\" (at 0 0 0) (layer \"F.Fab\"))".into()], ..Default::default() };
-        let fields = footprint_fields("Q1", "V", None, Some(&file), Some(&link));
+        let fields = footprint_fields("Q1", "V", None, Some(&file), Some(&link), "Lib:Q");
         assert!(fields.contains(&("MPN".into(), "FROMFILE".into())) && !fields.contains(&("MPN".into(), "BSC028".into())), "a board file's: {fields:?}");
+    }
+    /// The fields `A.getField(..)` sees are the ones the writer writes (`write_footprint`), first match first (`pcbexpr`): a library footprint's record's Datasheet gives
+    /// way to the symbol's (`updateFootprintParameters`), and is the field when the symbol gives none; a field of Footprint Properties' edit is the one over a board
+    /// file's of that name; a record read for another footprint gives none.
+    #[test]
+    fn a_footprints_fields_are_the_ones_the_writer_writes_one_of_each_name() {
+        let first = |fields: &[(String, String)], name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone());
+        let count = |fields: &[(String, String)], name: &str| fields.iter().filter(|(n, _)| n == name).count();
+        let token = |name: &str, text: &str| format!("(property \"{name}\" \"{text}\" (at 0 0 0) (layer \"F.Fab\") (hide yes))");
+        let library = eda_model::ir::FootprintExtra { id: "Q1".into(), source_name: "Lib:Q".into(), from_library: true, tokens: vec![token("Datasheet", "lib.pdf"), token("Description", "lib part")], ..Default::default() };
+        let link = SymbolLink { fields: vec![("Datasheet".into(), "sym.pdf".into()), ("Description".into(), String::new())], ..Default::default() };
+        let f = footprint_fields("Q1", "V", None, Some(&library), Some(&link), "Lib:Q");
+        assert_eq!((first(&f, "Datasheet").as_deref(), count(&f, "Datasheet")), (Some("sym.pdf"), 1), "the symbol's Datasheet: {f:?}");
+        assert_eq!((first(&f, "Description").as_deref(), count(&f, "Description")), (Some("lib part"), 1), "the library's Description, the symbol giving none: {f:?}");
+        // a board file's footprint with a field Footprint Properties set
+        let file = eda_model::ir::FootprintExtra { id: "Q1".into(), source_name: "Lib:Q".into(), tokens: vec![token("MPN", "from file"), token("Datasheet", "file.pdf")], ..Default::default() };
+        let mut edit = eda_model::fp_edit::FootprintEdit::new("Q1");
+        edit.fields = vec![eda_model::fp_edit::UserField { name: "MPN".into(), text: "edited".into(), layout: eda_model::fp_edit::FieldLayout::new(eda_model::ir::Point { x: mm(0.0), y: mm(0.0) }, "F.Fab") }];
+        let f = footprint_fields("Q1", "V", Some(&edit), Some(&file), Some(&link), "Lib:Q");
+        assert_eq!((first(&f, "MPN").as_deref(), count(&f, "MPN")), (Some("edited"), 1), "{f:?}");
+        assert_eq!(first(&f, "Datasheet").as_deref(), Some("file.pdf"), "a board file's own fields, not the symbol's: {f:?}");
+        // the record of the footprint the part was on before: its fields are not written
+        let f = footprint_fields("Q1", "V", None, Some(&file), None, "Lib:Other");
+        assert_eq!(first(&f, "MPN"), None, "{f:?}");
     }
 }
