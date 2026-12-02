@@ -298,8 +298,10 @@
     t(!document.querySelector("[data-symbol-picker]") && document.querySelector("[data-change-new-id]")?.value === "Amplifier_Operational:LM358", `OK puts the id in the field: ${document.querySelector("[data-change-new-id]")?.value}`);
     const changeBtn = [...document.querySelectorAll(".dialog button")].find((b) => b.textContent.trim() === "Change");
     changeBtn?.click();
-    const changed = await until(async () => (await sch()).symbols.find((x) => x.id === target.id && x.lib_id === "Amplifier_Operational:LM358"), 30000); // the change reads the large symbol library: slow late in a loaded run
-    t(changed, `${target.id} is Amplifier_Operational:LM358 now`);
+    // (30 s, like the check's other library waits: it failed once at 8 s late in a loaded run, cause not found; the time is in the note for the gate logs)
+    const c0 = Date.now();
+    const changed = await until(async () => (await sch()).symbols.find((x) => x.id === target.id && x.lib_id === "Amplifier_Operational:LM358"), 30000);
+    t(changed, `${target.id} is Amplifier_Operational:LM358 now (${Date.now() - c0} ms)`);
     const def = await json("/api/library/symbol?lib_id=Amplifier_Operational:LM358");
     t(def.symbol && def.symbol.unit_count === 3, `the definition came with it: ${def.symbol ? def.symbol.unit_count + " units" : def.error}`);
     [...document.querySelectorAll(".dialog button")].find((b) => b.textContent.trim() === "Close")?.click();

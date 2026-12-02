@@ -117,7 +117,7 @@ pub struct ImportNetlist {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub library_items: BTreeMap<String, LibraryFootprint>,
     /// A bare footprint name (a legacy id, no library) -> the `Lib:Name` the libraries have it under (`LoadFootprintWithOptionalNickname`: the first library,
-    /// alphabetically, that has it).
+    /// in `GetLibraryNames`' order -- numbers by value, letters without case -- that has it).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub found_as: BTreeMap<String, String>,
     /// Whether the footprint library table has a library at all (`PCB_EDIT_FRAME::LoadFootprints` checks nothing when it has none).

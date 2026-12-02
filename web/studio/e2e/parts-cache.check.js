@@ -2,7 +2,8 @@
 // up to date on a thread of its own, and `GET /api/parts/*` answers from it on the connection's own thread -- never on the request loop, never running kicad-cli.
 // The check waits for the indexer to have read the board's libraries, then: LM358 is found with its 8 pins and their electrical types; Device:R's fits are the
 // footprints the Symbol Chooser's selector lists (`/api/library/fp_select`, pins=2, R_*), as a set; the SOIC-8 is an 8-pad SMD footprint of 1.27 mm pitch
-// whose 3D model is found; `/api/version` answers in under 100 ms (p95; none over 1 s) while the indexer looks at every file again (`POST /api/parts/refresh`); and a footprint
+// whose 3D model is found; `POST /api/parts/refresh` answers at once (under 500 ms) and `/api/version` answers in under 200 ms, but for at most one late answer (none over 1 s), while
+// the indexer looks at every file again; and a footprint
 // saved into a project library of the board is in the cache within one poll.
 // Returns { ok, results: [{ name, ok, detail? }, ...] }.
 // run-all-checks: board=ldo minutes=6
@@ -42,7 +43,9 @@
 
   // the request loop is not held while the indexer reads every file again
   const before = await json("/api/parts/status");
+  const p0 = performance.now();
   const queued = await post("/api/parts/refresh");
+  const postMs = performance.now() - p0; // the refresh is queued for the indexer's thread, not run on the request path
   const times = [];
   let sawBusy = false;
   const t0 = Date.now();
@@ -54,8 +57,10 @@
   }
   times.sort((x, y) => x - y);
   const p95 = times[Math.floor(times.length * 0.95)] ?? 0, max = times[times.length - 1] ?? 0;
-  // a held loop stalls every request for the length of the read (seconds); one late answer under the gate's load (-j 3) is the machine, not the loop
-  check("/api/version answers in under 100 ms (p95, none over 1 s) while the indexer refreshes", queued.queued > 0 && p95 < 100 && max < 1000, { queued: queued.queued, requests: times.length, p95: Math.round(p95), max: Math.round(max), sawBusy, generation: before.generation });
+  // The requests go one at a time, so a loop held for D ms makes one answer D ms late per hold: the check counts the late answers. One late answer is allowed
+  // (the gate's load at -j 3: one of 733 at 230 ms, p95 11 ms), two are not, nor any over 1 s.
+  const late = times.filter((x) => x > 200);
+  check("/api/version answers in under 200 ms (at most one late, none over 1 s) while the indexer refreshes; the refresh is queued at once", queued.queued > 0 && postMs < 500 && late.length <= 1 && max < 1000, { queued: queued.queued, postMs: Math.round(postMs), requests: times.length, late: late.map(Math.round), p95: Math.round(p95), max: Math.round(max), sawBusy, generation: before.generation });
 
   // a footprint saved into a project library is in the cache within one poll
   const lib = `PcLib${Date.now() % 100000}`;
