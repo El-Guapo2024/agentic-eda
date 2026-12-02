@@ -1359,6 +1359,33 @@ fn a_pad_uuid_a_record_keeps_is_written_once_over_the_board() {
     assert_eq!(copper_uuids(&text, "Q2")[1..], copper_uuids(&before, "Q2")[1..], "Q2's other pads as they were");
 }
 
+/// A pad uuid two records keep (a board an earlier build saved with one twice) is given to one footprint once, when the design is read -- the lower reference,
+/// as the writer gave it -- and stays that footprint's: a rename that makes the other the lower reference does not move it (KiCad renews a repeated uuid as it
+/// loads the board, and a uuid stays with its item from then on).
+#[test]
+fn a_pad_uuid_two_records_keep_stays_with_one_footprint_through_a_rename() {
+    let dir = board_with("kept_uuid_twice", &[("Q1", 0, Side::Top), ("Q2", 0, Side::Top)], &[]);
+    with_schematic(&dir);
+    let shared = "5a5a5a5a-1111-4222-8333-444455556666".to_string();
+    let (_, mut design, _) = load(&dir).unwrap();
+    let dr = design.drawings.get_or_insert_with(Default::default);
+    for r in ["Q1", "Q2"] {
+        let mut e = eda_model::ir::FootprintExtra { id: r.into(), library_frame: true, ..Default::default() };
+        e.child_uuids.insert("pad:1#1".into(), shared.clone());
+        dr.footprint_extras.push(e);
+    }
+    super::save(&dir, &design).unwrap();
+    let text = pcb(&dir);
+    assert_eq!(copper_uuids(&text, "Q1")[0].1, shared, "the lower reference has it, as before");
+    assert_unique_uuids(&text, "kept twice");
+    let q2 = copper_uuids(&text, "Q2");
+    rename(&dir, "Q1", "Q99");
+    let text = pcb(&dir);
+    assert_eq!(copper_uuids(&text, "Q99")[0].1, shared, "Q1 renamed Q99 keeps it");
+    assert_eq!(copper_uuids(&text, "Q2"), q2, "Q2, now the lower reference, does not take it");
+    assert_unique_uuids(&text, "after the rename");
+}
+
 /// The other ways a footprint goes to the other side keep its pads' uuids too: Flip of a selection (`FlipItems`, `EDIT_TOOL::Flip` -> `FOOTPRINT::Flip`) and a swap
 /// with a part on the other side (`SwapChain`, `EDIT_TOOL::Swap`); no uuid twice.
 #[test]

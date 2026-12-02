@@ -5723,11 +5723,41 @@ impl<'de> Deserialize<'de> for Design {
         design.schema = SCHEMA_VERSION;
         // a per-placement reference filed under the immediate placement's id alone (a file written before the whole path was kept)
         crate::sheet_list::migrate_override_paths(&mut design);
+        // a pad uuid kept twice (a design an earlier build saved) is given to one footprint now, for good
+        design.give_kept_pad_uuids_one_owner();
         Ok(design)
     }
 }
 
 impl Design {
+    /// Leaves every pad uuid the footprints' records keep (`FootprintExtra::child_uuids`, `pad:<n>#<k>`) kept by one footprint for one pad: the lowest
+    /// reference keeps it (the footprint the writer gave it to, so the written board does not change), at its first place, and the others forget it (their
+    /// pad is made its own uuid from its place). Run as the design is read: a uuid kept twice (a design an earlier build saved) then stays with that footprint,
+    /// where the writer's choice of the lowest reference would follow a rename or a delete to the other one -- KiCad renews a repeated uuid as it loads a board,
+    /// and from then on the uuid is that item's. Returns how many were forgotten.
+    pub fn give_kept_pad_uuids_one_owner(&mut self) -> usize {
+        let Some(d) = self.drawings.as_mut() else { return 0 };
+        let mut owner: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+        for e in &d.footprint_extras {
+            for (place, u) in e.child_uuids.iter().filter(|(p, _)| p.starts_with("pad:")) {
+                let o = owner.entry(u.clone()).or_insert_with(|| (e.id.clone(), place.clone()));
+                if e.id < o.0 {
+                    *o = (e.id.clone(), place.clone());
+                }
+            }
+        }
+        let mut forgotten = 0;
+        for e in &mut d.footprint_extras {
+            let id = e.id.clone();
+            e.child_uuids.retain(|place, u| {
+                let keep = !place.starts_with("pad:") || owner.get(u.as_str()).is_none_or(|(r, p)| *r == id && p == place);
+                forgotten += usize::from(!keep);
+                keep
+            });
+        }
+        forgotten
+    }
+
     /// Canonical bytes: sorted vectors, then compact JSON. Hash these.
     pub fn canonical_bytes(&self) -> serde_json::Result<Vec<u8>> {
         let mut d = self.clone();
@@ -5768,6 +5798,34 @@ impl Design {
 
 #[cfg(test)]
 mod tests {
+    /// A pad uuid kept twice is kept once after a read: by the lowest reference, at its first place; other uuids and non-pad children untouched.
+    #[test]
+    fn a_pad_uuid_kept_twice_is_kept_by_one_footprint_at_one_place_after_a_read() {
+        let mut d = sample();
+        let extra = |id: &str, kept: &[(&str, &str)]| {
+            let mut e = FootprintExtra { id: id.into(), library_frame: true, ..Default::default() };
+            for (p, u) in kept {
+                e.child_uuids.insert((*p).into(), (*u).into());
+            }
+            e
+        };
+        let r2 = extra("R2", &[("pad:1#1", "u-shared"), ("pad:2#1", "u-r2"), ("fp_text:x", "u-shared")]);
+        let r1 = extra("R1", &[("pad:2#1", "u-shared"), ("pad:1#1", "u-shared"), ("pad:3#1", "u-r1")]);
+        d.drawings.get_or_insert_with(Default::default).footprint_extras = vec![r2, r1];
+        let read: Design = serde_json::from_slice(&d.canonical_bytes().unwrap()).unwrap();
+        let kept = |id: &str| read.drawings.as_ref().unwrap().footprint_extras.iter().find(|e| e.id == id).unwrap().child_uuids.clone();
+        let r1 = kept("R1");
+        assert_eq!(r1.get("pad:1#1").map(String::as_str), Some("u-shared"), "R1 keeps it at its first place");
+        assert_eq!(r1.get("pad:2#1"), None, "not twice in one footprint");
+        assert_eq!(r1.get("pad:3#1").map(String::as_str), Some("u-r1"));
+        let r2 = kept("R2");
+        assert_eq!(r2.get("pad:1#1"), None, "R2 forgets it");
+        assert_eq!(r2.get("pad:2#1").map(String::as_str), Some("u-r2"));
+        assert_eq!(r2.get("fp_text:x").map(String::as_str), Some("u-shared"), "only pads' uuids are given an owner here");
+        let mut again = read.clone();
+        assert_eq!(again.give_kept_pad_uuids_one_owner(), 0, "read once is read");
+    }
+
     use super::*;
 
     fn sample() -> Design {
