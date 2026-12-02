@@ -313,7 +313,13 @@ impl<'a> RuleBoard<'a> {
             // `A.Library_Link`: the link the derived board writes (`footprint_lib_id`: a package's installed KiCad footprint), the one Multichannel reads too (R6-D2),
             // without the importer's `#2` slot, which the writer takes off too (R7-D3)
             let fpid = part.map(|p| eda_model::footprint::without_import_slot(&eda_model::footprint::footprint_lib_id(p), &self.model.footprints)).unwrap_or_default();
-            let value = part.and_then(|p| p.value.clone()).unwrap_or_default();
+            // the Reference and the Value as the board writes them (`fp_fields.rs` `write_property`): a field layout's own text (a pasted copy that
+            // kept its original reference) over the part's, and a part with no value shows its reference -- what KiCad's `GetReference()` /
+            // `GetValue()` read back
+            let edit = self.design.footprint_edit(&fp.id);
+            let shown_reference = edit.and_then(|e| e.reference.as_ref()).map_or(fp.id.as_str(), |l| l.shown(&fp.id)).to_string();
+            let own_value = part.and_then(|p| p.value.as_deref()).unwrap_or(&fp.id);
+            let value = edit.and_then(|e| e.value.as_ref()).map_or(own_value, |l| l.shown(own_value)).to_string();
             let side_layer = if fp.side == Side::Bottom { "B.Cu" } else { "F.Cu" };
             let outlines: Vec<Vec<Point>> = self
                 .board
@@ -337,7 +343,7 @@ impl<'a> RuleBoard<'a> {
             let facts = FootprintFacts {
                 reference: fp.id.clone(),
                 fpid: fpid.clone(),
-                fields: footprint_fields(&fp.id, &value, self.design.footprint_edit(&fp.id), extra, link, &part.map(|p| eda_model::fp_items_place::written_name(self.model, p)).unwrap_or_default()),
+                fields: footprint_fields(&shown_reference, &value, edit, extra, link, &part.map(|p| eda_model::fp_items_place::written_name(self.model, p)).unwrap_or_default()),
                 flipped,
                 courtyard_front: if flipped { Vec::new() } else { outlines.clone() },
                 courtyard_back: if flipped { outlines.clone() } else { Vec::new() },
@@ -351,7 +357,7 @@ impl<'a> RuleBoard<'a> {
             it.position = fp.at;
             it.description = format!("Footprint {}", if fp.id.is_empty() { "<no reference designator>" } else { &fp.id });
             it.shapes = outlines.iter().filter(|o| o.len() >= 3).map(|o| Shape::Polygon { pts: o.clone() }).collect();
-            it.set("Reference", Prop::Str(fp.id.clone()));
+            it.set("Reference", Prop::Str(shown_reference));
             it.set("Value", Prop::Str(value));
             it.set("Library Link", Prop::Str(fpid));
             it.set("Position X", Prop::Int(fp.at.x.get()));
@@ -1488,6 +1494,28 @@ mod footprint_facts_tests {
         let r5 = pads.iter().find(|p| p.footprint.as_ref().is_some_and(|f| f.reference == "R5")).unwrap().clone();
         assert!(holds(&rb, "A.Net == 2", &r5), "unconnected-(R6-Pad2) is 1, zz 2");
         assert_eq!(rb.env_for_rules().net_code("unconnected-(R6-Pad2)"), 1);
+    }
+
+    /// `A.Reference`, `A.Value` and `getField('Reference'/'Value')` are the texts the board writes (`fp_fields.rs` `write_property`), the ones KiCad's
+    /// `GetReference()` / `GetValue()` read back: a pasted copy that kept its original reference shows that text, a part with no value shows its reference.
+    #[test]
+    fn a_footprints_reference_and_value_are_the_texts_the_board_writes() {
+        let (design, model) = hv_board(|d, m| {
+            let mut kept = eda_model::fp_edit::FieldLayout::new(Point { x: Nm::ZERO, y: Nm::ZERO }, "F.SilkS");
+            kept.text = Some("R1".into());
+            d.drawings.get_or_insert_with(Default::default).footprint_edits.push(eda_model::fp_edit::FootprintEdit { id: "R5".into(), reference: Some(kept), ..Default::default() });
+            m.parts[1].value = None;
+        });
+        let board = crate::board::build(&design, &model);
+        let rb = RuleBoard::new(&design, &model, &board, Units::Mm, None);
+        let r5 = rb.footprint_item("R5").unwrap();
+        assert!(holds(&rb, "A.getField('Reference') == 'R1'", &r5), "{:?}", r5.footprint.as_ref().unwrap().fields);
+        assert!(holds(&rb, "A.Reference == 'R1'", &r5));
+        assert!(holds(&rb, "A.getField('Value') == '10k'", &r5));
+        let r6 = rb.footprint_item("R6").unwrap();
+        assert!(holds(&rb, "A.getField('Value') == 'R6'", &r6), "{:?}", r6.footprint.as_ref().unwrap().fields);
+        assert!(holds(&rb, "A.Value == 'R6'", &r6));
+        assert!(holds(&rb, "A.getField('Reference') == 'R6'", &r6));
     }
 
     /// R5-D1: the footprint's sheet (`GetSheetname`), its fields (`GetField`: no "Footprint" field) and its sheet in `memberOfSheet` for a pad of it.

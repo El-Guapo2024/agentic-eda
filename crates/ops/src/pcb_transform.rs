@@ -317,14 +317,6 @@ impl Board<'_> {
         Ok(())
     }
 
-    /// `FOOTPRINT::Flip` hands the flip to each of its items (`PCB_SHAPE::Flip`, `PCB_TEXT::Flip`, `PCB_FIELD`'s): `SetLayer( GetBoard()->FlipLayer( GetLayer() ) )`,
-    /// and `BOARD::FlipLayer` takes a user layer typed front or back to its pair (`m_layers[..].m_opposite`, `recalcOpposites`); a text that lands on such a
-    /// layer toggles its mirror (`if( IsSideSpecific() ) SetMirrored( !IsMirrored() )`: `IsSideSpecific` is true on a layer of type front or back).
-    ///
-    /// The footprint's graphics and texts are kept per definition, the side's own layers in the top-side frame (`fp_art::layer_on_side` turns F. and B. over),
-    /// a user layer as it is on the board; so the part turned over gets its own copy of the definition (`FootprintAssignment::definition`, as Edit Text &
-    /// Graphics makes one) with those items on the paired layer, and its fields' layouts (`footprint_edits`, board layers) follow. Nothing happens on a board
-    /// with no typed user layer pair, or to a footprint that draws on none.
     /// What `FOOTPRINT::Flip` does to a footprint's children when it goes to the other side of the board, whatever turned it over (Flip, Flip of a selection, a swap
     /// across sides, Repeat Layout, a Specctra session): its fields to the other side ([`Self::flip_footprint_fields`]) and what is on a user layer typed front or back to
     /// that layer's pair ([`Self::flip_footprint_user_layers`]).
@@ -334,6 +326,14 @@ impl Board<'_> {
         self.flip_footprint_user_layers(reference);
     }
 
+    /// `FOOTPRINT::Flip` hands the flip to each of its items (`PCB_SHAPE::Flip`, `PCB_TEXT::Flip`, `PCB_FIELD`'s): `SetLayer( GetBoard()->FlipLayer( GetLayer() ) )`,
+    /// and `BOARD::FlipLayer` takes a user layer typed front or back to its pair (`m_layers[..].m_opposite`, `recalcOpposites`); a text that lands on such a
+    /// layer toggles its mirror (`if( IsSideSpecific() ) SetMirrored( !IsMirrored() )`: `IsSideSpecific` is true on a layer of type front or back).
+    ///
+    /// The footprint's graphics and texts are kept per definition, the side's own layers in the top-side frame (`fp_art::layer_on_side` turns F. and B. over),
+    /// a user layer as it is on the board; so the part turned over gets its own copy of the definition (`FootprintAssignment::definition`, as Edit Text &
+    /// Graphics makes one) with those items on the paired layer, and its fields' layouts (`footprint_edits`, board layers) follow. Nothing happens on a board
+    /// with no typed user layer pair, or to a footprint that draws on none.
     pub(crate) fn flip_footprint_user_layers(&mut self, reference: &str) {
         let setup = &self.model.board.layer_setup;
         let opp = setup.user_layer_opposites();
