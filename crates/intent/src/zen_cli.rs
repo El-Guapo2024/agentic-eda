@@ -271,7 +271,6 @@ fn parse_netlist_json(json: &str) -> Result<ConstraintModel, String> {
         parts,
         nets,
         intent_net_names: Default::default(),
-        intent_definitions: Default::default(),
         symbol_links: Default::default(),
         clusters,
         placement_rules: Vec::new(),

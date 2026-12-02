@@ -433,10 +433,13 @@ fn a_library_symbol_marked_deleted_is_not_placed_or_changed_to() {
     crate::board::step(&dir, add("U8", "Mine:Alpha"), false, "ui").unwrap();
 }
 
-/// A `Lib:Name` the intent defines itself is the design's own copy, which wins over a library's (`ConstraintModel::intent_definitions`): a library item of that
-/// name Delete marked does not make it refused, and its file is not read for it.
+/// A board whose intent holds its footprints under their `Lib:Name`s (as the KiCad importer writes one): U1 is on "Mine:Chip", which the intent defines too.
+/// Once the library's Chip is marked deleted, the name is not found whatever the intent or the board holds -- KiCad's place and change read only the library
+/// (`LoadFootprint`), and a board instance is never the target of a change: a place, Change Footprints to it (`footprint_found`), the Footprint field's
+/// exchange and Update Footprint of U1 are refused or find nothing, and nothing reads the marked file. A name the intent defines and no library marks still
+/// places with the intent's pads, as before. The symbol side the same: a marked lib_id the intent defines is refused.
 #[test]
-fn a_name_the_intent_defines_itself_is_not_refused_when_the_library_item_of_that_name_is_marked_deleted() {
+fn a_marked_name_the_intent_or_the_board_also_defines_is_still_not_found() {
     use eda_model::units::mm;
     let edit_intent = |dir: &Path, f: &dyn Fn(&mut eda_model::ConstraintModel)| {
         let path = dir.join("intent.yaml");
@@ -444,23 +447,47 @@ fn a_name_the_intent_defines_itself_is_not_refused_when_the_library_item_of_that
         f(&mut model);
         std::fs::write(&path, serde_yaml::to_string(&model).unwrap()).unwrap();
     };
-    // a footprint: the intent's "Mine:Chip" (the 2PAD pads), the library's file another
     let dir = board_with_footprint_library("libsave_intent_fp_deleted");
     edit_intent(&dir, &|m| {
+        let mut chip = m.footprints[0].clone();
+        chip.name = "Mine:Chip".into();
+        // an unmarked footprint of the intent's own, its pads 3 mm either side
         let mut own = m.footprints[0].clone();
-        own.name = "Mine:Chip".into();
-        m.footprints.push(own);
+        own.name = "Mine:Own".into();
+        own.pads[0].at.0 = mm(-3.0);
+        own.pads[1].at.0 = mm(3.0);
+        m.footprints.extend([chip, own]);
+        m.parts[0].footprint = Some("Mine:Chip".into());
+        m.parts[0].package = Some("Mine:Chip".into());
     });
     crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Mine:Chip".into() }, false, "ui").unwrap();
     let (_, design, model) = board::load(&dir).unwrap();
-    assert!(model.intent_definitions.contains("Mine:Chip") && crate::library_place::footprint_marked_deleted(&design, "Mine:Chip"));
-    let place = Cmd::PlaceFootprint { footprint: "Mine:Chip".into(), at: eda_model::ir::Point { x: mm(10.0), y: mm(15.0) }, reference: String::new(), value: String::new(), definition: None };
-    assert!(crate::library_place::refuse_deleted(&place, &design, &model).is_ok());
+    assert!(crate::library_place::footprint_marked_deleted(&design, "Mine:Chip"));
+    assert!(model.footprints.iter().any(|f| f.name == "Mine:Chip"), "the intent defines it");
     let libs = library_tables::libs(&dir, Kind::Footprint);
-    assert!(crate::library_place::rewrite_for_tests(&place, &design, &model, &*libs, &*libs).is_none(), "the file is not read for it");
-    assert!(crate::library_place::footprint_found("Mine:Chip", "U2", &design, &model, &*libs), "found: the intent's");
-    crate::board::step(&dir, place, false, "ui").unwrap();
-    // a symbol: the intent's "Mine:Alpha"
+    let at = eda_model::ir::Point { x: mm(10.0), y: mm(15.0) };
+    let place = |name: &str| Cmd::PlaceFootprint { footprint: name.into(), at, reference: String::new(), value: String::new(), definition: None };
+    let change = Cmd::ExchangeFootprints { references: vec!["U2".into()], footprint: Some("Mine:Chip".into()), options: eda_ops::ExchangeOptions::change(), library: Default::default(), library_items: Default::default() };
+    let update = Cmd::ExchangeFootprints { references: vec!["U1".into()], footprint: None, options: eda_ops::ExchangeOptions::update(), library: Default::default(), library_items: Default::default() };
+    let before = design_text(&dir);
+    for cmd in [place("Mine:Chip"), change.clone(), update.clone()] {
+        let refused = crate::board::step(&dir, cmd.clone(), false, "ui").map(|_| ()).unwrap_err();
+        assert!(crate::board::reasons(&refused).contains("deleted"), "{cmd:?}: {}", crate::board::reasons(&refused));
+        assert_eq!(design_text(&dir), before, "{cmd:?}: nothing applied");
+        // and the marked file is not read for it (nothing is carried)
+        assert!(crate::library_place::rewrite_for_tests(&cmd, &design, &model, &*libs, &*libs).is_none(), "{cmd:?}: the file is not read");
+    }
+    assert!(!crate::library_place::footprint_found("Mine:Chip", "U2", &design, &model, &*libs), "Change Footprints with the name typed: not found");
+    assert!(crate::library_place::library_copy("Mine:Chip", &design, &*libs).is_none(), "the Update plan: not found");
+    let edit = Cmd::EditSymbolFields { id: "U2".into(), value: None, footprint: Some("Mine:Chip".into()), datasheet: None };
+    assert!(crate::library_place::rewrite_for_tests(&edit, &design, &model, &*libs, &*libs).is_none(), "the Footprint field's exchange finds nothing");
+    // the unmarked name of the intent's own places with the intent's pads, as before
+    crate::board::step(&dir, place("Mine:Own"), false, "ui").unwrap();
+    let (_, design, model) = board::load(&dir).unwrap();
+    let placed = design.drawings.as_ref().and_then(|d| d.board_parts.last()).map(|b| b.reference.clone()).expect("a part of its own");
+    let fp = model.footprint_of(model.part(&placed).expect("the placed part")).expect("its footprint");
+    assert_eq!((fp.name.as_str(), fp.pads[0].at.0, fp.pads[1].at.0), ("Mine:Own", mm(-3.0), mm(3.0)), "the intent's pads");
+    // a symbol: the intent's "Mine:Alpha", marked deleted, is refused all the same
     let dir = board_with_symbol_library("libsave_intent_sym_deleted");
     edit_intent(&dir, &|m| m.parts[1].symbol = Some("Mine:Alpha".into()));
     let resolved = board::load(&dir).unwrap().2.symbols.into_iter().find(|s| s.lib_id == "Mine:Alpha").expect("resolved from the file");
@@ -470,7 +497,8 @@ fn a_name_the_intent_defines_itself_is_not_refused_when_the_library_item_of_that
     });
     crate::board::step(&dir, Cmd::DeleteLibrarySymbol { lib_id: "Mine:Alpha".into() }, false, "ui").unwrap();
     let add = Cmd::AddSymbol { id: "U8".into(), lib_id: "Mine:Alpha".into(), at: eda_model::ir::Point { x: mm(50.8), y: mm(50.8) }, rot_millideg: 0, value: String::new(), footprint: String::new(), unit: 1, annotate: None };
-    crate::board::step(&dir, add, false, "ui").unwrap();
+    let refused = crate::board::step(&dir, add, false, "ui").map(|_| ()).unwrap_err();
+    assert!(crate::board::reasons(&refused).contains("deleted"), "{}", crate::board::reasons(&refused));
 }
 
 /// A library's file that is there and cannot be parsed is not "no footprint with this name" (for which the editor starts a blank one): the read says why,

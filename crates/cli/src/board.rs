@@ -226,8 +226,6 @@ pub(crate) fn build_model(dir: &Path, meta: &Meta, design: &eda_model::ir::Desig
     // The intent's parts that were renamed here (Edit Reference, Annotate, Reannotate) have their new reference before anything is keyed by one: the
     // nets below, the libraries, the instance footprints and the art.
     eda_model::fp_assign::apply_part_renames(design, &mut model);
-    // what the intent defines itself, before anything is resolved from the libraries (`ConstraintModel::intent_definitions`)
-    model.intent_definitions = model.symbols.iter().map(|s| s.lib_id.clone()).chain(model.footprints.iter().map(|f| f.name.clone())).collect();
     crate::resolve_footprint_libraries_of(dir, &mut model);
     crate::resolve_symbol_libraries_of(dir, &mut model);
     // Once a schematic `Cmd` has run on this board, its own derived net

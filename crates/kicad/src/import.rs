@@ -401,7 +401,6 @@ pub fn import_kicad_pcb(text: &str) -> Result<(Design, ConstraintModel, ImportNo
         parts,
         nets,
         intent_net_names: Default::default(),
-        intent_definitions: Default::default(),
         symbol_links: Default::default(),
         clusters: vec![],
         placement_rules: vec![],

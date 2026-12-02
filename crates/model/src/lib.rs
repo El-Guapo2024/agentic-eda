@@ -113,11 +113,6 @@ pub struct ConstraintModel {
     /// from the names the intent wrote, which its labels show (`eda_engine::derive_schematic` reads them from here). Never part of an intent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub intent_net_names: BTreeMap<String, String>,
-    /// The symbol lib_ids and footprint names the intent defines itself ([`Self::symbols`], [`Self::footprints`] as the intent file gave them, before the
-    /// board loader resolved anything from the libraries): such a definition is the design's own, which wins over a library's -- also over a library item of the
-    /// same name Delete marked (`crates/cli/src/library_place.rs`). Filled by the board loader. Never part of an intent.
-    #[serde(skip)]
-    pub intent_definitions: std::collections::BTreeSet<String>,
     /// What the board's schematic says of the symbol each footprint stands for, by reference ([`SymbolLink`]): what KiCad's Update PCB from Schematic writes
     /// onto the footprint, so the board writer writes it too. Filled by the board loader from the stored or derived schematic. Never part of an intent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
