@@ -211,15 +211,18 @@ function KeyedRow({
   commit: (name: string, value: PropValue) => Promise<void>;
   fail: (message: string) => void;
 }) {
-  const [draft, setDraft] = useState("");
+  // `beginLabelEdit( key, aStartBlank )`: the new one starts blank, an old one with its name. Set while rendering, not in an effect: "+" opens the editor once
+  // the server answered, and the effect, run late, put the blank back over a name already typed -- Enter then left the new row blank and it was removed.
+  const [draft, setDraft] = useState(editing && !editing.pending ? row.name : "");
   const done = useRef(false);
-  useEffect(() => {
-    // `beginLabelEdit( key, aStartBlank )`: the new one starts blank, an old one with its name
+  const [synced, setSynced] = useState({ editing, name: row.name });
+  if (synced.editing !== editing || synced.name !== row.name) {
+    setSynced({ editing, name: row.name });
     if (editing) {
       setDraft(editing.pending ? "" : row.name);
       done.current = false;
     }
-  }, [editing, row.name]);
+  }
   const end = (text: string | null) => {
     if (done.current) return;
     done.current = true;
@@ -374,11 +377,14 @@ function ColorEditor({ row, commit }: Pick<RowProps, "row" | "commit">) {
   const touched = useRef(false);
   const latest = useRef({ value, commit, name: row.name });
   latest.current = { value, commit, name: row.name };
-  useEffect(() => {
+  // the board's answer resets the pick, while rendering (an effect, run late, would also have run on mount and dropped a pick made at once)
+  const [synced, setSynced] = useState(value);
+  if (synced !== value) {
+    setSynced(value);
     setDraft(value);
     sent.current = null;
     touched.current = false;
-  }, [value]);
+  }
   // The colour dialog reports its pick with the native `change` event (React's `onChange` is the `input` event, which fires all the way through a drag): that is the edit.
   useEffect(() => {
     const el = input.current;
