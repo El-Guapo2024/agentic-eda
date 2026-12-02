@@ -108,9 +108,10 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
   // The installed libraries' names: one cheap request, kept for the page's lifetime.
   useEffect(() => {
     let cancelled = false;
+    const g = generation.current;
     fetchInstalledLibraries(kind)
       .then((libs) => {
-        if (!cancelled) setInstalled(libs);
+        if (!cancelled && g === generation.current) setInstalled(libs);
       })
       .catch(() => {
         /* no server answer or no KiCad install: the tree shows the project's entries alone */
@@ -133,9 +134,10 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
         setLoaded(new Map());
         setSearchIndex("idle");
         if (query.current) ensureSearchIndexRef.current();
+        const g = generation.current;
         fetchInstalledLibraries(kind)
           .then((libs) => {
-            if (alive.current) setInstalled(libs);
+            if (alive.current && g === generation.current) setInstalled(libs);
           })
           .catch(() => {
             /* the server is busy: the next change asks again */

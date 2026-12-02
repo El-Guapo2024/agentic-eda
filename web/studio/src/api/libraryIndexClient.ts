@@ -161,6 +161,8 @@ export function fetchAllInstalledItems(kind: LibraryKind, pollMs = 600): Promise
         return r.libraries;
       }
       await new Promise((resolve) => setTimeout(resolve, pollMs));
+      // the tables changed while the server was building: this ask is of the old ones, and the new generation asks on its own
+      if (g !== generation) throw new Error("the library tables changed");
     }
   });
 }
