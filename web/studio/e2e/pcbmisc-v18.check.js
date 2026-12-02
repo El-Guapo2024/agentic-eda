@@ -249,11 +249,13 @@
 
   // Text typed into a row's editor the moment it appears (here: in the same task as React's commit, before its passive effects ran) is kept: the editors
   // set their draft in an effect that, run late on a busy page, put the old text back over what was typed and the edit was lost (the -j 3 flake of the
-  // scenario above). The value of a row that just appeared, then a name typed as the name editor opens on a double click.
+  // scenario above): the name typed as "+" opens its editor (after the server answered) and the value as the renamed row appears. Then a name typed as a
+  // double click opens the editor (a discrete event: React runs its effects at once, so this one is coverage, not the race).
   await scenario("Custom Properties: a value typed the moment the renamed row appears is kept, and a name typed the moment its editor opens", async (t) => {
     await select([r1.ref]);
     await sleep(500);
     const grid = tid("properties-grid");
+    const observers = [];
     const typeAsItAppears = (selector, text) => {
       let typed = false;
       const obs = new MutationObserver(() => {
@@ -266,6 +268,7 @@
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       });
       if (grid) obs.observe(grid, { childList: true, subtree: true });
+      observers.push(obs);
       return { typed: () => typed, stop: () => obs.disconnect() };
     };
     try {
@@ -273,7 +276,7 @@
       const label = typeAsItAppears('[data-testid="prop-key-label"]', "Supplier");
       const value = typeAsItAppears('[data-custom-prop="Supplier"] .prop-value input', "ACME");
       tid("prop-add-custom")?.click();
-      t(await until(() => label.typed(), 5000), "typed into the new name editor as it opened");
+      t(await until(() => label.typed(), 10000), "typed into the new name editor as it opened");
       label.stop();
       t(await until(() => value.typed(), 8000), "typed into the row as it appeared");
       value.stop();
@@ -286,7 +289,10 @@
       const renamed = await until(async () => { const p = (await state()).custom_properties?.[r1.ref]; return p && p.Vendor === "ACME" && !("Supplier" in p) ? p : null; }, 5000);
       t(!!renamed, `name kept: ${JSON.stringify((await state()).custom_properties?.[r1.ref])}`);
     } finally {
+      for (const o of observers) o.disconnect();
       await escape();
+      // an add still on its way when a step failed lands before the undos (none left behind for "the board is as it was")
+      await until(async () => !tid("prop-key-label") && (await state()).custom_properties?.[r1.ref], 10000);
       for (let i = 0; i < 4 && (await state()).custom_properties?.[r1.ref]; i++) await undo();
       t(!(await state()).custom_properties?.[r1.ref], "undone: none");
       await select([]);

@@ -215,6 +215,7 @@ function KeyedRow({
   // the server answered, and the effect, run late, put the blank back over a name already typed -- Enter then left the new row blank and it was removed.
   const [draft, setDraft] = useState(editing && !editing.pending ? row.name : "");
   const done = useRef(false);
+  // (a rename remounts the row, `key={r.name}`: `name` is compared for a row kept under another key)
   const [synced, setSynced] = useState({ editing, name: row.name });
   if (synced.editing !== editing || synced.name !== row.name) {
     setSynced({ editing, name: row.name });
@@ -377,7 +378,7 @@ function ColorEditor({ row, commit }: Pick<RowProps, "row" | "commit">) {
   const touched = useRef(false);
   const latest = useRef({ value, commit, name: row.name });
   latest.current = { value, commit, name: row.name };
-  // the board's answer resets the pick, while rendering (an effect, run late, would also have run on mount and dropped a pick made at once)
+  // the board's answer resets the pick, while rendering (an effect, run late, also ran on mount and cleared `touched` of a pick whose React onChange came first)
   const [synced, setSynced] = useState(value);
   if (synced !== value) {
     setSynced(value);
