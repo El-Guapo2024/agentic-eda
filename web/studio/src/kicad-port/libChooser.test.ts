@@ -20,6 +20,9 @@ import {
   searchSelectionKey,
   footprintSelectionKey,
   pickedRow,
+  listPending,
+  selectionAfterFold,
+  selectionAfterItemFold,
   type ChooserRow,
   scoreItems,
   searchTerm,
@@ -200,22 +203,51 @@ test("a name Delete took out of its library is listed nowhere: recent, placed, p
   assert.deepEqual(searched.map((g) => [g.lib, g.items.map((i) => i.id)]), [["Device", ["Device:C"]]], "a library whose only match is deleted is not listed");
 });
 
-test("a pick survives the list's rebuilds: the same key, the same item under another group, the row it was made on while the list is on its way", () => {
+test("a pick survives the list's rebuilds: the same key, the same item under a group the rebuild took away, the row it was made on while the list is on its way", () => {
   const g = (lib: string, items: ChooserItem[]): ChooserGroup => ({ lib, pinned: false, items, lazy: false, score: 0 });
   const dev = g("Device", [r, c]);
   const recentG = { ...g(RECENT_LABEL, [r]), pseudo: "recent" as const };
   const row = (group: ChooserGroup, item: ChooserItem): ChooserRow => ({ kind: "item", key: itemKey(group, item), group, item, expandable: false, open: false });
   const picked = row(dev, r);
   // the same list: its row
-  assert.equal(pickedRow([row(dev, c), picked], picked.key, picked, false), picked);
-  // a search's answer not in yet: only the browser's groups, without the item -- the row it was made on
-  assert.equal(pickedRow([], picked.key, picked, true), picked);
-  // the same item under another group: that row
+  assert.equal(pickedRow([row(dev, c), picked], [dev], picked.key, picked, false), picked);
+  // a search's answer not in yet: only the browser's groups, Device not among them -- the same item there, else the row it was made on
   const inRecent = row(recentG, r);
-  assert.equal(pickedRow([inRecent], picked.key, picked, true)?.key, inRecent.key);
+  assert.equal(pickedRow([inRecent], [recentG], picked.key, picked, true)?.key, inRecent.key);
+  assert.equal(pickedRow([], [], picked.key, picked, true), picked);
+  // Device only folded (still a group): no jump to the Recent row; kept while pending, else nothing (folding moved the selection itself)
+  assert.equal(pickedRow([inRecent], [recentG, dev], picked.key, picked, false), undefined);
+  assert.equal(pickedRow([inRecent], [recentG, dev], picked.key, picked, true), picked);
   // the list in and without it: nothing
-  assert.equal(pickedRow([row(dev, c)], picked.key, picked, false), undefined);
-  assert.equal(pickedRow([], null, picked, true), undefined, "nothing selected");
+  assert.equal(pickedRow([row(dev, c)], [dev], picked.key, picked, false), undefined);
+  assert.equal(pickedRow([], [], null, picked, true), undefined, "nothing selected");
+  // a unit row: the same unit of the item under another group
+  const amp = g("Amplifier_Operational", [lm358]);
+  const unitRow = (group: ChooserGroup, unit: number): ChooserRow => ({ kind: "unit", key: unitKey(group, lm358, unit), group, item: lm358, unit });
+  const recentAmp = { ...g(RECENT_LABEL, [lm358]), pseudo: "recent" as const };
+  const pickedUnit = unitRow(amp, 2);
+  assert.equal(pickedRow([unitRow(recentAmp, 1), unitRow(recentAmp, 2)], [recentAmp], pickedUnit.key, pickedUnit, false)?.key, unitKey(recentAmp, lm358, 2));
+});
+
+test("the list is on its way while the marks or a search's full answer are not in; a failed search is not", () => {
+  const ready = { status: "ready" as const }, indexing = { status: "indexing" as const };
+  assert.equal(listPending({ marksKnown: false, searching: false, answer: null, error: null }), true);
+  assert.equal(listPending({ marksKnown: true, searching: false, answer: null, error: null }), false);
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: null, error: null }), true);
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: indexing, error: null }), true, "a partial answer: the final one decides");
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: ready, error: null }), false);
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: null, error: "HTTP 500" }), false, "a failed search");
+});
+
+test("folding a group gives a selection inside it to the group's row; folding an item's units to the item", () => {
+  const sel = itemKey({ lib: "Device" }, r);
+  assert.equal(selectionAfterFold(sel, "Device"), groupKey({ lib: "Device" }));
+  assert.equal(selectionAfterFold(unitKey({ lib: "Device" }, r, 2), "Device"), groupKey({ lib: "Device" }));
+  assert.equal(selectionAfterFold(sel, "Dev"), sel, "another group (a prefix of the name) keeps it");
+  assert.equal(selectionAfterFold(null, "Device"), null);
+  const item = itemKey({ lib: "Amp" }, lm358);
+  assert.equal(selectionAfterItemFold(unitKey({ lib: "Amp" }, lm358, 2), item), item);
+  assert.equal(selectionAfterItemFold(sel, item), sel);
 });
 
 test("a footprint selector's answer is kept by the footprint marks it was given under", () => {

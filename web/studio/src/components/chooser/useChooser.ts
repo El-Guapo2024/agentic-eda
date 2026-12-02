@@ -15,8 +15,11 @@ import {
   keyOfItem,
   moveSelection,
   parseQuery,
+  listPending,
   pickedRow,
   searchSelectionKey,
+  selectionAfterFold,
+  selectionAfterItemFold,
   sourceLibrary,
   splitId,
   visibleRows,
@@ -422,6 +425,7 @@ export function useChooser(o: ChooserOptions): Chooser {
       else next.delete(lib);
       return next;
     });
+    if (!open) setSelectedKey((cur) => selectionAfterFold(cur, lib));
   }, []);
   const toggleGroup = useCallback(
     (lib: string) => {
@@ -430,21 +434,26 @@ export function useChooser(o: ChooserOptions): Chooser {
     },
     [rows, openGroup]
   );
-  const toggleItem = useCallback((key: string) => {
-    setOpenItems((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
+  const toggleItem = useCallback(
+    (key: string) => {
+      const folding = openItems.has(key);
+      setOpenItems((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+      if (folding) setSelectedKey((cur) => selectionAfterItemFold(cur, key));
+    },
+    [openItems]
+  );
 
   // A pick survives the list's rebuilds (the marks arriving, a search's answer still on its way, the answer itself): `pickedRow`. The search text set as the
   // chooser opens takes the tree to the browser's groups alone for a moment after the debounce, so a row picked in the tree just before was not there, and
   // OK was disabled until the answer came.
   const remembered = useRef<ChooserRow | undefined>(undefined);
-  const pending = marks === null || (searching && listed === null);
-  const selectedRow = pickedRow(rows, selectedKey, remembered.current, pending);
+  const pending = listPending({ marksKnown: marks !== null, searching, answer: listed, error });
+  const selectedRow = pickedRow(rows, groups, selectedKey, remembered.current, pending);
   useEffect(() => {
     if (!selectedRow) {
       if (!pending) remembered.current = undefined;

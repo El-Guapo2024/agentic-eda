@@ -630,20 +630,47 @@ export function chosenOf(row: ChooserRow | undefined): { item: ChooserItem; unit
 }
 
 /**
- * The row the selection `key` stands for in `rows`, a list just rebuilt: the row of that key; else, for a pick made in another list (`remembered`, the row it
- * was made on), the same item (and unit) where the new list has it under another group; else, while the new list is still on its way (`pending`: the
- * marks of deleted names or a search's answer not in yet, the tree showing only what the browser holds), the row the pick was made on -- a pick the person
- * made does not get lost to a list between two answers (OK stays enabled). Nothing once the list is in and lacks the item.
+ * The row the selection `key` stands for in `rows`, a list just rebuilt: the row of that key; else, for a pick made in a group the rebuild took away (`remembered`,
+ * the row it was made on, whose group is no longer one of `groups`), the same item (and unit) where the new list has it under another group; else, while the new
+ * list is still on its way (`pending`, [`listPending`]), the row the pick was made on -- a pick the person made does not get lost to a list between two answers
+ * (OK stays enabled). Nothing once the list is in and lacks the item. (A group only folded is still one of `groups`: folding moves the selection itself,
+ * [`selectionAfterFold`].)
  */
-export function pickedRow(rows: readonly ChooserRow[], key: string | null, remembered: ChooserRow | undefined, pending: boolean): ChooserRow | undefined {
+export function pickedRow(rows: readonly ChooserRow[], groups: readonly ChooserGroup[], key: string | null, remembered: ChooserRow | undefined, pending: boolean): ChooserRow | undefined {
   if (key === null) return undefined;
   const exact = rows.find((r) => r.key === key);
   if (exact) return exact;
   if (!remembered || remembered.key !== key || remembered.kind === "group") return undefined;
+  if (groups.some((g) => g.lib === remembered.group.lib)) return pending ? remembered : undefined;
   const unit = remembered.kind === "unit" ? remembered.unit : 0;
   const same = rows.find((r) => r.kind === remembered.kind && r.item.id === remembered.item.id && (r.kind === "unit" ? r.unit : 0) === unit);
   if (same) return same;
   return pending ? remembered : undefined;
+}
+
+/**
+ * Whether the chooser's list is still on its way, so a pick is kept though its row is not in it ([`pickedRow`]): the marks of deleted names not in yet, or a
+ * search whose answer is not in, or in only in part (the server still indexing: the final answer decides). A search that failed is not on its way.
+ */
+export function listPending(o: { marksKnown: boolean; searching: boolean; answer: { status: "ready" | "indexing" } | null; error: string | null }): boolean {
+  if (!o.marksKnown) return true;
+  if (!o.searching || o.error !== null) return false;
+  return o.answer === null || o.answer.status === "indexing";
+}
+
+/**
+ * The selection after the group `lib` is folded: a row inside it (an item or one of its units) gives the selection to the group's row, as KiCad's LIB_TREE
+ * on GTK (`wxDataViewCtrl::Collapse`: the cursor leaves the hidden rows for their parent); any other selection stays.
+ */
+export function selectionAfterFold(key: string | null, lib: string): string | null {
+  if (key === null) return key;
+  return key.startsWith(`i:${lib}\u0001`) || key.startsWith(`u:${lib}\u0001`) ? groupKey({ lib }) : key;
+}
+
+/** The selection after the units of the item row `itemRowKey` are folded: one of them gives the selection to the item's row. */
+export function selectionAfterItemFold(key: string | null, itemRowKey: string): string | null {
+  if (key === null || !itemRowKey.startsWith("i:")) return key;
+  return key.startsWith(`u:${itemRowKey.slice(2)}\u0001`) ? itemRowKey : key;
 }
 
 export interface Selection {
