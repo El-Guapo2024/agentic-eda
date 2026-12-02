@@ -117,8 +117,9 @@ export function useChooser(o: ChooserOptions): Chooser {
   // A failed search, with the key of the search it belongs to: only a failure of the search on screen ends its wait (`listPending`) or is shown; it is
   // forgotten when the box empties and when a search starts, so the same text typed again waits for its own answer.
   const [failure, setFailure] = useState<{ for: string; message: string } | null>(null);
-  // a library's items that did not load (the browsing tree): shown while browsing, never as a search's error
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // a library's items that did not load (the browsing tree), with the library: shown while browsing, never as a search's error; that library's items
+  // loading later (opened again, the box emptied) takes it away
+  const [loadError, setLoadError] = useState<{ lib: string; message: string } | null>(null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set());
   const [openItems, setOpenItems] = useState<ReadonlySet<string>>(new Set());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -301,6 +302,7 @@ export function useChooser(o: ChooserOptions): Chooser {
   useEffect(() => {
     setLoaded(new Map());
     setLoading(new Set());
+    setLoadError(null); // every library is asked again
   }, [filterKey, kind]);
 
   // The libraries changed on disk (PARITY-common.md section 34): the list of libraries and the items of the open ones are asked again, the search and
@@ -332,8 +334,12 @@ export function useChooser(o: ChooserOptions): Chooser {
       const asked = generationRef.current;
       fetchEntries(kind, lib, o.filter)
         // an answer asked before the libraries changed is not the library's now
-        .then((items) => asked === generationRef.current && setLoaded((prev) => new Map(prev).set(lib, items)))
-        .catch((e) => asked === generationRef.current && setLoadError(e instanceof Error ? e.message : String(e)))
+        .then((items) => {
+          if (asked !== generationRef.current) return;
+          setLoaded((prev) => new Map(prev).set(lib, items));
+          setLoadError((prev) => (prev !== null && prev.lib === lib ? null : prev));
+        })
+        .catch((e) => asked === generationRef.current && setLoadError({ lib, message: e instanceof Error ? e.message : String(e) }))
         .finally(() =>
           setLoading((prev) => {
             const next = new Set(prev);
@@ -491,7 +497,7 @@ export function useChooser(o: ChooserOptions): Chooser {
       total: results?.total ?? 0,
       matches: results?.matches ?? 0,
       truncated: results?.truncated ?? false,
-      error: searching ? (failure !== null && failure.for === searchKey ? failure.message : null) : loadError,
+      error: searching ? (failure !== null && failure.for === searchKey ? failure.message : null) : (loadError?.message ?? null),
     },
     loading,
     libraries: shownInstalled.length,

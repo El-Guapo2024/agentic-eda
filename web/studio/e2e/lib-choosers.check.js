@@ -158,14 +158,16 @@
       setValue(box, "");
       await sleep(500);
       t(!/HTTP 500/.test(status(root)), `browsing, the failed search's error is gone: "${status(root)}"`);
-      root.querySelector('[data-library="Resistor_SMD"]')?.click();
+      const group = root.querySelector('[data-library="Resistor_SMD"]');
+      if (group && group.getAttribute("aria-expanded") !== "true") group.click(); // (a click folds an open group)
       const row = await until(() => root.querySelector(`[data-chooser-tree] [data-id="${R}"]`), 30000);
       if (!t(row, "Resistor_SMD opened in the browsing tree")) return;
       // the same text again, and the row picked before the debounce (200 ms) turns the tree to the search
       setValue(box, Q);
       row.click();
-      await sleep(900);
-      t(asks === 2, `the same text is asked again (${asks} asks)`);
+      // the debounce, then the ask (a hidden page's timers run late: wait for the ask, not a fixed time), then a moment for the tree to settle
+      t(await until(() => asks >= 2, 10000, 50), `the same text is asked again (${asks} asks)`);
+      await sleep(400);
       t(!/HTTP 500/.test(status(root)), `the new ask does not show the old error: "${status(root)}"`);
       t(!root.querySelector("[data-chooser-ok]").disabled, "the footprint picked meanwhile stays picked while the answer is on its way (OK enabled)");
     } finally {
