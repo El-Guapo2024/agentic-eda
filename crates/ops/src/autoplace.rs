@@ -223,6 +223,9 @@ impl Board<'_> {
         AUTOPLACE_WATCH.start();
         let _run = WatchRun;
         let poses = eda_place::place_partial_watched(&self.design, self.model, &opts, &movable, &blocked, Some(&AUTOPLACE_WATCH))?;
+        // (a part the placer puts on the other side keeps its pads' uuids, `crate::pad_uuids`)
+        let turned: Vec<String> = poses.iter().filter(|p| self.pose_of(&p.id).is_some_and(|f| f.side != p.side)).map(|p| p.id.clone()).collect();
+        let pad_uuids = self.pad_uuids_now(turned.iter().map(String::as_str));
         let fps = &mut self.design.placement.as_mut().expect("the board has an outline, so a placement").footprints;
         for pose in poses {
             match fps.iter_mut().find(|f| f.id == pose.id) {
@@ -237,6 +240,7 @@ impl Board<'_> {
             }
         }
         self.sort_footprints();
+        self.keep_pad_uuids(pad_uuids);
         Ok(())
     }
 

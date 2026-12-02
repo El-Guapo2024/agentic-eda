@@ -753,10 +753,20 @@ impl Board<'_> {
         let at = placing.point(refp.pose.at);
         let rot = norm360(refp.pose.rot as i64 + placing.rot) as u32;
         let pose = FootprintInstance { id: tgt.reference.clone(), at, rot, side: refp.pose.side, label: refp.pose.label };
+        // `targetFP->Flip(..)` when the sides differ (`FOOTPRINT::Flip`): its fields and user-layer drawings turn over with it and every pad keeps its uuid
+        // (`crate::pad_uuids`); the fields the reference has a match for take its layout below
+        let turned_over = self.pose_of(&tgt.reference).is_some_and(|f| f.side != pose.side);
+        let pad_uuids = if turned_over { self.pad_uuids_now([tgt.reference.as_str()]) } else { Vec::new() };
         if let Some(fps) = self.design.placement.as_mut().map(|p| &mut p.footprints) {
             if let Some(f) = fps.iter_mut().find(|f| f.id == tgt.reference) {
                 *f = pose.clone();
             }
+        }
+        if turned_over {
+            let copper = self.model.board.layers.len();
+            self.flip_footprint_fields(&tgt.reference, copper);
+            self.flip_footprint_user_layers(&tgt.reference);
+            self.keep_pad_uuids(pad_uuids);
         }
         // The Reference, the Value and the user fields: the layout of the reference's, in the footprint's own frame, which a turn of both leaves as it is.
         let part = self.model.part(&tgt.reference).cloned();

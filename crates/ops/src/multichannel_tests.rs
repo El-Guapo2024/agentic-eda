@@ -1298,3 +1298,28 @@ fn repeat_copies_a_tuning_pattern_with_all_its_tracks() {
     let copy = routing(&b).tracks.iter().find(|t| t.net == "OUT1").unwrap().id.clone();
     assert!(dr.groups.iter().any(|g| g.member_ids.contains(&copy)));
 }
+
+/// Repeat Layout puts a target on the reference's side as `copyRuleAreaContents` does (`targetFP->Flip(..)` / `SetLayerAndFlip`): every child turns over with it and
+/// keeps its uuid -- its copper pads' (`crate::pad_uuids`), and a field the reference has no match for goes to the other side (`FOOTPRINT::Flip`).
+#[test]
+fn repeat_layout_turning_a_target_over_keeps_its_pads_uuids_and_flips_its_own_fields() {
+    let m = model(2);
+    let mut d = design(2);
+    for e in d.drawings.as_mut().unwrap().footprint_extras.iter_mut() {
+        e.library_frame = true;
+    }
+    d.placement.as_mut().unwrap().footprints.iter_mut().find(|f| f.id == "C2").unwrap().side = Side::Bottom;
+    let mut edit = eda_model::fp_edit::FootprintEdit::new("C2");
+    edit.fields = vec![eda_model::fp_edit::UserField { name: "Note".into(), text: "x".into(), layout: eda_model::fp_edit::FieldLayout::new(p(Nm::ZERO, Nm::ZERO), "B.Fab") }];
+    d.drawings.as_mut().unwrap().footprint_edits.push(edit);
+    let mut b = Board::new(d, &m, mm(0.1), mm(0.3));
+    let before = eda_kicad::copper_pad_uuids(b.design(), &m, "C2");
+    assert_eq!(before.len(), 2);
+    generate_sheets(&mut b, 2);
+    let ids = areas_of(&b, 2);
+    b.apply(&repeat(&ids[0], &ids[1..], RepeatOptions::default())).unwrap();
+    assert_eq!(pose_of(&b, "C2").side, Side::Top, "on the reference's side");
+    assert_eq!(eda_kicad::copper_pad_uuids(b.design(), &m, "C2"), before, "the pads keep their uuids");
+    let note = b.design().footprint_edit("C2").unwrap().fields.iter().find(|f| f.name == "Note").unwrap().layout.layer.clone();
+    assert_eq!(note, "F.Fab", "the footprint's own field turned over with it");
+}
