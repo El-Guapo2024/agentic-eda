@@ -1271,7 +1271,9 @@ fn footprint_fields(
         out.extend(e.tokens.iter().filter_map(|t| property_token(t)));
     }
     let own: &[eda_model::fp_edit::UserField] = edit.map(|e| e.fields.as_slice()).unwrap_or_default();
-    if extra.is_none() {
+    // (as the writer gives them, `eda_kicad::pcb::write_footprint`: to a footprint whose record holds no file form -- none, or one the board made, a flip's or a
+    // rename's kept pad uuids among them)
+    if extra.is_none_or(|e| !e.holds_file_form()) {
         if let Some(link) = link {
             out.extend(link.fields.iter().filter(|(name, _)| !own.iter().any(|f| f.name == *name)).cloned());
         }
@@ -1708,5 +1710,20 @@ mod footprint_facts_tests {
         assert_eq!(show_matches(&rb, "(rule a (condition \"A.NetName ==\") (constraint clearance (min 1mm)))"), Err(()), "a condition that does not compile");
         assert_eq!(show_matches(&rb, "(rule a (constraint clearance (min 1mm))"), Err(()), "a text that does not parse");
         assert_eq!(show_matches(&rb, "(rule a (constraint clearance (min 1mm)))").map(|m| m.count), Ok(4), "no condition: every copper item");
+    }
+    /// `A.getField('MPN')` sees the symbol's fields on a footprint made here whose record holds no file form -- one a flip, a rename or an exchange made only to keep
+    /// its pads' uuids (`FootprintExtra::child_uuids`) -- as the writer gives them (`write_footprint`: `holds_file_form`); a board file's record has its file's.
+    #[test]
+    fn a_footprint_made_here_with_a_record_of_kept_uuids_has_the_symbols_fields() {
+        let link = SymbolLink { fields: vec![("MPN".into(), "BSC028".into()), ("Datasheet".into(), "ds.pdf".into())], ..Default::default() };
+        let mut kept = eda_model::ir::FootprintExtra { id: "Q1".into(), library_frame: true, ..Default::default() };
+        kept.child_uuids.insert("pad:1#1".into(), "00000000-0000-4000-8000-000000000001".into());
+        for extra in [None, Some(&kept)] {
+            let fields = footprint_fields("Q1", "V", None, extra, Some(&link));
+            assert!(fields.contains(&("MPN".into(), "BSC028".into())) && fields.contains(&("Datasheet".into(), "ds.pdf".into())), "{extra:?}: {fields:?}");
+        }
+        let file = eda_model::ir::FootprintExtra { id: "Q1".into(), source_name: "Lib:Q".into(), tokens: vec!["(property \"MPN\" \"FROMFILE\" (at 0 0 0) (layer \"F.Fab\"))".into()], ..Default::default() };
+        let fields = footprint_fields("Q1", "V", None, Some(&file), Some(&link));
+        assert!(fields.contains(&("MPN".into(), "FROMFILE".into())) && !fields.contains(&("MPN".into(), "BSC028".into())), "a board file's: {fields:?}");
     }
 }
