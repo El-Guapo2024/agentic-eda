@@ -69,7 +69,6 @@ impl<'a> Board<'a> {
         let mut skipped = import.skipped;
 
         let locked: std::collections::BTreeSet<String> = self.design.drawings.as_ref().map(|d| d.locked_ids.iter().cloned().collect()).unwrap_or_default();
-        let copper = self.model.board.layers.len();
 
         // The footprints of the session's placement (one turned over keeps its pads' uuids, `FOOTPRINT::Flip`: `crate::pad_uuids`).
         let turned: Vec<&str> = import.placements.iter().filter(|p| self.design.placement.as_ref().and_then(|pl| pl.footprints.iter().find(|f| f.id == p.reference)).is_some_and(|f| f.side != p.side)).map(|p| p.reference.as_str()).collect();
@@ -86,7 +85,7 @@ impl<'a> Board<'a> {
             let flipped = fp.side != place.side;
             fp.side = place.side;
             if flipped {
-                self.flip_footprint_fields(&place.reference, copper);
+                self.turn_footprint_children_over(&place.reference);
             }
         }
 
@@ -279,5 +278,26 @@ mod tests {
         // The command is the wire's: `{"op": "specctra", "session": ..}`.
         let c: Cmd = serde_json::from_value(json!({ "op": "specctra", "session": "(session x)" })).unwrap();
         assert_eq!(c, Cmd::Specctra { session: "(session x)".into(), name: String::new() });
+    }
+    /// `FromSESSION` turns a footprint the session puts on the other side over with `FOOTPRINT::Flip`: its fields go to the other side and a field on a user layer typed
+    /// front to its back pair.
+    #[test]
+    fn a_session_turning_a_footprint_over_turns_its_fields_onto_the_typed_user_layer_pair() {
+        use eda_model::fp_edit::{FieldLayout, FootprintEdit, UserField};
+        use eda_model::layers::LayerType;
+        let mut m = model();
+        let ls = &mut m.board.layer_setup;
+        ls.types.insert("User.1".into(), LayerType::Front);
+        ls.types.insert("User.2".into(), LayerType::Back);
+        ls.names.insert("User.1".into(), "F.Notes".into());
+        ls.names.insert("User.2".into(), "B.Notes".into());
+        let mut d = design();
+        let mut e = FootprintEdit::new("R1");
+        e.fields = ["F.Fab", "User.1"].iter().enumerate().map(|(i, l)| UserField { name: format!("f{i}"), text: "x".into(), layout: FieldLayout::new(Point { x: mm(0.0), y: mm(0.0) }, l) }).collect();
+        d.drawings.as_mut().unwrap().footprint_edits.push(e);
+        let mut b = Board::new(d, &m, mm(0.1), mm(0.3));
+        b.apply(&Cmd::Specctra { session: SESSION.into(), name: "r.ses".into() }).unwrap();
+        let layers: Vec<String> = b.design().footprint_edit("R1").unwrap().fields.iter().map(|f| f.layout.layer.clone()).collect();
+        assert_eq!(layers, ["B.Fab", "User.2"]);
     }
 }

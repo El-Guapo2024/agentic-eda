@@ -763,9 +763,7 @@ impl Board<'_> {
             }
         }
         if turned_over {
-            let copper = self.model.board.layers.len();
-            self.flip_footprint_fields(&tgt.reference, copper);
-            self.flip_footprint_user_layers(&tgt.reference);
+            self.turn_footprint_children_over(&tgt.reference);
             self.keep_pad_uuids(pad_uuids);
         }
         // The Reference, the Value and the user fields: the layout of the reference's, in the footprint's own frame, which a turn of both leaves as it is.

@@ -4529,8 +4529,7 @@ impl<'a> Board<'a> {
         let fps = &mut self.design.placement.as_mut().unwrap().footprints;
         let i = fps.iter().position(|f| f.id == part).expect("caller checked the part is placed");
         fps[i].side = if fps[i].side == Side::Top { Side::Bottom } else { Side::Top };
-        let copper = self.model.board.layers.len();
-        self.flip_footprint_fields(part, copper);
+        self.turn_footprint_children_over(part);
         self.keep_pad_uuids(pad_uuids);
         Ok(())
     }
@@ -5152,7 +5151,12 @@ impl<'a> Board<'a> {
             self.set_pose_exact(part, src.at, src.rot)?;
             let fps = &mut self.design.placement.as_mut().unwrap().footprints;
             let k = fps.iter().position(|f| f.id == *part).expect("caller checked the part is placed");
+            let turned_over = fps[k].side != src.side;
             fps[k].side = src.side;
+            // (`EDIT_TOOL::Swap`: `aFP->Flip(..)` when the sides differ)
+            if turned_over {
+                self.turn_footprint_children_over(part);
+            }
         }
         self.keep_pad_uuids(pad_uuids);
         Ok(())

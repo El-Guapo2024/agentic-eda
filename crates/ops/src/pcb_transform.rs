@@ -325,6 +325,15 @@ impl Board<'_> {
     /// a user layer as it is on the board; so the part turned over gets its own copy of the definition (`FootprintAssignment::definition`, as Edit Text &
     /// Graphics makes one) with those items on the paired layer, and its fields' layouts (`footprint_edits`, board layers) follow. Nothing happens on a board
     /// with no typed user layer pair, or to a footprint that draws on none.
+    /// What `FOOTPRINT::Flip` does to a footprint's children when it goes to the other side of the board, whatever turned it over (Flip, Flip of a selection, a swap
+    /// across sides, Repeat Layout, a Specctra session): its fields to the other side ([`Self::flip_footprint_fields`]) and what is on a user layer typed front or back to
+    /// that layer's pair ([`Self::flip_footprint_user_layers`]).
+    pub(crate) fn turn_footprint_children_over(&mut self, reference: &str) {
+        let copper = self.model.board.layers.len();
+        self.flip_footprint_fields(reference, copper);
+        self.flip_footprint_user_layers(reference);
+    }
+
     pub(crate) fn flip_footprint_user_layers(&mut self, reference: &str) {
         let setup = &self.model.board.layer_setup;
         let opp = setup.user_layer_opposites();
@@ -396,8 +405,7 @@ impl Board<'_> {
             }
             // Its fields turn over with it (`FOOTPRINT::Flip`), and what it draws on a user layer typed front or back goes to that layer's pair.
             if turned_over {
-                self.flip_footprint_fields(r, copper);
-                self.flip_footprint_user_layers(r);
+                self.turn_footprint_children_over(r);
             }
         }
         self.keep_pad_uuids(pad_uuids);

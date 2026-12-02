@@ -717,3 +717,44 @@ fn flip_takes_a_footprints_drawings_on_a_typed_user_layer_to_the_pair() {
     b.apply(&Cmd::FlipItems { ids: ids(&["U1"]), pivot: p(mm(30.0), mm(20.0)), direction: FlipDirection::LeftRight }).unwrap();
     assert!(b.design().footprint_assignment("U1").is_none());
 }
+
+/// `FOOTPRINT::Flip` whatever turns a footprint over: Flip (`flip`) and a swap of two footprints on different sides (`EDIT_TOOL::Swap`: `aFP->Flip(..)` when
+/// `IsFlipped()` differ) take its fields to the other side (F.Fab -> B.Fab) and a field on a user layer typed front to its back pair, as Flip of a selection does.
+#[test]
+fn flip_and_a_swap_across_sides_turn_the_fields_over_onto_the_other_side_and_the_typed_user_layer_pair() {
+    use eda_model::fp_edit::{FieldLayout, FootprintEdit, UserField};
+    use eda_model::layers::LayerType;
+    let mut m = model(&["F.Cu", "B.Cu"]);
+    let ls = &mut m.board.layer_setup;
+    ls.types.insert("User.1".into(), LayerType::Front);
+    ls.types.insert("User.2".into(), LayerType::Back);
+    ls.names.insert("User.1".into(), "F.Notes".into());
+    ls.names.insert("User.2".into(), "B.Notes".into());
+    let field = |name: &str, layer: &str| UserField { name: name.into(), text: "x".into(), layout: FieldLayout::new(p(Nm::ZERO, Nm::ZERO), layer) };
+    let layers = |b: &Board<'_>, r: &str| -> Vec<String> { b.design().footprint_edit(r).unwrap().fields.iter().map(|f| f.layout.layer.clone()).collect() };
+    let with_fields = |u2_side: Side| {
+        let mut d = design();
+        let dr = d.drawings.as_mut().unwrap();
+        let mut e1 = FootprintEdit::new("U1");
+        e1.fields = vec![field("A", "F.Fab"), field("N", "User.1")];
+        let mut e2 = FootprintEdit::new("U2");
+        e2.fields = vec![field("A", if u2_side == Side::Bottom { "B.Fab" } else { "F.Fab" }), field("N", if u2_side == Side::Bottom { "User.2" } else { "User.1" })];
+        dr.footprint_edits.extend([e1, e2]);
+        d.placement.as_mut().unwrap().footprints.iter_mut().find(|f| f.id == "U2").unwrap().side = u2_side;
+        d
+    };
+    // Flip
+    let mut b = Board::new(with_fields(Side::Top), &m, mm(0.1), mm(0.3));
+    b.apply(&Cmd::Flip { part: "U1".into() }).unwrap();
+    assert_eq!(layers(&b, "U1"), ["B.Fab", "User.2"], "flipped");
+    // a swap across sides: each goes to the other's side
+    let mut b = Board::new(with_fields(Side::Bottom), &m, mm(0.1), mm(0.3));
+    b.apply(&Cmd::SwapChain { parts: vec!["U1".into(), "U2".into()] }).unwrap();
+    assert_eq!((b.design().placement.as_ref().unwrap().footprints[0].side, b.design().placement.as_ref().unwrap().footprints[1].side), (Side::Bottom, Side::Top));
+    assert_eq!(layers(&b, "U1"), ["B.Fab", "User.2"], "U1 swapped onto the back");
+    assert_eq!(layers(&b, "U2"), ["F.Fab", "User.1"], "U2 swapped onto the front");
+    // a swap on one side turns nothing over
+    let mut b = Board::new(with_fields(Side::Top), &m, mm(0.1), mm(0.3));
+    b.apply(&Cmd::SwapChain { parts: vec!["U1".into(), "U2".into()] }).unwrap();
+    assert_eq!(layers(&b, "U1"), ["F.Fab", "User.1"]);
+}
