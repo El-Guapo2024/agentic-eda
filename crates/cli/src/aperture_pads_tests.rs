@@ -1359,23 +1359,29 @@ fn a_pad_uuid_a_record_keeps_is_written_once_over_the_board() {
     assert_eq!(copper_uuids(&text, "Q2")[1..], copper_uuids(&before, "Q2")[1..], "Q2's other pads as they were");
 }
 
-/// A pad uuid two records keep (a board an earlier build saved with one twice) is given to one footprint once, when the design is read -- the lower reference,
-/// as the writer gave it -- and stays that footprint's: a rename that makes the other the lower reference does not move it (as after KiCad's Repair Board,
-/// `RepairDuplicateItemUuids`, a renewed uuid stays with its item).
+/// A pad uuid two records keep (a design.json an earlier build saved; its board file wrote the uuid once, for the lower reference) is given to one record once,
+/// when the design is read -- the lower reference, as the writer gave it, so the board written is byte for byte the one the raw design writes, also when that
+/// record is of no placed footprint (Q0) -- and stays that footprint's: a rename that makes the other the lower reference does not move it.
 #[test]
 fn a_pad_uuid_two_records_keep_stays_with_one_footprint_through_a_rename() {
     let dir = board_with("kept_uuid_twice", &[("Q1", 0, Side::Top), ("Q2", 0, Side::Top)], &[]);
     with_schematic(&dir);
     let shared = "5a5a5a5a-1111-4222-8333-444455556666".to_string();
-    let (_, mut design, _) = load(&dir).unwrap();
+    let stale = "5a5a5a5a-1111-4222-8333-777788889999".to_string();
+    let (_, mut design, model) = load(&dir).unwrap();
     let dr = design.drawings.get_or_insert_with(Default::default);
-    for r in ["Q1", "Q2"] {
+    for (r, kept) in [("Q0", vec![("pad:9#1", &stale)]), ("Q1", vec![("pad:1#1", &shared)]), ("Q2", vec![("pad:1#1", &shared), ("pad:2#1", &stale)])] {
         let mut e = eda_model::ir::FootprintExtra { id: r.into(), library_frame: true, ..Default::default() };
-        e.child_uuids.insert("pad:1#1".into(), shared.clone());
+        for (p, u) in kept {
+            e.child_uuids.insert(p.into(), u.clone());
+        }
         dr.footprint_extras.push(e);
     }
+    let raw = eda_kicad::export_kicad_pcb(&design, &model, &eda_kicad::ExportMeta { date: "2026-12-01", title: "aperture" }).unwrap();
     super::save(&dir, &design).unwrap();
     let text = pcb(&dir);
+    assert!(text == raw, "the board the read design writes is the one the raw design wrote");
+    assert!(!text.contains(&stale), "a uuid kept by a record of no placed footprint (Q0, the lower reference) is written nowhere, as before");
     assert_eq!(copper_uuids(&text, "Q1")[0].1, shared, "the lower reference has it, as before");
     assert_unique_uuids(&text, "kept twice");
     let q2 = copper_uuids(&text, "Q2");

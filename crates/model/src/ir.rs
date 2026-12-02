@@ -5730,12 +5730,14 @@ impl<'de> Deserialize<'de> for Design {
 }
 
 impl Design {
-    /// Leaves every pad uuid the footprints' records keep (`FootprintExtra::child_uuids`, `pad:<n>#<k>`) kept by one footprint: the lowest reference keeps it
-    /// (the footprint the writer gave it to, so the written board does not change) and the other records forget it (their pad is made its own uuid from its
-    /// place). Run as the design is read: a uuid two records keep (a design an earlier build saved) then stays with that footprint, where the writer's choice of
-    /// the lowest reference would follow a rename or a delete to the other one. KiCad's parser takes a file's uuids as they are; a repeated one is renewed by
-    /// Repair Board (`BOARD::RepairDuplicateItemUuids`, the earlier item in board order keeps it), after which it is that item's. A uuid one record keeps at two
-    /// places is left as it is (which of them is a pad the footprint still has is not known here). Returns how many were forgotten.
+    /// Leaves every pad uuid the footprints' records keep (`FootprintExtra::child_uuids`, `pad:<n>#<k>`) kept by one record: the lowest reference's keeps it
+    /// (the record the writer gave it to -- possibly of no placed footprint, or of a place its footprint no longer has, when the uuid is written nowhere -- so
+    /// the written board does not change) and the other records forget it (their pad is made a uuid from its place, or that place's `:kept-elsewhere:` one, as
+    /// the writer already made it). Run as the design is read: a uuid two records keep (a design.json an earlier build saved; its board file wrote it once)
+    /// then stays with that footprint, where the writer's choice of the lowest reference would follow a rename or a delete to the other one -- as a uuid KiCad
+    /// renews in Repair Board (`BOARD::RepairDuplicateItemUuids`, the earlier in board order -- footprints are written by reference -- keeps it) stays with
+    /// its item. A uuid one record keeps at two places is left as it is (a TODO: which is a pad the footprint still has is not known here). Returns how many
+    /// were forgotten.
     pub fn give_kept_pad_uuids_one_owner(&mut self) -> usize {
         let Some(d) = self.drawings.as_mut() else { return 0 };
         let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -5819,7 +5821,7 @@ mod tests {
         let kept = |id: &str| read.drawings.as_ref().unwrap().footprint_extras.iter().find(|e| e.id == id).unwrap().child_uuids.clone();
         let r1 = kept("R1");
         assert_eq!(r1.get("pad:1#1").map(String::as_str), Some("u-shared"), "R1 keeps it");
-        assert_eq!(r1.get("pad:2#1").map(String::as_str), Some("u-shared"), "at both its places, as the writer wrote it");
+        assert_eq!(r1.get("pad:2#1").map(String::as_str), Some("u-shared"), "at both its places: left as it is (a TODO)");
         assert_eq!(r1.get("pad:3#1").map(String::as_str), Some("u-r1"));
         let r2 = kept("R2");
         assert_eq!(r2.get("pad:1#1"), None, "R2 forgets it");
