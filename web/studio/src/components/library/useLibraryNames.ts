@@ -109,13 +109,8 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
   useEffect(() => {
     let cancelled = false;
     const g = generation.current;
-    fetchInstalledLibraries(kind)
-      .then((libs) => {
-        if (!cancelled && g === generation.current) setInstalled(libs);
-      })
-      .catch(() => {
-        /* no server answer or no KiCad install: the tree shows the project's entries alone */
-      });
+    // (no KiCad install answers an empty list; a busy server is asked again)
+    askLibraries(kind, () => !cancelled && g === generation.current, setInstalled);
     return () => {
       cancelled = true;
     };
@@ -135,13 +130,8 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
         setSearchIndex("idle");
         if (query.current) ensureSearchIndexRef.current();
         const g = generation.current;
-        fetchInstalledLibraries(kind)
-          .then((libs) => {
-            if (alive.current && g === generation.current) setInstalled(libs);
-          })
-          .catch(() => {
-            /* the server is busy: the next change asks again */
-          });
+        // a busy server is asked again: the list kept until then is of the old tables (a library just made was missing until the next change)
+        askLibraries(kind, () => alive.current && g === generation.current, setInstalled);
       }),
     [kind]
   );
@@ -200,6 +190,21 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
   // the installed items less what Delete and Rename took out of their library (`deleted`)
   const shown = useMemo(() => withoutDeleted(loaded, deleted), [loaded, deleted]);
   return { items, derived, modified, refresh, installed, loaded: shown, loading, load, searchIndex, ensureSearchIndex };
+}
+
+/** How often, and how many times, an installed-library list the server did not give is asked again. */
+const LIBRARIES_RETRY_MS = 1500;
+const LIBRARIES_RETRIES = 20;
+
+/** The installed libraries' names, given to `take` while `wanted()` holds; a failed ask is made again (`LIBRARIES_RETRY_MS`, at most `LIBRARIES_RETRIES` times). */
+function askLibraries(kind: LibraryKind, wanted: () => boolean, take: (libs: InstalledLib[]) => void, tries = 0): void {
+  fetchInstalledLibraries(kind)
+    .then((libs) => {
+      if (wanted()) take(libs);
+    })
+    .catch(() => {
+      if (wanted() && tries < LIBRARIES_RETRIES) setTimeout(() => askLibraries(kind, wanted, take, tries + 1), LIBRARIES_RETRY_MS);
+    });
 }
 
 /** The item names of each library less the ones `deleted` names (`Lib:Name`); the same map when nothing is deleted. */

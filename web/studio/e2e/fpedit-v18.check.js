@@ -354,6 +354,40 @@
     void fp;
   });
 
+  // The library tables changed (New Library) while the server could not answer the installed-library list: the tree asks again instead of keeping the
+  // list it had (the new library was missing until the next change or a remount). Every ask of the list fails for 3 s after Create.
+  await scenario("the library list asked again after a table change whose asks failed: the new library is in the tree", async (t) => {
+    const searchBox = () => document.querySelector('[data-library-tree-search="footprint"]');
+    if (searchBox()) await type(searchBox(), "");
+    const LIB = `V18Retry${Date.now().toString(36)}`;
+    const realFetch = window.fetch;
+    let failed = 0;
+    let failUntil = 0;
+    window.fetch = function (input, init) {
+      const url = typeof input === "string" ? input : input?.url ?? "";
+      if (Date.now() < failUntil && url.includes("/api/library/index?kind=footprint")) {
+        failed += 1;
+        return Promise.resolve(new Response("busy", { status: 503 }));
+      }
+      return realFetch.call(this, input, init);
+    };
+    try {
+      await E.run("common.Control.newLibrary");
+      const nameBox = await until(() => document.querySelector("#lt-name"), 6000);
+      if (!t(nameBox, "New Library opens its dialog")) return;
+      await type(nameBox, LIB);
+      document.querySelector('[data-library-file-table] input[value="project"]')?.click();
+      failUntil = Date.now() + 3000;
+      button(document, "Create")?.click();
+      if (!t(await until(() => !document.querySelector("#lt-name"), 6000), `New Library created ${LIB} (${document.querySelector(".lt-error")?.textContent ?? ""})`)) return;
+      t(await until(() => failed > 0, 3000), `the asks after the change failed (${failed})`);
+      const group = await until(() => document.querySelector(`.library-tree-group[data-library="${CSS.escape(LIB)}"]`), 15000);
+      t(!!group, `the tree lists ${LIB} after asking again`);
+    } finally {
+      window.fetch = realFetch;
+    }
+  });
+
   if (name) await cmd({ op: "delete_library_footprint", name });
   check.ok = results.every((r) => r.ok);
   check.done = true;
