@@ -56,6 +56,8 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
   loadedRef.current = loaded;
   const loadingRef = useRef(new Set<string>());
   const searchStarted = useRef(searchIndex !== "idle");
+  // (the reset listener below restarts a search under way: it is registered before `ensureSearchIndex` is made)
+  const ensureSearchIndexRef = useRef<() => void>(() => {});
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -117,11 +119,15 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
   useEffect(
     () =>
       onInstalledLibrariesReset(() => {
+        // a search under way (the box has text: it started the index) searches the new tables at once -- KiCad's SyncLibraryTree keeps the filter applied;
+        // left idle, the tree showed nothing until the text changed
+        const searching = searchStarted.current;
         searchStarted.current = false;
         loadingRef.current.clear();
         setLoading(new Set());
         setLoaded(new Map());
         setSearchIndex("idle");
+        if (searching) ensureSearchIndexRef.current();
         fetchInstalledLibraries(kind)
           .then((libs) => {
             if (alive.current) setInstalled(libs);
@@ -177,6 +183,7 @@ export function useLibraryNames(kind: LibraryKind): LibraryNames {
         if (alive.current) setSearchIndex("idle");
       });
   }, [kind]);
+  ensureSearchIndexRef.current = ensureSearchIndex;
 
   // the installed items less what Delete and Rename took out of their library (`deleted`)
   const shown = useMemo(() => withoutDeleted(loaded, deleted), [loaded, deleted]);

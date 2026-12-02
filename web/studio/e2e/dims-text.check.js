@@ -118,8 +118,8 @@
     t(!!d0, "a dimension to edit");
     if (!d0) return;
     dimId = d0.id;
-    await sleep(500);
-    const ink0 = window.__edaText?.pcb?.[d0.id]?.ink;
+    // (the label is drawn after the dimension arrives; under load that passed a fixed 500 ms once at -j 3: wait for it)
+    const ink0 = await waitFor(() => window.__edaText?.pcb?.[d0.id]?.ink);
     t(!!ink0, `its label is drawn (${JSON.stringify(ink0)})`);
     await select([d0.id]);
     await E.run("pcbnew.InteractiveEdit.properties");
@@ -147,8 +147,8 @@
     t(d1.text_width_nm === mm(2) && d1.text_size_nm === mm(1.5), `2 mm wide, 1.5 mm high (${d1.text_width_nm}, ${d1.text_size_nm})`);
     t(d1.h_justify === "left" && d1.mirrored === true, `left justified, mirrored (${d1.h_justify}, ${d1.mirrored})`);
     if (dejavu) t(d1.face === "DejaVu Sans", `in DejaVu Sans (${d1.face})`);
-    await sleep(800);
-    const rec = window.__edaText?.pcb?.[d0.id];
+    // (wait for the redraw with the new style -- a changed ink box, in the outline face once it has loaded -- rather than a fixed time; the checks below say what was drawn either way)
+    const rec = (await waitFor(() => { const r = window.__edaText?.pcb?.[d0.id]; return r?.ink && ink0 && JSON.stringify(r.ink) !== JSON.stringify(ink0) && (!dejavu || (r.font && r.font !== "stroke")) ? r : null; })) ?? window.__edaText?.pcb?.[d0.id];
     const ink1 = rec?.ink;
     t(!!ink1 && ink1[2] <= d1.text_at[0] + mm(0.3), `a mirrored left-justified label reaches left of its anchor (ink ${JSON.stringify(ink1)}, anchor x ${d1.text_at[0]})`);
     t(!!ink1 && !!ink0 && ink1[2] - ink1[0] > 1.6 * (ink0[2] - ink0[0]), `twice as wide glyphs draw a much wider label (${ink0 && ink0[2] - ink0[0]} -> ${ink1 && ink1[2] - ink1[0]})`);

@@ -284,12 +284,27 @@
     const writable = await json("/api/library/writable?kind=footprint");
     const lib = (writable.libraries ?? []).find((l) => l.name === "Resistor_SMD");
     if (!lib || lib.writable) return t(true, `no read-only Resistor_SMD here (${JSON.stringify(lib)}): skipped`);
-    const search = document.querySelector('[data-library-tree-search="footprint"]');
-    await type(search, "R_0603_1608Metric");
+    // (the table add above forgets the installed libraries' names; the tree must search them again with the text still in the box, as KiCad's SyncLibraryTree
+    // keeps the filter -- it showed nothing until the text changed, the failures of this step in the gates at -j 3)
+    const searchBox = () => document.querySelector('[data-library-tree-search="footprint"]');
+    await type(searchBox(), "R_0603_1608Metric");
     const row = await until(() => document.querySelector(`[role=treeitem][data-name="${CSS.escape(ro)}"]`), 20000);
-    // (20 s: the first search reads the installed libraries; under -j 3 it passed 8 s in two gates)
     if (!t(row, "the tree finds the installed footprint")) return;
-    row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    // a change of the library tables while the box has text (New Library -> `librariesChanged`): the tree searches the new tables with the filter still
+    // applied (KiCad's SyncLibraryTree), not an empty tree until the text changes
+    const made = await E.run("common.Control.newLibrary");
+    const nameBox = await until(() => document.querySelector("#lt-name"), 6000);
+    if (t(nameBox, `New Library opens its dialog (${JSON.stringify(made)})`)) {
+      await type(nameBox, `${TABLE_LIB}b`);
+      document.querySelector('[data-library-file-table] input[value="project"]')?.click();
+      button(document, "Create")?.click();
+      await until(() => !document.querySelector("#lt-name"), 6000);
+      t(searchBox()?.value === "R_0603_1608Metric", `the search text stays (${searchBox()?.value})`);
+      await sleep(1500);
+    }
+    const again = await until(() => document.querySelector(`[role=treeitem][data-name="${CSS.escape(ro)}"]`), 20000);
+    if (!t(again, "after the tables changed, the tree finds it again with the text unchanged")) return;
+    again.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     const bar = await until(() => tid("fp-read-only-banner"), 8000);
     t(bar && /Editing footprint from read-only library Resistor_SMD/.test(bar.textContent), `the info bar (${bar?.textContent})`);
     const watch = async (id) => json(`/api/library/watch?kind=footprint&id=${encodeURIComponent(id)}`);
@@ -308,7 +323,7 @@
     await cmd({ op: "forget_library_footprints", names: [ro] });
     await sleep(500);
     const ro2 = "Resistor_SMD:R_0805_2012Metric";
-    await type(search, "R_0805_2012Metric");
+    await type(searchBox(), "R_0805_2012Metric");
     const row2 = await until(() => document.querySelector(`[role=treeitem][data-name="${CSS.escape(ro2)}"]`), 8000);
     row2?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     await until(() => tid("fp-read-only-banner"), 8000);
@@ -326,12 +341,12 @@
     const opened = `${TABLE_LIB}:${copyName}`;
     t(await until(async () => (await footprint(opened))?.texts?.some((x) => x.content === "EDITED"), 8000), `the copy, with the edit, is ${opened}`);
     t(await until(async () => (await watch(opened)).dirty === false, 4000), `the editor holds it unmodified (ClearModify): ${JSON.stringify(await watch(opened))}`);
-    await type(search, "");
+    await type(searchBox(), "");
     await sleep(300);
     t(await until(() => document.querySelector(`[role=treeitem][data-name="${CSS.escape(opened)}"]`) ?? [...document.querySelectorAll(".library-tree-group")].find((g) => g.getAttribute("data-library") === TABLE_LIB && /\b1\b/.test(g.textContent)), 6000), "the tree has it (SyncLibraryTree)");
     await cmd({ op: "delete_library_footprint", name: opened });
     await cmd({ op: "forget_library_footprints", names: [ro2] });
-    await type(search, "");
+    await type(searchBox(), "");
     void fp;
   });
 
