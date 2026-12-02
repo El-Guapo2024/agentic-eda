@@ -247,6 +247,39 @@
     await select([]);
   });
 
+  // A value typed into a row the moment it appears (here: in the same task as React's commit of the renamed row, before its passive effects ran) is kept:
+  // the text editor's mount effect, run late, put the empty value back over it and the edit was lost (the -j 3 flake of the scenario above).
+  await scenario("Custom Properties: a value typed the moment the renamed row appears is kept", async (t) => {
+    await select([r1.ref]);
+    await sleep(500);
+    tid("prop-add-custom")?.click();
+    const label = await until(() => tid("prop-key-label"), 5000);
+    await until(async () => (await state()).custom_properties?.[r1.ref]?.Property0 === "");
+    const grid = tid("properties-grid");
+    let typed = false;
+    const obs = new MutationObserver(() => {
+      const input = document.querySelector('[data-custom-prop="Supplier"] .prop-value input');
+      if (!input || typed) return;
+      typed = true;
+      obs.disconnect();
+      input.focus();
+      setValue(input, "ACME");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    if (grid) obs.observe(grid, { childList: true, subtree: true });
+    if (label) {
+      setValue(label, "Supplier");
+      label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    }
+    t(await until(() => typed, 8000), "typed into the row as it appeared");
+    obs.disconnect();
+    const kept = await until(async () => (await state()).custom_properties?.[r1.ref]?.Supplier === "ACME", 5000);
+    t(!!kept, `kept: ${JSON.stringify((await state()).custom_properties?.[r1.ref])}`);
+    for (let i = 0; i < 3 && (await state()).custom_properties?.[r1.ref]; i++) await undo();
+    t(!(await state()).custom_properties?.[r1.ref], "undone: none");
+    await select([]);
+  });
+
   await scenario("Fields: + adds Field0 (hidden, empty) and its name is typed; the row's context menu removes it; each one undo step", async (t) => {
     await select([r1.ref]);
     await sleep(500);

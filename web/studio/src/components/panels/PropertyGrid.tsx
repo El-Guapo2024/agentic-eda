@@ -429,10 +429,14 @@ function TextEditor({ row, units, xf, commit, fail }: RowProps) {
   const [settled, setSettled] = useState(0);
   /** The text already sent: Enter commits and moves on, and the blur of moving on must not send it a second time. Typing again, or the board answering, clears it. */
   const sent = useRef<string | null>(null);
-  useEffect(() => {
+  // Synced while rendering, not in an effect: a passive effect also ran on mount, and when it ran late (a busy page) it put the mount's value back over
+  // what had been typed into a row that had just appeared -- Enter then saw nothing changed and the edit was lost.
+  const [synced, setSynced] = useState({ initial, settled });
+  if (synced.initial !== initial || synced.settled !== settled) {
+    setSynced({ initial, settled });
     setDraft(initial);
     sent.current = null;
-  }, [initial, settled]);
+  }
   const suffix = unitSuffix(row, units);
   /** Escape puts the old value back: the blur it causes must not commit what was typed. */
   const cancelled = useRef(false);
