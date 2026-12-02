@@ -652,9 +652,16 @@ export function pickedRow(rows: readonly ChooserRow[], groups: readonly ChooserG
  * Whether the chooser's list is still on its way, so a pick is kept though its row is not in it ([`pickedRow`]): the marks of deleted names not in yet, or a
  * search whose answer is not in, or in only in part (the server still indexing: the final answer decides). A search that failed is not on its way.
  */
-export function listPending(o: { marksKnown: boolean; searching: boolean; answer: { status: "ready" | "indexing" } | null; error: string | null }): boolean {
+export function listPending(o: {
+  marksKnown: boolean;
+  searching: boolean;
+  answer: { status: "ready" | "indexing" } | null;
+  /** The search key whose search failed (null: none): a failure of an earlier search does not end this one's wait. */
+  failedFor: string | null;
+  searchKey: string;
+}): boolean {
   if (!o.marksKnown) return true;
-  if (!o.searching || o.error !== null) return false;
+  if (!o.searching || o.failedFor === o.searchKey) return false;
   return o.answer === null || o.answer.status === "indexing";
 }
 

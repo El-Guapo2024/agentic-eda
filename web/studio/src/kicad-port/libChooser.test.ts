@@ -231,12 +231,19 @@ test("a pick survives the list's rebuilds: the same key, the same item under a g
 
 test("the list is on its way while the marks or a search's full answer are not in; a failed search is not", () => {
   const ready = { status: "ready" as const }, indexing = { status: "indexing" as const };
-  assert.equal(listPending({ marksKnown: false, searching: false, answer: null, error: null }), true);
-  assert.equal(listPending({ marksKnown: true, searching: false, answer: null, error: null }), false);
-  assert.equal(listPending({ marksKnown: true, searching: true, answer: null, error: null }), true);
-  assert.equal(listPending({ marksKnown: true, searching: true, answer: indexing, error: null }), true, "a partial answer: the final one decides");
-  assert.equal(listPending({ marksKnown: true, searching: true, answer: ready, error: null }), false);
-  assert.equal(listPending({ marksKnown: true, searching: true, answer: null, error: "HTTP 500" }), false, "a failed search");
+  const k = { failedFor: null, searchKey: "lm358" };
+  assert.equal(listPending({ marksKnown: false, searching: false, answer: null, ...k }), true);
+  assert.equal(listPending({ marksKnown: true, searching: false, answer: null, ...k }), false);
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: null, ...k }), true);
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: indexing, ...k }), true, "a partial answer: the final one decides");
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: ready, ...k }), false);
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: null, failedFor: "lm358", searchKey: "lm358" }), false, "a failed search");
+});
+
+test("a failure an earlier search left does not end the wait of the search on screen", () => {
+  // the person searched "lm35" (the server failed), then typed "lm358": its answer is still on its way, so a row picked meanwhile is kept (`pickedRow`)
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: null, failedFor: "lm35", searchKey: "lm358" }), true);
+  assert.equal(listPending({ marksKnown: true, searching: true, answer: { status: "indexing" }, failedFor: "lm35", searchKey: "lm358" }), true);
 });
 
 test("folding a group gives a selection inside it to the group's row; folding an item's units to the item", () => {

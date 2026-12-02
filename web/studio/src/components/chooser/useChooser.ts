@@ -115,6 +115,8 @@ export function useChooser(o: ChooserOptions): Chooser {
   // matches of the new search: a stale `resistance<10k` list under `resistance>10k`, lib-choosers' flake of 2026-11-06).
   const [answer, setAnswer] = useState<{ for: string; answer: SearchAnswer } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // the search key whose search failed: only a failure of the search on screen ends its wait (`listPending`); one left from an earlier search does not
+  const [failedFor, setFailedFor] = useState<string | null>(null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set());
   const [openItems, setOpenItems] = useState<ReadonlySet<string>>(new Set());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -269,6 +271,9 @@ export function useChooser(o: ChooserOptions): Chooser {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ctl = new AbortController();
+    // a new search (or the same text asked again): the error an earlier ask left is not this one's
+    setError(null);
+    setFailedFor(null);
     const run = async () => {
       try {
         const got = await searchInstalled(kind, debounced, o.filter, ctl.signal, shownColumns);
@@ -279,6 +284,7 @@ export function useChooser(o: ChooserOptions): Chooser {
       } catch (e) {
         if (cancelled || (e instanceof DOMException && e.name === "AbortError")) return;
         setError(e instanceof Error ? e.message : String(e));
+        setFailedFor(key);
       }
     };
     void run();
@@ -452,7 +458,7 @@ export function useChooser(o: ChooserOptions): Chooser {
   // chooser opens takes the tree to the browser's groups alone for a moment after the debounce, so a row picked in the tree just before was not there, and
   // OK was disabled until the answer came.
   const remembered = useRef<ChooserRow | undefined>(undefined);
-  const pending = listPending({ marksKnown: marks !== null, searching, answer: listed, error });
+  const pending = listPending({ marksKnown: marks !== null, searching, answer: listed, failedFor, searchKey });
   const selectedRow = pickedRow(rows, groups, selectedKey, remembered.current, pending);
   useEffect(() => {
     if (!selectedRow) {
