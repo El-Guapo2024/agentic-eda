@@ -34,7 +34,7 @@ import {
   type ProjectSymbol,
   type SymbolDetails,
 } from "../api/libraryChooserClient";
-import { fetchInstalledLibraries } from "../api/libraryIndexClient";
+import { askInstalledLibraries } from "../api/libraryIndexClient";
 import { useLibrariesGeneration } from "../state/liveLibraries";
 import type { LibraryFootprint, LibrarySymbol } from "../api/types";
 import { chosenOf, type ChooserItem, type ChooserRow } from "../kicad-port/libChooser";
@@ -119,9 +119,8 @@ function SymbolChooser({ power, at, pick }: { power: boolean; at?: [number, numb
     fetchProjectSymbols()
       .then((p) => !cancelled && setProject(p))
       .catch((e) => !cancelled && setLoadError(e instanceof Error ? e.message : String(e)));
-    fetchInstalledLibraries("symbol")
-      .then((libs) => !cancelled && setInstalledNames(new Set(libs.map((l) => l.name))))
-      .catch(() => undefined);
+    // a busy server is asked again (an empty or old list takes installed symbols for the project's own)
+    askInstalledLibraries("symbol", () => !cancelled, (libs) => setInstalledNames(new Set(libs.map((l) => l.name))));
     return () => {
       cancelled = true;
     };

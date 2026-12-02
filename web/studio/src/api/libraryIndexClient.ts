@@ -91,6 +91,29 @@ export function fetchInstalledLibraries(kind: LibraryKind): Promise<InstalledLib
   });
 }
 
+/** How long after a failed ask the installed-library list is asked again: soon at first, then every few seconds while it is still wanted. */
+export const LIBRARIES_RETRY_FIRST_MS = 1500;
+export const LIBRARIES_RETRY_MS = 5000;
+
+/**
+ * The installed libraries' names (`fetchInstalledLibraries`), given to `take` while `wanted()` holds. A failed ask (the server busy or restarting) is made
+ * again for as long as `wanted()` holds -- a list kept from before a table change would miss a library just made -- and `failed` is told each time.
+ * (No KiCad install is no failure: the server answers an empty list.)
+ */
+export function askInstalledLibraries(kind: LibraryKind, wanted: () => boolean, take: (libs: InstalledLibrary[]) => void, failed?: () => void, tries = 0): void {
+  fetchInstalledLibraries(kind)
+    .then((libs) => {
+      if (wanted()) take(libs);
+    })
+    .catch(() => {
+      if (!wanted()) return;
+      failed?.();
+      setTimeout(() => {
+        if (wanted()) askInstalledLibraries(kind, wanted, take, failed, tries + 1);
+      }, tries === 0 ? LIBRARIES_RETRY_FIRST_MS : LIBRARIES_RETRY_MS);
+    });
+}
+
 type ItemsAnswer = { names: string[]; load_error?: string; error?: string; verdict?: "pending" };
 
 const itemListeners = new Set<(kind: LibraryKind, lib: string, names: string[]) => void>();

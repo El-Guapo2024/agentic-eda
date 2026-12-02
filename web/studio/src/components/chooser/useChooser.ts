@@ -7,7 +7,7 @@
 //   - After a search the best match is selected and its library open (`showResults`); with no search, the item last used.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchEntries, searchInstalled, warmUpSearch, type ChooserFilter, type SearchAnswer } from "../../api/libraryChooserClient";
-import { fetchInstalledLibraries, type InstalledLibrary } from "../../api/libraryIndexClient";
+import { askInstalledLibraries, type InstalledLibrary } from "../../api/libraryIndexClient";
 import { useLibrariesGeneration } from "../../state/liveLibraries";
 import {
   composeGroups,
@@ -138,9 +138,8 @@ export function useChooser(o: ChooserOptions): Chooser {
     if (preselect) start.add(splitId(preselect).lib);
     setOpenGroups(start);
     let cancelled = false;
-    fetchInstalledLibraries(kind)
-      .then((libs) => !cancelled && setInstalled(libs))
-      .catch(() => !cancelled && setInstalled([]));
+    // a busy server is asked again; until it answers the list is empty (not another kind's)
+    askInstalledLibraries(kind, () => !cancelled, setInstalled, () => setInstalled([]));
     warmUpSearch(kind);
     return () => {
       cancelled = true;
@@ -243,9 +242,8 @@ export function useChooser(o: ChooserOptions): Chooser {
     setLoading(new Set());
     if (!active) return;
     let cancelled = false;
-    fetchInstalledLibraries(kind)
-      .then((libs) => !cancelled && setInstalled(libs))
-      .catch(() => undefined);
+    // a busy server is asked again: the list of the old tables would miss a library just added
+    askInstalledLibraries(kind, () => !cancelled, setInstalled);
     return () => {
       cancelled = true;
     };
