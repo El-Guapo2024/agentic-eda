@@ -101,17 +101,18 @@ export const LIBRARIES_RETRY_MS = 5000;
  * (No KiCad install is no failure: the server answers an empty list.)
  */
 export function askInstalledLibraries(kind: LibraryKind, wanted: () => boolean, take: (libs: InstalledLibrary[]) => void, failed?: () => void, tries = 0): void {
-  fetchInstalledLibraries(kind)
-    .then((libs) => {
+  fetchInstalledLibraries(kind).then(
+    (libs) => {
       if (wanted()) take(libs);
-    })
-    .catch(() => {
+    },
+    () => {
       if (!wanted()) return;
       failed?.();
       setTimeout(() => {
         if (wanted()) askInstalledLibraries(kind, wanted, take, failed, tries + 1);
       }, tries === 0 ? LIBRARIES_RETRY_FIRST_MS : LIBRARIES_RETRY_MS);
-    });
+    }
+  );
 }
 
 type ItemsAnswer = { names: string[]; load_error?: string; error?: string; verdict?: "pending" };
