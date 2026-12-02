@@ -114,9 +114,11 @@ export function useChooser(o: ChooserOptions): Chooser {
   // search is on its way the chooser says "Searching…" and lists what the browser holds, never the last search's matches under the new words (they read as
   // matches of the new search: a stale `resistance<10k` list under `resistance>10k`, lib-choosers' flake of 2026-11-06).
   const [answer, setAnswer] = useState<{ for: string; answer: SearchAnswer } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // the search key whose search failed: only a failure of the search on screen ends its wait (`listPending`); one left from an earlier search does not
-  const [failedFor, setFailedFor] = useState<string | null>(null);
+  // A failed search, with the key of the search it belongs to: only a failure of the search on screen ends its wait (`listPending`) or is shown; it is
+  // forgotten when the box empties and when a search starts, so the same text typed again waits for its own answer.
+  const [failure, setFailure] = useState<{ for: string; message: string } | null>(null);
+  // a library's items that did not load (the browsing tree): shown while browsing, never as a search's error
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set());
   const [openItems, setOpenItems] = useState<ReadonlySet<string>>(new Set());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -145,7 +147,8 @@ export function useChooser(o: ChooserOptions): Chooser {
     setQueryState("");
     setDebounced("");
     setAnswer(null);
-    setError(null);
+    setFailure(null);
+    setLoadError(null);
     setOpenItems(new Set());
     setSelectedKey(null);
     moved.current = false;
@@ -265,26 +268,24 @@ export function useChooser(o: ChooserOptions): Chooser {
     if (!active) return;
     if (!searching) {
       setAnswer(null);
+      setFailure(null);
       return;
     }
     const key = searchKey;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ctl = new AbortController();
-    // a new search (or the same text asked again): the error an earlier ask left is not this one's
-    setError(null);
-    setFailedFor(null);
+    // a new search (or the same text asked again, the libraries having changed): the failure an earlier ask left is not this one's
+    setFailure(null);
     const run = async () => {
       try {
         const got = await searchInstalled(kind, debounced, o.filter, ctl.signal, shownColumns);
         if (cancelled) return;
         setAnswer({ for: key, answer: got });
-        setError(null);
         if (got.status === "indexing") timer = setTimeout(() => void run(), 500);
       } catch (e) {
         if (cancelled || (e instanceof DOMException && e.name === "AbortError")) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setFailedFor(key);
+        setFailure({ for: key, message: e instanceof Error ? e.message : String(e) });
       }
     };
     void run();
@@ -308,6 +309,7 @@ export function useChooser(o: ChooserOptions): Chooser {
     if (generation === 0) return;
     setLoaded(new Map());
     setLoading(new Set());
+    setLoadError(null); // the libraries are asked again
     if (!active) return;
     let cancelled = false;
     // a busy server is asked again: the list of the old tables would miss a library just added
@@ -331,7 +333,7 @@ export function useChooser(o: ChooserOptions): Chooser {
       fetchEntries(kind, lib, o.filter)
         // an answer asked before the libraries changed is not the library's now
         .then((items) => asked === generationRef.current && setLoaded((prev) => new Map(prev).set(lib, items)))
-        .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+        .catch((e) => asked === generationRef.current && setLoadError(e instanceof Error ? e.message : String(e)))
         .finally(() =>
           setLoading((prev) => {
             const next = new Set(prev);
@@ -458,7 +460,7 @@ export function useChooser(o: ChooserOptions): Chooser {
   // chooser opens takes the tree to the browser's groups alone for a moment after the debounce, so a row picked in the tree just before was not there, and
   // OK was disabled until the answer came.
   const remembered = useRef<ChooserRow | undefined>(undefined);
-  const pending = listPending({ marksKnown: marks !== null, searching, answer: listed, failedFor, searchKey });
+  const pending = listPending({ marksKnown: marks !== null, searching, answer: listed, failedFor: failure?.for ?? null, searchKey });
   const selectedRow = pickedRow(rows, groups, selectedKey, remembered.current, pending);
   useEffect(() => {
     if (!selectedRow) {
@@ -489,7 +491,7 @@ export function useChooser(o: ChooserOptions): Chooser {
       total: results?.total ?? 0,
       matches: results?.matches ?? 0,
       truncated: results?.truncated ?? false,
-      error,
+      error: searching ? (failure !== null && failure.for === searchKey ? failure.message : null) : loadError,
     },
     loading,
     libraries: shownInstalled.length,

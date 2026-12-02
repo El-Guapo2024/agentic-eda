@@ -4,6 +4,8 @@
 // What it checks:
 //   the Footprint Chooser (Place Footprint): `/^R_0603/` (`EDA_PATTERN_MATCH_REGEX`, the word lowered first) lists footprints whose name starts R_0603 and
 //     nothing else; the 3D view on and "Show 3D viewer in own window" ticked open "3D Viewer — Lib:Name", which follows the selection and closes when unticked;
+//     a search that failed (the route answering 500 once), the box cleared and the same text typed again: the error is gone while browsing and under the
+//     new ask, and a footprint picked in the browsing tree before the debounce stays picked (OK enabled) while the new answer is on its way;
 //   the Symbol Chooser (A) over a project library the check makes through the routes (New Library, two symbols put and saved into its file): `resistance<10k`
 //     (`EDA_PATTERN_MATCH_RELATIONAL`) finds the symbol whose keywords say resistance=4.7k and not the one with resistance=22k, `/^lcres_l/` the first only;
 //   the footprint selector (`FOOTPRINT_SELECT_WIDGET`) of Device:R: "No default footprint", then 2-pad footprints its filter R_* allows; the one chosen is
@@ -123,6 +125,53 @@
     t(again && !document.querySelector("[data-chooser-3d-window]"), "its own close box closes it");
     v3.click(); // back to how the chooser opens: the 3D view off
     await sleep(300);
+  });
+
+  await scenario("Footprint Chooser: a search that failed, the box cleared and the same text typed again: a footprint picked meanwhile stays picked", async (t) => {
+    // The failure of a search is the failure of that search only: the same text asked again waits for its own answer, so a row picked in the browsing tree
+    // just before the debounce is kept (OK enabled) while that answer is on its way, and the old error is not shown (browsing, nor under the new ask).
+    if (E.state().placeFootprint !== "idle") {
+      await run("common.Interactive.cancel");
+      await until(() => E.state().placeFootprint === "idle", 3000);
+    }
+    const Q = "C_0805_2012Metric";
+    const R = "Resistor_SMD:R_0603_1608Metric";
+    const realFetch = window.fetch;
+    let asks = 0, release = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.url;
+      if (url.includes("/api/library/search?") && new URL(url, location.href).searchParams.get("q") === Q) {
+        asks += 1;
+        if (asks === 1) return new Response("lc-fail", { status: 500 });
+        await held; // the second ask: its answer is held back while the check looks
+      }
+      return realFetch(input, init);
+    };
+    try {
+      await run("pcbnew.EditorControl.placeFootprint");
+      const root = await until(() => document.querySelector("[data-footprint-chooser]"), 6000);
+      if (!t(root, "the chooser opens")) return;
+      const box = root.querySelector("#library-tree-search");
+      setValue(box, Q);
+      t(await until(() => /HTTP 500/.test(status(root)), 20000), `the first search fails: ${status(root)}`);
+      setValue(box, "");
+      await sleep(500);
+      t(!/HTTP 500/.test(status(root)), `browsing, the failed search's error is gone: "${status(root)}"`);
+      root.querySelector('[data-library="Resistor_SMD"]')?.click();
+      const row = await until(() => root.querySelector(`[data-chooser-tree] [data-id="${R}"]`), 30000);
+      if (!t(row, "Resistor_SMD opened in the browsing tree")) return;
+      // the same text again, and the row picked before the debounce (200 ms) turns the tree to the search
+      setValue(box, Q);
+      row.click();
+      await sleep(900);
+      t(asks === 2, `the same text is asked again (${asks} asks)`);
+      t(!/HTTP 500/.test(status(root)), `the new ask does not show the old error: "${status(root)}"`);
+      t(!root.querySelector("[data-chooser-ok]").disabled, "the footprint picked meanwhile stays picked while the answer is on its way (OK enabled)");
+    } finally {
+      release();
+      window.fetch = realFetch;
+    }
   });
 
   // ----------------------------------------------------------------------------------------------------------- the Symbol Chooser
