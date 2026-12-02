@@ -629,6 +629,23 @@ export function chosenOf(row: ChooserRow | undefined): { item: ChooserItem; unit
   return { item: row.item, unit: row.kind === "unit" ? row.unit : 0, group: row.group };
 }
 
+/**
+ * The row the selection `key` stands for in `rows`, a list just rebuilt: the row of that key; else, for a pick made in another list (`remembered`, the row it
+ * was made on), the same item (and unit) where the new list has it under another group; else, while the new list is still on its way (`pending`: the
+ * marks of deleted names or a search's answer not in yet, the tree showing only what the browser holds), the row the pick was made on -- a pick the person
+ * made does not get lost to a list between two answers (OK stays enabled). Nothing once the list is in and lacks the item.
+ */
+export function pickedRow(rows: readonly ChooserRow[], key: string | null, remembered: ChooserRow | undefined, pending: boolean): ChooserRow | undefined {
+  if (key === null) return undefined;
+  const exact = rows.find((r) => r.key === key);
+  if (exact) return exact;
+  if (!remembered || remembered.key !== key || remembered.kind === "group") return undefined;
+  const unit = remembered.kind === "unit" ? remembered.unit : 0;
+  const same = rows.find((r) => r.kind === remembered.kind && r.item.id === remembered.item.id && (r.kind === "unit" ? r.unit : 0) === unit);
+  if (same) return same;
+  return pending ? remembered : undefined;
+}
+
 export interface Selection {
   /** Groups to open. */
   open: string[];

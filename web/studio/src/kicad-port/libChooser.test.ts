@@ -19,6 +19,8 @@ import {
   scoreItemTerms,
   searchSelectionKey,
   footprintSelectionKey,
+  pickedRow,
+  type ChooserRow,
   scoreItems,
   searchTerm,
   sourceLibrary,
@@ -196,6 +198,24 @@ test("a name Delete took out of its library is listed nowhere: recent, placed, p
   assert.equal(noFile.find((g) => g.lib === "Amplifier_Operational")!.count, 3, "a deleted name no file holds (a renamed New footprint) was never counted");
   const searched = composeGroups(input({ query: "lm", results: [{ name: "Amplifier_Operational", score: 40, items: [lm358] }, { name: "Device", score: 5, items: [{ ...r, score: 5 }, { ...c, score: 3 }] }], deleted }));
   assert.deepEqual(searched.map((g) => [g.lib, g.items.map((i) => i.id)]), [["Device", ["Device:C"]]], "a library whose only match is deleted is not listed");
+});
+
+test("a pick survives the list's rebuilds: the same key, the same item under another group, the row it was made on while the list is on its way", () => {
+  const g = (lib: string, items: ChooserItem[]): ChooserGroup => ({ lib, pinned: false, items, lazy: false, score: 0 });
+  const dev = g("Device", [r, c]);
+  const recentG = { ...g(RECENT_LABEL, [r]), pseudo: "recent" as const };
+  const row = (group: ChooserGroup, item: ChooserItem): ChooserRow => ({ kind: "item", key: itemKey(group, item), group, item, expandable: false, open: false });
+  const picked = row(dev, r);
+  // the same list: its row
+  assert.equal(pickedRow([row(dev, c), picked], picked.key, picked, false), picked);
+  // a search's answer not in yet: only the browser's groups, without the item -- the row it was made on
+  assert.equal(pickedRow([], picked.key, picked, true), picked);
+  // the same item under another group: that row
+  const inRecent = row(recentG, r);
+  assert.equal(pickedRow([inRecent], picked.key, picked, true)?.key, inRecent.key);
+  // the list in and without it: nothing
+  assert.equal(pickedRow([row(dev, c)], picked.key, picked, false), undefined);
+  assert.equal(pickedRow([], null, picked, true), undefined, "nothing selected");
 });
 
 test("a footprint selector's answer is kept by the footprint marks it was given under", () => {

@@ -15,6 +15,7 @@ import {
   keyOfItem,
   moveSelection,
   parseQuery,
+  pickedRow,
   searchSelectionKey,
   sourceLibrary,
   splitId,
@@ -438,7 +439,21 @@ export function useChooser(o: ChooserOptions): Chooser {
     });
   }, []);
 
-  const selectedRow = rows.find((r) => r.key === selectedKey);
+  // A pick survives the list's rebuilds (the marks arriving, a search's answer still on its way, the answer itself): `pickedRow`. The search text set as the
+  // chooser opens takes the tree to the browser's groups alone for a moment after the debounce, so a row picked in the tree just before was not there, and
+  // OK was disabled until the answer came.
+  const remembered = useRef<ChooserRow | undefined>(undefined);
+  const pending = marks === null || (searching && listed === null);
+  const selectedRow = pickedRow(rows, selectedKey, remembered.current, pending);
+  useEffect(() => {
+    if (!selectedRow) {
+      if (!pending) remembered.current = undefined;
+      return;
+    }
+    remembered.current = selectedRow;
+    // the same item found under another group: the selection follows it there (the arrow keys move from it)
+    if (selectedRow.key !== selectedKey && rows.includes(selectedRow)) setSelectedKey(selectedRow.key);
+  }, [selectedRow, selectedKey, rows, pending]);
   return {
     query,
     setQuery,
