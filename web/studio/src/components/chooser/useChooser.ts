@@ -6,9 +6,8 @@
 //   - A library's items are fetched when it is opened, once, as names and descriptions: a collapsed library costs nothing.
 //   - After a search the best match is selected and its library open (`showResults`); with no search, the item last used.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchEntries, searchInstalled, warmUpSearch, type ChooserFilter, type SearchAnswer } from "../../api/libraryChooserClient";
-import { askInstalledLibraries, installedGeneration, type InstalledLibrary } from "../../api/libraryIndexClient";
-import { fetchFootprintLibraryNames, fetchSymbolEditorNames } from "../../api/client";
+import { fetchDeletedMarks, fetchEntries, searchInstalled, warmUpSearch, type ChooserFilter, type DeletedMarks, type SearchAnswer } from "../../api/libraryChooserClient";
+import { askInstalledLibraries, installedGeneration, LIBRARIES_RETRY_FIRST_MS, LIBRARIES_RETRY_MS, type InstalledLibrary } from "../../api/libraryIndexClient";
 import { useLibrariesGeneration } from "../../state/liveLibraries";
 import {
   composeGroups,
@@ -79,7 +78,12 @@ export interface Chooser {
 }
 
 const DEBOUNCE_MS = 200;
-const NONE_DELETED: ReadonlySet<string> = new Set();
+/** While the chooser is up, how often the marks of deleted names are asked again. */
+const MARKS_POLL_MS = 2000;
+/** After this many failed asks the chooser lists what the libraries hold (it keeps asking). */
+const MARKS_FAILURES_OPEN = 3;
+const NO_MARKS: DeletedMarks = { deleted: new Set(), inFiles: new Set() };
+const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 
 /** The libraries that were open when a chooser was last closed (`m_LibTree.open_libs`), per tree (`treeKey`), for this page's life. */
 const rememberedOpen = new Map<string, Set<string>>();
@@ -152,24 +156,45 @@ export function useChooser(o: ChooserOptions): Chooser {
   }, [active, kind]);
 
   // What Delete and Rename took out of a library (its file holds it until the library's Save): the chooser lists it nowhere, as the library trees do not
-  // (`withoutDeleted`). KiCad deletes a footprint's file at once and a symbol's buffer, so its chooser never sees one. Asked as the dialog opens: a modal
-  // chooser, nothing is deleted while it is up.
-  const [deleted, setDeleted] = useState<ReadonlySet<string>>(NONE_DELETED);
+  // (`withoutDeleted`). KiCad deletes a footprint's file at once and a symbol's buffer, so its chooser never sees one. Nothing is listed or preselected until the
+  // marks are in (a deleted recent item would be selected and previewed, and Enter would send a refused place); a failed ask is made again, and after a few
+  // failures the chooser lists what the libraries hold meanwhile. While the chooser is up the marks are asked again now and then, and when the libraries
+  // change: another tab, an agent, an undo or a Save elsewhere can change them.
+  const [marks, setMarks] = useState<DeletedMarks | null>(null);
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      setMarks(null);
+      return;
+    }
     let cancelled = false;
-    (kind === "footprint" ? fetchFootprintLibraryNames() : fetchSymbolEditorNames())
-      .then((r) => {
-        const gone = r.deleted ?? [];
-        if (!cancelled) setDeleted((prev) => (prev.size === gone.length && gone.every((n) => prev.has(n)) ? prev : new Set(gone)));
-      })
-      .catch(() => {
-        /* the backend is busy: list what the libraries hold */
-      });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = (failures: number) => {
+      fetchDeletedMarks(kind).then(
+        (m) => {
+          if (cancelled) return;
+          setMarks((prev) => (prev && sameSet(prev.deleted, m.deleted) && sameSet(prev.inFiles, m.inFiles) ? prev : m));
+          timer = setTimeout(() => ask(0), MARKS_POLL_MS);
+        },
+        () => {
+          if (cancelled) return;
+          if (failures + 1 >= MARKS_FAILURES_OPEN) setMarks((prev) => prev ?? NO_MARKS);
+          timer = setTimeout(() => ask(failures + 1), failures === 0 ? LIBRARIES_RETRY_FIRST_MS : LIBRARIES_RETRY_MS);
+        }
+      );
+    };
+    ask(0);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [active, kind]);
+  }, [active, kind, generation]);
+  // a later answer that marks the selected item: it is no longer selected
+  useEffect(() => {
+    if (!marks || !selectedKey) return;
+    const id = selectedKey.split("\u0001")[1];
+    if (id && marks.deleted.has(id)) setSelectedKey(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [marks]);
 
   // Closing: the libraries that were open are open the next time (`m_LibTree.open_libs`).
   const openRef = useRef(openGroups);
@@ -303,7 +328,9 @@ export function useChooser(o: ChooserOptions): Chooser {
   const kept = useCallback((items: readonly ChooserItem[] | undefined) => (items ? (keep ? items.filter(keep) : [...items]) : undefined), [keep]);
   const groups = useMemo(
     () =>
-      composeGroups({
+      marks === null
+        ? []
+        : composeGroups({
         kind,
         query: searching ? debounced : "",
         recent: kept(o.recent) ?? [],
@@ -315,10 +342,11 @@ export function useChooser(o: ChooserOptions): Chooser {
         results: listed ? listed.libraries : null,
         pinned,
         shownColumns,
-        deleted,
+        deleted: marks.deleted,
+        deletedInFiles: marks.inFiles,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kind, searching, debounced, o.recent, o.placed, o.project, o.extra, shownInstalled, loaded, listed, pinned, kept, shownColumns, deleted]
+    [kind, searching, debounced, o.recent, o.placed, o.project, o.extra, shownInstalled, loaded, listed, pinned, kept, shownColumns, marks]
   );
   const rows = useMemo(() => visibleRows(groups, { groups: openGroups, items: openItems, searching }, kind), [groups, openGroups, openItems, searching, kind]);
 

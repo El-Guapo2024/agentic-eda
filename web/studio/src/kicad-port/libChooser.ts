@@ -467,9 +467,12 @@ export interface ComposeInput {
    * KiCad deletes a footprint's file at once (`FOOTPRINT_EDIT_FRAME::DeleteFootprintFromLibrary`) and a symbol's buffer (`LIB_BUFFER::DeleteBuffer`).
    */
   deleted?: ReadonlySet<string>;
+  /** Those of `deleted` a library's file still holds (`in_files`): an unloaded library's count, the index's of its files, is less these only -- a renamed New
+   *  footprint that never had a file is not counted there. Left out, every one of `deleted` is taken off. */
+  deletedInFiles?: ReadonlySet<string>;
 }
 
-/** The count of a library not loaded yet, less its names marked deleted (the index counts its files). */
+/** The count of a library not loaded yet, less its names marked deleted whose file is still there (the index counts its files). */
 function unloadedCount(lib: string, count: number | undefined, deleted: ReadonlySet<string> | undefined): number | undefined {
   if (count === undefined || !deleted) return count;
   const gone = [...deleted].filter((d) => d.startsWith(`${lib}:`)).length;
@@ -550,7 +553,7 @@ export function composeGroups(given: ComposeInput): ChooserGroup[] {
         }
         continue;
       }
-      groups.push({ lib: lib.name, description: lib.description, pinned: input.pinned.has(lib.name), items: items ? [...items] : [], count: items ? items.length : unloadedCount(lib.name, lib.count, input.deleted), lazy: !items, score: 0 });
+      groups.push({ lib: lib.name, description: lib.description, pinned: input.pinned.has(lib.name), items: items ? [...items] : [], count: items ? items.length : unloadedCount(lib.name, lib.count, input.deletedInFiles ?? input.deleted), lazy: !items, score: 0 });
     }
   }
   return orderGroups(groups, searching);

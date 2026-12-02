@@ -70,8 +70,10 @@ pub(crate) fn with_installed_definitions(dir: &Path, cmd: &Cmd, design: &Design,
 /// command refused, a batch too. In KiCad the footprint's file is gone at once (`FOOTPRINT_EDIT_FRAME::DeleteFootprintFromLibrary`) and `LoadFootprint` finds
 /// nothing ("footprint not found"); the symbol's buffer is gone (`LIB_BUFFER::DeleteBuffer`) and `GetLibSymbol` finds nothing.
 ///
-/// A symbol the intent's model defines itself is not a library's and is not refused (the design's own copy of a deleted name is gone with the Delete: a
-/// placed symbol's copy too, the project library being the schematic's library symbols here). A Footprint field edit (`EditSymbolFields`, `SetSymbolFields`) is not refused either: the field takes the text and the board stays as it was
+/// A symbol marked deleted is refused even where a placed symbol still uses it (the load resolves a placed part's lib_id from the file, which knows nothing of
+/// the mark). This is a deliberate difference from KiCad for symbols: KiCad's schematic places from the library files, not the Symbol Editor's unsaved
+/// buffer, so there a deleted-but-unsaved symbol is still placed; the studio places from the design's buffer (an edited, unsaved copy is what is placed), so
+/// it follows the buffer's deletes too. A name the design holds its own copy of again (re-added after the delete) is not deleted. A Footprint field edit (`EditSymbolFields`, `SetSymbolFields`) is not refused either: the field takes the text and the board stays as it was
 /// ([`footprint_found`] finds nothing), as `replaceFootprint` leaves a footprint it cannot find.
 pub(crate) fn refuse_deleted(cmd: &Cmd, design: &Design, model: &ConstraintModel) -> Result<(), Vec<eda_model::CheckResult>> {
     let mut refused: Vec<eda_model::CheckResult> = Vec::new();
@@ -86,7 +88,7 @@ fn deleted_names(cmd: &Cmd, design: &Design, model: &ConstraintModel, out: &mut 
         }
     };
     let symbol = |lib_id: &str, out: &mut Vec<eda_model::CheckResult>| {
-        if symbol_marked_deleted(design, lib_id) && lacks_definition(lib_id, design, model) && !out.iter().any(|c| c.location.as_deref() == Some(lib_id)) {
+        if symbol_marked_deleted(design, lib_id) && !out.iter().any(|c| c.location.as_deref() == Some(lib_id)) {
             out.push(deleted_symbol(lib_id));
         }
     };
@@ -98,8 +100,8 @@ fn deleted_names(cmd: &Cmd, design: &Design, model: &ConstraintModel, out: &mut 
             Some(f) => footprint(f.trim(), out),
             None => references.iter().filter_map(|r| model.part(r)).for_each(|p| footprint(&eda_model::footprint::library_lookup_name(p, &model.footprints), out)),
         },
-        Cmd::AddSymbol { lib_id, .. } | Cmd::AddPowerSymbol { lib_id, .. } => symbol(lib_id, out),
-        Cmd::SetSymbolLibIds { changes, .. } => changes.iter().for_each(|(_, to)| symbol(to, out)),
+        Cmd::AddSymbol { lib_id, .. } | Cmd::AddPowerSymbol { lib_id, .. } => symbol(lib_id.trim(), out),
+        Cmd::SetSymbolLibIds { changes, .. } => changes.iter().for_each(|(_, to)| symbol(to.trim(), out)),
         Cmd::SetVariantSymbol { lib_id: Some(lib_id), .. } => symbol(lib_id.trim(), out),
         Cmd::SchEdit(eda_ops::sch_edit::SchCmd::ChangeSymbol { lib_id, .. }) => symbol(lib_id.trim(), out),
         _ => {}
@@ -172,6 +174,20 @@ pub(crate) fn footprint_marked_deleted(design: &Design, name: &str) -> bool {
 /// The symbol sibling of [`footprint_marked_deleted`].
 pub(crate) fn symbol_marked_deleted(design: &Design, lib_id: &str) -> bool {
     design.symbol_library.as_ref().is_some_and(|l| l.deleted.iter().any(|d| d == lib_id) && l.by_lib_id(lib_id).is_none())
+}
+
+/// Every name of `kind` marked deleted ([`footprint_marked_deleted`], [`symbol_marked_deleted`]) in the design `dir` holds, read from `design.json` alone: what
+/// the library listings (the choosers' entries and search, the footprint selector, the previews, CvPcb) leave out. None where there is no design.
+pub(crate) fn deleted_marks(dir: &Path, kind: Kind) -> std::collections::BTreeSet<String> {
+    let Ok(design) = crate::board::read_design(dir) else { return Default::default() };
+    deleted_marks_in(&design, kind)
+}
+
+pub(crate) fn deleted_marks_in(design: &Design, kind: Kind) -> std::collections::BTreeSet<String> {
+    match kind {
+        Kind::Footprint => design.footprint_library.as_ref().map(|l| l.deleted.iter().filter(|n| footprint_marked_deleted(design, n)).cloned().collect()).unwrap_or_default(),
+        Kind::Symbol => design.symbol_library.as_ref().map(|l| l.deleted.iter().filter(|n| symbol_marked_deleted(design, n)).cloned().collect()).unwrap_or_default(),
+    }
 }
 
 pub(crate) fn deleted_footprint(name: &str) -> eda_model::CheckResult {

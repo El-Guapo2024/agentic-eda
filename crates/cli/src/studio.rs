@@ -1125,6 +1125,14 @@ fn handle(stream: &mut TcpStream, (method, target, body): (String, String, Vec<u
             };
             respond(stream, "200 OK", "application/json", reply.to_string().as_bytes())
         }
+        // what Delete and Rename took out of the libraries, for the choosers (`library_search::deleted_json`)
+        ("GET", "/api/library/deleted") => {
+            let reply = match crate::library_index::Kind::parse(&query_value(target, "kind")) {
+                None => json!({ "error": "kind is footprint or symbol" }),
+                Some(kind) => crate::library_search::deleted_json(dir, kind),
+            };
+            respond(stream, "200 OK", "application/json", reply.to_string().as_bytes())
+        }
         ("GET", "/api/library/project") => respond(stream, "200 OK", "application/json", crate::library_api::project_symbols(dir).to_string().as_bytes()),
         // Save, Save Library As and Revert of the library editors into the libraries of the tables (`crate::library_save_api`): which libraries can be written,
         // which symbols differ from their file, what the file holds, and the two writes.

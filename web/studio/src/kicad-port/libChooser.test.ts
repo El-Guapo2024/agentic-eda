@@ -190,6 +190,8 @@ test("a name Delete took out of its library is listed nowhere: recent, placed, p
   assert.ok(!ids.includes("Device:R") && !ids.includes("Amplifier_Operational:LM358"), JSON.stringify(ids));
   assert.deepEqual(groups.find((g) => g.lib === "Device")!.items.map((i) => i.id), ["Device:C"]);
   assert.equal(groups.find((g) => g.lib === "Amplifier_Operational")!.count, 2, "the unloaded library's count less its deleted name");
+  const noFile = composeGroups(input({ installed: [{ name: "Amplifier_Operational", count: 3 }], deleted, deletedInFiles: new Set(["Device:R"]) }));
+  assert.equal(noFile.find((g) => g.lib === "Amplifier_Operational")!.count, 3, "a deleted name no file holds (a renamed New footprint) was never counted");
   const searched = composeGroups(input({ query: "lm", results: [{ name: "Amplifier_Operational", score: 40, items: [lm358] }, { name: "Device", score: 5, items: [{ ...r, score: 5 }, { ...c, score: 3 }] }], deleted }));
   assert.deepEqual(searched.map((g) => [g.lib, g.items.map((i) => i.id)]), [["Device", ["Device:C"]]], "a library whose only match is deleted is not listed");
 });

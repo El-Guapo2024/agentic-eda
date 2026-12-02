@@ -330,13 +330,17 @@ fn design_text(dir: &Path) -> String {
 fn a_library_footprint_marked_deleted_is_not_placed_exchanged_or_found() {
     use eda_model::units::mm;
     let dir = board_with_footprint_library("libsave_place_deleted");
+    let change = |r: &str| Cmd::ExchangeFootprints { references: vec![r.into()], footprint: Some("Mine:Chip".into()), options: eda_ops::ExchangeOptions::change(), library: Default::default(), library_items: Default::default() };
+    let update = Cmd::ExchangeFootprints { references: vec!["U1".into()], footprint: None, options: eda_ops::ExchangeOptions::update(), library: Default::default(), library_items: Default::default() };
+    // U1 is on the library's footprint before its Delete
+    crate::board::step(&dir, change("U1"), false, "ui").unwrap();
     crate::board::step(&dir, Cmd::DeleteLibraryFootprint { name: "Mine:Chip".into() }, false, "ui").unwrap();
     assert!(dir.join("libs").join("Mine.pretty").join("Chip.kicad_mod").is_file(), "the file stays until the library's Save");
     let place = Cmd::PlaceFootprint { footprint: "Mine:Chip".into(), at: eda_model::ir::Point { x: mm(10.0), y: mm(15.0) }, reference: String::new(), value: String::new(), definition: None };
-    let change = Cmd::ExchangeFootprints { references: vec!["U1".into()], footprint: Some("Mine:Chip".into()), options: eda_ops::ExchangeOptions::change(), library: Default::default(), library_items: Default::default() };
     let moved = Cmd::MoveTo { part: "U2".into(), x: mm(12.0), y: mm(12.0) };
     let before = design_text(&dir);
-    for cmd in [place.clone(), change.clone(), Cmd::Batch { cmds: vec![moved.clone(), place.clone()] }, Cmd::Batch { cmds: vec![moved, change.clone()] }] {
+    // a place, Change Footprint to it, Update Footprint of the part on it (a raw command: all or nothing), in a batch too
+    for cmd in [place.clone(), change("U2"), update.clone(), Cmd::Batch { cmds: vec![moved.clone(), place.clone()] }, Cmd::Batch { cmds: vec![moved, change("U2")] }] {
         let refused = crate::board::step(&dir, cmd.clone(), false, "ui").map(|_| ()).unwrap_err();
         assert!(crate::board::reasons(&refused).contains("deleted"), "{cmd:?}: {}", crate::board::reasons(&refused));
         assert_eq!(design_text(&dir), before, "{cmd:?}: nothing applied");
@@ -344,16 +348,40 @@ fn a_library_footprint_marked_deleted_is_not_placed_exchanged_or_found() {
     let (_, design, model) = board::load(&dir).unwrap();
     let libs = library_tables::libs(&dir, Kind::Footprint);
     assert!(crate::library_place::library_copy("Mine:Chip", &design, &*libs).is_none(), "the compare tools find no library copy");
-    assert!(!crate::library_place::footprint_found("Mine:Chip", "U1", &design, &model, &*libs), "Update PCB / a Footprint field edit finds nothing to put on the part");
+    assert!(!crate::library_place::footprint_found("Mine:Chip", "U2", &design, &model, &*libs), "Update PCB / a Footprint field edit finds nothing to put on the part");
+    // the studio's Update Footprints dialog asks the plan first: the part on it is "not found" (`processFootprint`), and only the found ones are exchanged
+    let plan = crate::fp_assign_api::exchange_plan(&dir, br#"{"references":["U1"],"footprint":null}"#);
+    assert_eq!((plan["entries"][0]["from"].as_str(), plan["entries"][0]["found"].as_bool()), (Some("Mine:Chip"), Some(false)), "{plan}");
+    // a Footprint field edit to it is not refused (the field takes the text), and the board does not follow it
+    let edit = Cmd::EditSymbolFields { id: "U2".into(), value: None, footprint: Some("Mine:Chip".into()), datasheet: None };
+    assert!(crate::library_place::refuse_deleted(&edit, &design, &model).is_ok());
+    assert!(crate::library_place::rewrite_for_tests(&edit, &design, &model, &*libs, &*libs).is_none(), "no exchange follows the edit");
+    // Import Netlist does not read its file
+    let netlist = r#"(export (version "E") (components (comp (ref "U1") (value "x") (footprint "Mine:Chip") (tstamps "4c671539-9120-429d-9b52-8f805a6b0fad"))) (nets))"#;
+    let import = eda_ops::netlist_update::ImportNetlist::new(netlist, "t.net", Default::default());
+    let filled = crate::netlist_api::filled(&import, &model, &*libs, &|n| crate::library_place::footprint_marked_deleted(&design, n));
+    assert!(!filled.library.contains_key("Mine:Chip") && !filled.library_items.contains_key("Mine:Chip"), "the import carries no copy of it");
+    // the chooser's preview, the library's listing, CvPcb's viewer and Auto-associate find nothing
     assert!(crate::library_search::details(&dir, Kind::Footprint, "Mine:Chip")["error"].is_string(), "the chooser's preview finds nothing");
-    // undone, the footprint is the library's again: found, placed and put on a part
+    let listed = |dir: &Path| crate::library_search::entries(dir, Kind::Footprint, "Mine", &Default::default())["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(listed(&dir).is_empty(), "{:?}", listed(&dir));
+    assert_eq!(crate::library_search::deleted_json(&dir, Kind::Footprint), json!({ "deleted": ["Mine:Chip"], "in_files": ["Mine:Chip"] }), "the choosers' marks");
+    assert_eq!(crate::cvpcb_api::footprint(&dir, "Mine:Chip")["error"], "Footprint 'Mine:Chip' not found.");
+    assert!(!crate::cvpcb_api::footprint_exists(&*libs, &design, "Mine:Chip"));
+    // undone, the footprint is the library's again: found, listed, placed and put on a part
     crate::board::undo(&dir, "ui", None).unwrap();
     let (_, design, model) = board::load(&dir).unwrap();
     assert!(crate::library_place::library_copy("Mine:Chip", &design, &*libs).is_some());
-    assert!(crate::library_place::footprint_found("Mine:Chip", "U1", &design, &model, &*libs));
+    assert!(crate::library_place::footprint_found("Mine:Chip", "U2", &design, &model, &*libs));
     assert!(crate::library_search::details(&dir, Kind::Footprint, "Mine:Chip")["error"].is_null());
+    assert_eq!(listed(&dir), ["Chip"]);
+    assert!(crate::cvpcb_api::footprint(&dir, "Mine:Chip")["error"].is_null());
+    assert!(crate::cvpcb_api::footprint_exists(&*libs, &design, "Mine:Chip"));
+    assert!(crate::netlist_api::filled(&import, &model, &*libs, &|_| false).library.contains_key("Mine:Chip"));
+    assert!(crate::library_place::rewrite_for_tests(&edit, &design, &model, &*libs, &*libs).is_some(), "the board follows the edit");
     crate::board::step(&dir, place, false, "ui").unwrap();
-    crate::board::step(&dir, change, false, "ui").unwrap();
+    crate::board::step(&dir, change("U2"), false, "ui").unwrap();
+    crate::board::step(&dir, update, false, "ui").unwrap();
 }
 
 /// The symbol sibling of `a_library_footprint_marked_deleted_is_not_placed_exchanged_or_found`: a symbol Delete marked is not placed (Add Symbol, Place Power),
@@ -366,10 +394,18 @@ fn a_library_symbol_marked_deleted_is_not_placed_or_changed_to() {
     let at = eda_model::ir::Point { x: mm(50.8), y: mm(50.8) };
     let add = |id: &str, lib_id: &str| Cmd::AddSymbol { id: id.into(), lib_id: lib_id.into(), at, rot_millideg: 0, value: String::new(), footprint: String::new(), unit: 1, annotate: None };
     crate::board::step(&dir, add("U9", "Mine:Zeta"), false, "ui").unwrap();
+    // U3 is a placed Alpha, and the intent's U2 is drawn with it: the load resolves a part's lib_id from the file (`resolve_library_symbols_with`), which
+    // knows nothing of the Delete, so the model holds Alpha's definition after it
+    crate::board::step(&dir, add("U3", "Mine:Alpha"), false, "ui").unwrap();
+    let intent = dir.join("intent.yaml");
+    let text = std::fs::read_to_string(&intent).unwrap();
+    std::fs::write(&intent, text.replacen("- reference: U2\n", "- reference: U2\n  symbol: Mine:Alpha\n", 1)).unwrap();
     crate::board::step(&dir, Cmd::DeleteLibrarySymbol { lib_id: "Mine:Alpha".into() }, false, "ui").unwrap();
+    assert!(board::load(&dir).unwrap().2.symbols.iter().any(|s| s.lib_id == "Mine:Alpha"), "the model resolved the deleted symbol from its file");
     let before = design_text(&dir);
     let refused_cmds = [
         add("U8", "Mine:Alpha"),
+        add("U8", " Mine:Alpha "),
         Cmd::AddPowerSymbol { lib_id: "Mine:Alpha".into(), at, rot_millideg: 0, net: "VCC".into(), pin: "1".into(), annotate: None },
         Cmd::SchEdit(eda_ops::sch_edit::SchCmd::ChangeSymbol { id: "U9".into(), lib_id: "Mine:Alpha".into() }),
         Cmd::SetSymbolLibIds { changes: vec![("Mine:Zeta".into(), "Mine:Alpha".into())], update_fields: false },
@@ -382,9 +418,16 @@ fn a_library_symbol_marked_deleted_is_not_placed_or_changed_to() {
         assert_eq!(design_text(&dir), before, "{cmd:?}: nothing applied");
     }
     assert!(crate::library_search::details(&dir, Kind::Symbol, "Mine:Alpha")["error"].is_string(), "the chooser's preview finds nothing");
+    let listed = |dir: &Path| crate::library_search::entries(dir, Kind::Symbol, "Mine", &Default::default())["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(listed(&dir), ["Zeta"]);
+    assert_eq!(crate::library_search::deleted_json(&dir, Kind::Symbol), json!({ "deleted": ["Mine:Alpha"], "in_files": ["Mine:Alpha"] }), "the choosers' marks");
+    // the schematic's place preview (the symbol on the cursor) is refused too
+    let preview = crate::sch_place_api::place_preview(&dir, json!({ "cmd": add("U8", "Mine:Alpha") }).to_string().as_bytes());
+    assert!(preview["ok"] == false && preview["message"].as_str().unwrap_or("").contains("deleted"), "{preview}");
     // undone, the symbol is the library's again
     crate::board::undo(&dir, "ui", None).unwrap();
     assert!(crate::library_search::details(&dir, Kind::Symbol, "Mine:Alpha")["error"].is_null());
+    assert_eq!(listed(&dir).len(), 2);
     crate::board::step(&dir, add("U8", "Mine:Alpha"), false, "ui").unwrap();
 }
 

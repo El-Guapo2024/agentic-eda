@@ -202,6 +202,29 @@ function remember<T>(cache: Map<string, Promise<T>>, key: string, load: () => Pr
   return p;
 }
 
+/** What Delete and Rename took out of the libraries of a kind (`GET /api/library/deleted`): listed nowhere; `inFiles` the ones a file still holds until the
+ *  library's Save (what an unloaded library's count, the index's of its files, is less). */
+export interface DeletedMarks {
+  deleted: ReadonlySet<string>;
+  inFiles: ReadonlySet<string>;
+}
+
+const lastMarks = new Map<ChooserKind, string>();
+
+/** The marks of `kind` now. The server leaves marked names out of a library's entries, its search and the footprint selector: when the marks change, what this
+ *  page kept of those answers is dropped (an undone Delete lists its name again). */
+export async function fetchDeletedMarks(kind: ChooserKind): Promise<DeletedMarks> {
+  const r = await get<{ deleted: string[]; in_files: string[]; error?: string }>(`/api/library/deleted?kind=${kind}`);
+  const sig = JSON.stringify(r.deleted);
+  const before = lastMarks.get(kind);
+  lastMarks.set(kind, sig);
+  if (before !== undefined && before !== sig) {
+    for (const key of [...entriesCache.keys()]) if (key.startsWith(`${kind}\u0001`)) entriesCache.delete(key);
+    if (kind === "footprint") footprintSelections.clear();
+  }
+  return { deleted: new Set(r.deleted), inFiles: new Set(r.in_files) };
+}
+
 const symbolDetails = new Map<string, Promise<SymbolDetails>>();
 const footprintDetails = new Map<string, Promise<FootprintDetails>>();
 

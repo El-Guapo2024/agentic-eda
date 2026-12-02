@@ -377,9 +377,21 @@ pub(crate) struct Filter {
     /// The tree's shown columns (`LIB_TREE_MODEL_ADAPTER::GetShownColumns`, Select Columns...; UI-LEFT-2 LL4): the value of each of an item's chooser fields
     /// named here is a search term of weight 4 (`LIB_TREE_NODE::RebuildSearchTerms`). `None` is `loadColumnConfig`'s default, Item and Description.
     pub(crate) columns: Option<Vec<String>>,
+    /// The `Lib:Name`s Delete or Rename took out of their library, whose file holds them until the library's Save (`library_place::deleted_marks`): listed
+    /// nowhere, as KiCad's file (footprint) or buffer (symbol) is gone.
+    pub(crate) deleted: std::collections::BTreeSet<String>,
 }
 
 impl Filter {
+    /// This filter, leaving out the names `dir`'s design marks deleted.
+    pub(crate) fn without_deleted(&self, dir: &Path, kind: Kind) -> Filter {
+        Filter { deleted: crate::library_place::deleted_marks(dir, kind), ..self.clone() }
+    }
+
+    fn is_deleted(&self, lib: &str, name: &str) -> bool {
+        !self.deleted.is_empty() && self.deleted.contains(&format!("{lib}:{name}"))
+    }
+
     /// The shown columns of the search's tree, sent as a tab-separated list (`cols`); an empty one leaves the default.
     pub(crate) fn with_columns(mut self, cols: &str) -> Filter {
         let list: Vec<String> = cols.split('\t').map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect();
@@ -404,6 +416,7 @@ impl Filter {
             exclude_power: power == "exclude",
             only_power: power == "only",
             columns: None,
+            deleted: Default::default(),
         }
     }
 
@@ -798,7 +811,7 @@ fn entries_asking<S: LibSource + ?Sized>(kind: Kind, src: &S, lib: &str, filter:
                     }
                     Err(_) => (Vec::new(), idx.load_error.clone()),
                 };
-                let mut entries: Vec<Value> = idx.summaries.iter().filter(|s| filter.symbol_passes(s.power) && !refused.contains(&s.name)).map(|s| symbol_item(s, None)).collect();
+                let mut entries: Vec<Value> = idx.summaries.iter().filter(|s| filter.symbol_passes(s.power) && !refused.contains(&s.name) && !filter.is_deleted(lib, &s.name)).map(|s| symbol_item(s, None)).collect();
                 tag_sub_libraries(src, lib, &mut entries);
                 let mut v = json!({ "lib": lib, "entries": entries });
                 // read with errors: the symbols that read are listed, and KiCad's message goes with them (`LIB_STATUS::error`)
@@ -820,7 +833,7 @@ fn entries_asking<S: LibSource + ?Sized>(kind: Kind, src: &S, lib: &str, filter:
                 }
                 json!({
                     "lib": lib,
-                    "entries": idx.names.iter().zip(&idx.infos).filter(|(n, i)| filter.footprint_passes(lib, n, i.numbered_pads) && !refused.contains(*n)).map(|(n, i)| footprint_item(n, i, None)).collect::<Vec<_>>(),
+                    "entries": idx.names.iter().zip(&idx.infos).filter(|(n, i)| filter.footprint_passes(lib, n, i.numbered_pads) && !refused.contains(*n) && !filter.is_deleted(lib, n)).map(|(n, i)| footprint_item(n, i, None)).collect::<Vec<_>>(),
                 })
             }
             Err(e) => return json!({ "error": e }),
@@ -865,7 +878,7 @@ pub(crate) fn entries_all(dir: &Path, kind: Kind) -> Value {
 }
 
 pub(crate) fn entries(dir: &Path, kind: Kind, lib: &str, filter: &Filter) -> Value {
-    entries_in(kind, &*crate::library_tables::libs(dir, kind), lib, filter)
+    entries_in(kind, &*crate::library_tables::libs(dir, kind), lib, &filter.without_deleted(dir, kind))
 }
 
 /// The most items one search sends.
@@ -932,7 +945,7 @@ pub(crate) fn search_in<S: LibSource + ?Sized>(kind: Kind, src: &S, query: &str,
             Kind::Symbol => {
                 if let Some(idx) = &sym_libs[li] {
                     for (i, (s, terms)) in idx.summaries.iter().zip(&idx.terms).enumerate() {
-                        if !filter.symbol_passes(s.power) || refused.contains(&s.name) {
+                        if !filter.symbol_passes(s.power) || refused.contains(&s.name) || filter.is_deleted(&info.name, &s.name) {
                             continue;
                         }
                         let mut terms = terms.clone();
@@ -947,7 +960,7 @@ pub(crate) fn search_in<S: LibSource + ?Sized>(kind: Kind, src: &S, query: &str,
             Kind::Footprint => {
                 if let Some(idx) = &fp_libs[li] {
                     for (i, ((n, f), terms)) in idx.names.iter().zip(&idx.infos).zip(&idx.terms).enumerate() {
-                        if !filter.footprint_passes(&info.name, n, f.numbered_pads) || refused.contains(n) {
+                        if !filter.footprint_passes(&info.name, n, f.numbered_pads) || refused.contains(n) || filter.is_deleted(&info.name, n) {
                             continue;
                         }
                         let score = score_item(&matchers, terms);
@@ -1084,7 +1097,7 @@ pub(crate) fn footprint_select_in<S: LibSource + ?Sized>(src: &S, filter: &Filte
         indexed += 1;
         let refused = kicad_refused(Kind::Footprint, src, &info.name, false);
         for (n, f) in idx.names.iter().zip(&idx.infos) {
-            if filter.footprint_passes(&info.name, n, f.numbered_pads) && !refused.contains(n) {
+            if filter.footprint_passes(&info.name, n, f.numbered_pads) && !refused.contains(n) && !filter.is_deleted(&info.name, n) {
                 out.push(format!("{}:{n}", info.name));
                 if out.len() >= limit {
                     break 'libs;
@@ -1098,11 +1111,11 @@ pub(crate) fn footprint_select_in<S: LibSource + ?Sized>(src: &S, filter: &Filte
 }
 
 pub(crate) fn footprint_select(dir: &Path, filter: &Filter, zero_filters: bool) -> Value {
-    footprint_select_in(&*crate::library_tables::libs(dir, Kind::Footprint), filter, zero_filters, SELECT_LIMIT)
+    footprint_select_in(&*crate::library_tables::libs(dir, Kind::Footprint), &filter.without_deleted(dir, Kind::Footprint), zero_filters, SELECT_LIMIT)
 }
 
 pub(crate) fn search(dir: &Path, kind: Kind, query: &str, filter: &Filter, limit: usize) -> Value {
-    search_in(kind, &*crate::library_tables::libs(dir, kind), query, filter, limit)
+    search_in(kind, &*crate::library_tables::libs(dir, kind), query, &filter.without_deleted(dir, kind), limit)
 }
 
 /// A symbol of the installed libraries, cut out of its library file and parsed alone: the editable definition (units, body styles, keywords,
@@ -1184,10 +1197,29 @@ pub(crate) fn details_in<S: LibSource + ?Sized>(kind: Kind, src: &S, id: &str) -
     }
 }
 
+/// `GET /api/library/deleted?kind=`: the `Lib:Name`s of `kind` Delete or Rename took out of their library (`library_place::deleted_marks`, read from
+/// `design.json` alone), which the choosers list nowhere, and `in_files`, those of them a library's file still holds until its Save -- what an unloaded
+/// library's count (the index's, of its files) is less. `{deleted, in_files}`.
+pub(crate) fn deleted_json(dir: &Path, kind: Kind) -> Value {
+    let deleted = crate::library_place::deleted_marks(dir, kind);
+    let src = crate::library_tables::libs(dir, kind);
+    let in_files: Vec<&String> = deleted
+        .iter()
+        .filter(|id| {
+            let Some((lib, name)) = id.split_once(':') else { return false };
+            match kind {
+                Kind::Footprint => footprint_dir(&*src, lib).is_ok_and(|d| d.join(format!("{name}.kicad_mod")).is_file()),
+                Kind::Symbol => symbol_lib(&*src, lib).is_ok_and(|idx| idx.find(name).is_some()),
+            }
+        })
+        .collect();
+    json!({ "deleted": deleted, "in_files": in_files })
+}
+
 pub(crate) fn details(dir: &Path, kind: Kind, id: &str) -> Value {
     // A name Delete took out of its library is not found, though its file holds it until the library's Save (`library_place::refuse_deleted`): the chooser's
     // preview has nothing to draw.
-    if let Ok((_, design, _)) = crate::board::load(dir) {
+    if let Ok(design) = crate::board::read_design(dir) {
         let gone = match kind {
             Kind::Footprint => crate::library_place::footprint_marked_deleted(&design, id).then(|| crate::library_place::deleted_footprint(id)),
             Kind::Symbol => crate::library_place::symbol_marked_deleted(&design, id).then(|| crate::library_place::deleted_symbol(id)),
@@ -1673,6 +1705,26 @@ mod tests {
         assert_eq!(list("", "soic*", false, 400), ["Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm"], "a filter alone; anchored, case folded; names in natural order");
         assert_eq!(list("", "package_dip:*", false, 400), ["Package_DIP:DIP-8_W7.62mm"], "a filter with a colon is matched against Lib:Name");
         assert_eq!(list("8", "", true, 1).len(), 1, "at most the limit");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A footprint Delete or Rename took out of its library (its file there until the library's Save, `Filter::deleted`) is listed by none of the footprint
+    /// selector, a library's entries and the search, and does not count against the selector's limit: KiCad's file is gone at once.
+    #[test]
+    fn a_footprint_marked_deleted_is_not_listed_by_the_selector_the_entries_or_the_search() {
+        let root = footprint_root("fpselect-deleted");
+        index_all(Kind::Footprint, &root);
+        let gone = Filter { deleted: ["Package_DIP:DIP-8_W7.62mm".to_string()].into(), ..Filter::parse("8", "", "") };
+        let select = |f: &Filter, limit: usize| -> Vec<String> { footprint_select_in(&root, f, true, limit)["footprints"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect() };
+        assert_eq!(select(&Filter::parse("8", "", ""), 400), ["Package_DIP:DIP-8_W7.62mm", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"]);
+        assert_eq!(select(&gone, 400), ["Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"]);
+        assert_eq!(select(&gone, 1), ["Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"], "the deleted one takes no place under the limit");
+        let all = Filter { deleted: gone.deleted.clone(), ..Filter::default() };
+        assert!(entries_in(Kind::Footprint, &root, "Package_DIP", &all)["entries"].as_array().unwrap().is_empty());
+        assert_eq!(entries_in(Kind::Footprint, &root, "Package_DIP", &Filter::default())["entries"].as_array().unwrap().len(), 1);
+        let found = search_in(Kind::Footprint, &root, "dip", &all, 50);
+        assert!(names_of(&found).is_empty() && found["matches"] == 0, "{found}");
+        assert_eq!(names_of(&search_in(Kind::Footprint, &root, "dip", &Filter::default(), 50)), ["Package_DIP:DIP-8_W7.62mm"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

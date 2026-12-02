@@ -168,6 +168,12 @@ fn design_path(dir: &Path) -> PathBuf {
     dir.join("design.json")
 }
 
+/// The design a directory holds, read from `design.json` alone: no model is built (what a reader of the design's own sections -- its library marks -- needs).
+pub(crate) fn read_design(dir: &Path) -> Result<eda_model::ir::Design, Vec<CheckResult>> {
+    let text = std::fs::read_to_string(design_path(dir)).map_err(|e| fail("board_no_design", "design.json", format!("the board has no design: {e}")))?;
+    serde_json::from_str(&text).map_err(|e| fail("board_bad_design", "design.json", format!("the design is unreadable: {e}")))
+}
+
 /// Load the board a directory holds.
 pub(crate) fn load(dir: &Path) -> Result<(Meta, eda_model::ir::Design, ConstraintModel), Vec<CheckResult>> {
     let meta: Meta = serde_json::from_str(

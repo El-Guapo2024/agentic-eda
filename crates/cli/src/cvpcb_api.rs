@@ -232,9 +232,13 @@ pub(crate) fn set_equ_text(dir: &Path, body: &[u8]) -> Value {
 
 /// `FOOTPRINT_LIST::GetFootprintInfo( fpid )`: a `Lib:Name` the footprint libraries of the tables have (`<library folder>/Name.kicad_mod`), or one the design's own
 /// footprint library holds (the studio's project footprints, which the Assign Footprints dialog lists too).
-fn footprint_exists<S: LibSource + ?Sized>(libs: &S, design: &eda_model::ir::Design, fpid: &str) -> bool {
+pub(crate) fn footprint_exists<S: LibSource + ?Sized>(libs: &S, design: &eda_model::ir::Design, fpid: &str) -> bool {
     if design.footprint_library.as_ref().is_some_and(|l| l.by_name(fpid).is_some()) {
         return true;
+    }
+    // a name Delete took out of its library is gone, though its file stays until the library's Save (`library_place::refuse_deleted`)
+    if crate::library_place::footprint_marked_deleted(design, fpid) {
+        return false;
     }
     let Some((lib, item)) = fpid.split_once(':') else { return false };
     if lib.is_empty() || item.is_empty() {
@@ -309,7 +313,8 @@ pub(crate) fn footprint(dir: &Path, id: &str) -> Value {
     }
     let libs = crate::library_tables::libs(dir, Kind::Footprint);
     let Ok(folder) = libs.lib_path(Kind::Footprint, lib) else { return bad(format!("Library '{lib}' is not in the footprint library table.")) };
-    if !folder.join(format!("{item}.kicad_mod")).is_file() {
+    // a name Delete took out of its library is not found, though its file stays until the library's Save (`library_place::refuse_deleted`)
+    if !folder.join(format!("{item}.kicad_mod")).is_file() || crate::library_place::footprint_marked_deleted(&design, id) {
         return bad(format!("Footprint '{id}' not found."));
     }
     match crate::library_search::read_installed_footprint(&*libs, id) {
