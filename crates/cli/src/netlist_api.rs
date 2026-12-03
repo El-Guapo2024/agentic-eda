@@ -24,15 +24,14 @@ const ROOT_SHEETFILE: &str = "board.kicad_sch";
 pub(crate) fn filled<F: LibSource + ?Sized>(req: &ImportNetlist, model: &ConstraintModel, footprints: &F, deleted: &dyn Fn(&str) -> bool) -> ImportNetlist {
     let mut out = req.clone();
     out.root_sheetfile = ROOT_SHEETFILE.to_string();
-    let listed = footprints.listed(Kind::Footprint);
-    out.libraries = !listed.is_empty();
+    // `GetLibraryNames`: every library that loaded, a hidden one too, in `StrNumSort( ..., INSENSITIVE )` order (`Lib9` before `Lib10`, `alpha` before `Mine`)
+    let libraries = footprints.logical_libs(Kind::Footprint);
+    out.libraries = !libraries.is_empty();
     let Ok(netlist) = eda_kicad::netlist_reader::read_netlist(&req.text, &req.name) else { return out };
     let mut names: Vec<String> = netlist.components.iter().map(|c| c.fpid.clone()).filter(|f| !f.is_empty()).collect();
     names.sort();
     names.dedup();
-    let mut libraries: Vec<String> = listed.iter().map(|l| l.name.clone()).collect();
-    // `GetLibraryNames`: `StrNumSort( ret, CASE_SENSITIVITY::INSENSITIVE )` -- `Lib9` before `Lib10`, `alpha` before `Mine`
-    libraries.sort_by(|a, b| crate::library_search::natural_cmp(a, b));
+
     for name in names {
         let full = if name.contains(':') {
             name.clone()

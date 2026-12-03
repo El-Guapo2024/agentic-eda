@@ -21,6 +21,14 @@ test("every installed library is a group, collapsed with nothing loaded, and the
   assert.equal(groups[0]!.installed, false, "`eda` is the project's own library, nothing installed to load");
 });
 
+test("libraries and items are in KiCad's tree order: numbers by value, letters upper-cased, so `_` comes after them", () => {
+  const libs: InstalledLib[] = ["Package_SO", "Lib10", "lib9", "PackageA"].map((name) => ({ name }));
+  const loaded = new Map([["PackageA", ["R_1", "Rb1", "R10", "R9"]]]);
+  const { groups } = buildTreeGroups([], libs, loaded, "");
+  assert.deepEqual(groups.map((g) => g.lib), ["lib9", "Lib10", "PackageA", "Package_SO"]);
+  assert.deepEqual(groups.find((g) => g.lib === "PackageA")!.items.map((i) => i.name), ["PackageA:R9", "PackageA:R10", "PackageA:Rb1", "PackageA:R_1"]);
+});
+
 test("a group the editor already lists names in starts open, and loads its installed items so the two lists are one", () => {
   const loaded = new Map([["Device", ["C", "LED", "R"]]]);
   const { groups } = buildTreeGroups(known, installed, loaded, "");

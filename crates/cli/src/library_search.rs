@@ -300,39 +300,10 @@ pub(crate) fn score_item(matchers: &[Matcher], terms: &[Term]) -> u32 {
     total
 }
 
-/// `StrNumCmp( a, b, ignore case )`: runs of digits compare as numbers, anything else by upper-case character; the shorter of two equal
-/// prefixes first.
+/// `StrNumCmp( a, b, true )`: runs of digits compare as numbers, anything else by upper-case character; the shorter of two equal prefixes first
+/// (the one port, `eda_model::reannotate::str_num_cmp`).
 pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(c1), Some(c2)) if c1.is_ascii_digit() && c2.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-                    let mut n: u128 = 0;
-                    while let Some(d) = it.peek().and_then(|c| c.to_digit(10)) {
-                        n = n.saturating_mul(10).saturating_add(d as u128);
-                        it.next();
-                    }
-                    n
-                };
-                let (n1, n2) = (take(&mut a), take(&mut b));
-                if n1 != n2 {
-                    return n1.cmp(&n2);
-                }
-            }
-            (Some(c1), Some(c2)) => {
-                let (u1, u2) = (c1.to_uppercase().next().unwrap_or(c1), c2.to_uppercase().next().unwrap_or(c2));
-                if u1 != u2 {
-                    return u1.cmp(&u2);
-                }
-                a.next();
-                b.next();
-            }
-        }
-    }
+    eda_model::reannotate::str_num_cmp(a, b, true)
 }
 
 /// `EDA_PATTERN_MATCH_WILDCARD_ANCHORED`: `*` and `?` over the WHOLE text, both lower case already.

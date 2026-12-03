@@ -2,7 +2,7 @@
 // names the editors have always listed), plus KiCad's installed libraries -- every library as a group, its items once the person has expanded it (or
 // searched). KiCad's tree (`LIB_TREE`, common/widgets/lib_tree_model_adapter.cpp) is the same shape: libraries as collapsible groups, items under them, a
 // search box that filters across every library. Pure, so the merge, the ordering and the search rules are unit tested without a browser.
-import { itemTerms, parseQuery, scoreItemTerms, searchTerm, type ChooserItem } from "./libChooser";
+import { itemTerms, naturalCompare, parseQuery, scoreItemTerms, searchTerm, type ChooserItem } from "./libChooser";
 import { PROJECT_LIBRARY, splitLibName } from "./libraryNames";
 
 export interface TreeItem {
@@ -43,7 +43,8 @@ export interface TreeSearch {
 /** The most items a search draws: thousands of matches in a DOM tree help nobody; the search box says to narrow it. */
 export const SEARCH_RESULT_CAP = 500;
 
-const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+// `LIB_TREE_NODE::AssignIntrinsicRanks`: `StrNumCmp( a, b, true )` -- numbers by value, letters upper-cased (`_` after them); equal names in code-unit order
+const cmp = (a: string, b: string) => naturalCompare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * `known` (project + model + built-in names, flagged), the installed libraries, and the item names of every installed library loaded so far

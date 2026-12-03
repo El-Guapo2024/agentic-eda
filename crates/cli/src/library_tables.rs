@@ -322,7 +322,8 @@ impl LibSet {
 
     /// The set of `entries`, sorted as the trees list them, with its fingerprint.
     fn sorted(kind: Kind, mut entries: Vec<LibEntry>) -> LibSet {
-        entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
+        // `GetLibraryNames` / the tree's ranks: `StrNumCmp( a, b, true )` (`Lib9` before `Lib10`, `PackageA` before `Package_SO`); equal names in byte order
+        entries.sort_by(|a, b| crate::library_search::natural_cmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name)));
         let by_name = entries.iter().enumerate().map(|(i, e)| (e.name.clone(), i)).collect();
         // The set is another set when a library came or went, moved, or changed on disk. A folder symbol library (`.kicad_symdir`) counts by the folder's
         // own time: a file of it added, removed or renamed, and KiCad's save (which writes a sibling temp file and renames it over the old one). The time of
@@ -376,6 +377,11 @@ impl LibSource for LibSet {
                 .map(|e| LibraryInfo { name: e.name.clone(), count: (kind == Kind::Footprint).then(|| footprint_count(&e.path)) })
                 .collect(),
         )
+    }
+
+    fn logical_libs(&self, _kind: Kind) -> Vec<String> {
+        // (hidden rows too: `GetLibraryNames` does not look at `Hidden()`; the entries are sorted as it sorts them)
+        self.entries.iter().map(|e| e.name.clone()).collect()
     }
 
     fn describe(&self, _kind: Kind, lib: &str) -> Option<String> {
@@ -1675,6 +1681,14 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&m.root);
     }
 
+    /// The trees and the lookups list libraries as KiCad ranks them (`StrNumCmp( a, b, true )`): numbers by value, letters upper-cased -- `_` after them.
+    #[test]
+    fn libraries_are_in_kicads_natural_upper_cased_order() {
+        let e = |name: &str| LibEntry { name: name.into(), path: PathBuf::from("/nonexistent").join(name), description: String::new(), scope: Scope::Global, hidden: false };
+        let set = LibSet::sorted(Kind::Footprint, ["Package_SO", "Lib10", "lib9", "PackageA", "Mine", "alpha"].into_iter().map(e).collect());
+        assert_eq!(names(&set), ["alpha", "lib9", "Lib10", "Mine", "PackageA", "Package_SO"]);
+    }
+
     #[test]
     fn the_projects_libraries_come_with_the_table_in_its_folder_and_win_by_nickname() {
         let m = machine("project", true);
@@ -1701,6 +1715,7 @@ pub(crate) mod tests {
         assert!(set.lib_path(Kind::Symbol, "Nope").is_err());
         assert_eq!(set.listed(Kind::Symbol).iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Amp", "Device", "Mine"], "a hidden library is found but not listed");
         assert!(set.find("Hidden").unwrap().hidden);
+        assert_eq!(set.logical_libs(Kind::Symbol), ["Amp", "Device", "Hidden", "Mine"], "a name with no nickname is looked for in a hidden library too (`GetLibraryNames`)");
         let fps = m.set(Kind::Footprint);
         assert_eq!(names(&fps), ["Mine", "Package_SO", "Resistor_SMD"]);
         assert_eq!(fps.listed(Kind::Footprint)[0].count, Some(1));

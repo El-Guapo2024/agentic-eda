@@ -30,7 +30,6 @@
 //! * Nothing is written through a temporary file and a move of the *design* files as `wxCopyFile` does; the metadata is written the way `AtomicWriteFile` does
 //!   (a temporary file, then a rename).
 
-use eda_model::sheet_list::str_num_cmp;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
@@ -222,7 +221,8 @@ pub fn enumerate(library: &Path) -> Result<Vec<String>, String> {
             (!file.starts_with('.') && !stem.is_empty()).then(|| stem.to_string())
         })
         .collect();
-    names.sort_by(|a, b| str_num_cmp(&a.to_lowercase(), &b.to_lowercase()).then_with(|| a.cmp(b)));
+    // (the tree's `StrNumCmp( a, b, true )`, upper-cased: `_` after the letters; equal names in byte order)
+    names.sort_by(|a, b| eda_model::reannotate::str_num_cmp(a, b, true).then_with(|| a.cmp(b)));
     Ok(names)
 }
 

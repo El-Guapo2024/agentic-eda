@@ -236,7 +236,17 @@ impl Plan {
     }
 }
 
-/// `StrNumCmp`: strings compared with the runs of digits as numbers.
+/// `wxToupper` (`towupper`): a character's upper case when it is one character, else the character itself (`ß` stays `ß`; Rust's `to_uppercase` makes it `SS`).
+fn to_upper_one(c: char) -> char {
+    let mut u = c.to_uppercase();
+    match (u.next(), u.next()) {
+        (Some(x), None) => x,
+        _ => c,
+    }
+}
+
+/// `StrNumCmp( a, b, ignore case )` (common/string_utils.cpp): runs of ASCII digits compare as numbers, anything else by character -- upper-cased when case is
+/// ignored, so `_` (0x5F) sorts after the letters as in KiCad -- and the shorter of two equal prefixes first.
 pub fn str_num_cmp(a: &str, b: &str, ignore_case: bool) -> Ordering {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let (mut i, mut j) = (0, 0);
@@ -261,7 +271,7 @@ pub fn str_num_cmp(a: &str, b: &str, ignore_case: bool) -> Ordering {
         }
         // any numerical comparison to here is identical
         if let (Some(x), Some(y)) = (c1, c2) {
-            let order = if ignore_case { x.to_lowercase().cmp(y.to_lowercase()) } else { x.cmp(&y) };
+            let order = if ignore_case { to_upper_one(x).cmp(&to_upper_one(y)) } else { x.cmp(&y) };
             if order != Ordering::Equal {
                 return order;
             }
@@ -529,6 +539,17 @@ mod tests {
         assert_eq!(round_to_grid(Nm::new(7), Nm::ZERO), Nm::ZERO, "no grid is the minimum grid, 1000 nm");
         assert_eq!(round_to_grid(Nm::new(1_270_000 * 3 + 700_000), Nm::new(1_270_000)), Nm::new(1_270_000 * 4), "a 50 mil grid");
         assert_eq!(round_to_grid(Nm::new(1_270_000 * 3 + 600_000), Nm::new(1_270_000)), Nm::new(1_270_000 * 3));
+    }
+
+    #[test]
+    fn ignoring_case_folds_to_upper_case_as_kicads_str_num_cmp_does() {
+        // `wxToupper`: `_` (0x5F) is after `A` (0x41) -- a lower-case fold put it before `a` (0x61)
+        assert_eq!(str_num_cmp("PackageA", "Package_SO", true), Ordering::Less);
+        assert_eq!(str_num_cmp("Lib9", "lib10", true), Ordering::Less);
+        assert_eq!(str_num_cmp("R_1", "Rb1", true), Ordering::Greater);
+        // `towupper` maps one character to one: `ß` stays `ß` (0xDF, after `T`); Rust's full mapping would make it `S`
+        assert_eq!(str_num_cmp("\u{df}", "T", true), Ordering::Greater);
+        assert_eq!(str_num_cmp("\u{e9}", "\u{c9}", true), Ordering::Equal);
     }
 
     #[test]

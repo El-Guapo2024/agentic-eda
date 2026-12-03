@@ -105,6 +105,13 @@ pub(crate) trait LibSource: Send + Sync {
     fn lib_path(&self, kind: Kind, lib: &str) -> Result<PathBuf, String>;
     /// The libraries the trees and the choosers list, sorted by name (case-insensitively, like the tree).
     fn listed(&self, kind: Kind) -> Arc<Vec<LibraryInfo>>;
+    /// Every library a name with no nickname is looked for in, in that order (`LIBRARY_MANAGER_ADAPTER::GetLibraryNames`: each row that loaded, a hidden one
+    /// too, `StrNumSort( ..., INSENSITIVE )`). The listed ones unless the source knows hidden libraries.
+    fn logical_libs(&self, kind: Kind) -> Vec<String> {
+        let mut names: Vec<String> = self.listed(kind).iter().map(|l| l.name.clone()).collect();
+        names.sort_by(|a, b| crate::library_search::natural_cmp(a, b).then_with(|| a.cmp(b)));
+        names
+    }
     /// The description of a library (the Description column of a table row).
     fn describe(&self, kind: Kind, lib: &str) -> Option<String>;
     /// Which table the library is in: `global` (KiCad's own) or `project`; none for a plain folder.

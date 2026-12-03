@@ -21,38 +21,9 @@ fn err(message: impl Into<String>) -> Value {
     json!({ "ok": false, "message": message.into() })
 }
 
-/// `StrNumCmp( a, b, true )`: numbers in the strings compared by value, the rest without case.
+/// `StrNumCmp( a, b, true )`: numbers in the strings compared by value, the rest without case (the one port, `eda_model::reannotate::str_num_cmp`).
 pub(crate) fn str_num_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, _) => return std::cmp::Ordering::Less,
-            (_, None) => return std::cmp::Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut n: u128 = 0;
-                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
-                        n = n.saturating_mul(10).saturating_add(c as u128 - '0' as u128);
-                        it.next();
-                    }
-                    n
-                };
-                let (m, n) = (take(&mut x), take(&mut y));
-                if m != n {
-                    return m.cmp(&n);
-                }
-            }
-            (Some(c), Some(d)) => {
-                let (c, d) = (c.to_ascii_uppercase(), d.to_ascii_uppercase());
-                if c != d {
-                    return c.cmp(&d);
-                }
-                x.next();
-                y.next();
-            }
-        }
-    }
+    eda_model::reannotate::str_num_cmp(a, b, true)
 }
 
 /// `POST /api/sim/model/symbol` `{ref}`.
