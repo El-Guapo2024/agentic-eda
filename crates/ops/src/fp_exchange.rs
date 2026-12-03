@@ -502,22 +502,52 @@ fn property_name(token: &str) -> Option<String> {
     }
 }
 
-/// The uuid of each field other than the Reference and the Value the board writes for the footprint `reference` (as `pcb::write_footprint` writes them), by name: the
-/// symbol's fields a footprint whose record holds no file form is given (`updateFootprintParameters`; [`eda_kicad::symbol_field_uuid`]) -- but one the symbol leaves
-/// empty that the library's record has -- and the fields its record holds as the file's text, while the part is on the footprint they describe (`written_name`), but
-/// a library record's field the symbol gives text to.
-fn old_field_uuids(reference: &str, record: Option<&FootprintExtra>, written_name: &str, symbol_fields: &[(String, String)], edit_fields: &[String]) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+/// A field other than the Reference and the Value of the old footprint as the board writes it: its name, the uuid it is written with, its text, and its layout in the
+/// frame of the footprint at `pose`.
+struct OldField {
+    name: String,
+    uuid: String,
+    text: String,
+    layout: eda_model::fp_edit::FieldLayout,
+    pose: FootprintInstance,
+}
+
+/// `pose` as the file writes the footprint: half a turn round when it is written so (a back footprint made here, `eda_drc::board::written_half_turned`: no record, or
+/// a record in the library's frame).
+fn file_pose(pose: &FootprintInstance, record: Option<&FootprintExtra>) -> FootprintInstance {
+    let mut p = pose.clone();
+    if p.side == Side::Bottom && record.is_none_or(|e| e.library_frame) {
+        p.rot = (p.rot + 180_000) % 360_000;
+    }
+    p
+}
+
+/// Each field other than the Reference and the Value the board writes for the footprint `reference` at `pose` (as `pcb::write_footprint` writes them), in the order
+/// it writes them, one per name: the fields of its Footprint Properties edit (`fp_fields::write_fields`, [`eda_kicad::edit_field_uuid`]); the symbol's fields a
+/// footprint whose record holds no file form is given (`updateFootprintParameters`: hidden on the side's Fab layer at the footprint's origin,
+/// [`eda_kicad::symbol_field_uuid`]) -- but one the symbol leaves empty that the library's record has -- and the fields its record holds as the file's text, while the
+/// part is on the footprint they describe (`written_name`), but a library record's field the symbol gives text to.
+fn old_fields(reference: &str, record: Option<&FootprintExtra>, written_name: &str, symbol_fields: &[(String, String)], edit_fields: &[eda_model::fp_edit::UserField], pose: &FootprintInstance) -> Vec<OldField> {
+    let mut out: Vec<OldField> = Vec::new();
+    let mut add = |f: OldField| {
+        if !out.iter().any(|o| o.name == f.name) {
+            out.push(f);
+        }
+    };
+    let in_file = file_pose(pose, record);
     // a field of the Footprint Properties edit is written in place of the record's and the symbol's of its name (`fp_fields::write_fields`)
-    for (i, name) in edit_fields.iter().enumerate() {
-        out.insert(name.clone(), eda_kicad::edit_field_uuid(record, reference, name, i));
+    for (i, f) in edit_fields.iter().enumerate() {
+        add(OldField { name: f.name.clone(), uuid: eda_kicad::edit_field_uuid(record, reference, &f.name, i), text: f.text.clone(), layout: f.layout.clone(), pose: pose.clone() });
     }
     let live = record.filter(|e| e.source_name == written_name);
     let library_field = |name: &str| live.is_some_and(|e| e.from_library && e.tokens.iter().any(|t| property_name(t).as_deref() == Some(name)));
     if record.is_none_or(|e| !e.holds_file_form()) {
+        let fab = if in_file.side == Side::Bottom { "B.Fab" } else { "F.Fab" };
         for (name, text) in symbol_fields {
             if !(text.is_empty() && library_field(name)) {
-                out.entry(name.clone()).or_insert_with(|| eda_kicad::symbol_field_uuid(reference, name));
+                let mut layout = eda_model::fp_edit::FieldLayout::new(Point { x: Nm::ZERO, y: Nm::ZERO }, fab);
+                layout.visible = false;
+                add(OldField { name: name.clone(), uuid: eda_kicad::symbol_field_uuid(reference, name), text: text.clone(), layout, pose: in_file.clone() });
             }
         }
     }
@@ -527,23 +557,59 @@ fn old_field_uuids(reference: &str, record: Option<&FootprintExtra>, written_nam
             let symbols = e.from_library && symbol_fields.iter().any(|(n, text)| *n == name && !text.is_empty());
             if !symbols {
                 if let Some(u) = eda_kicad::aperture_pads::text_uuid(t) {
-                    out.entry(name).or_insert(u);
+                    let (text, layout) = eda_kicad::footprint_property(t, in_file.side, in_file.rot)
+                        .map(|(_, text, layout)| (text, layout))
+                        .unwrap_or_else(|| (String::new(), eda_model::fp_edit::FieldLayout::new(Point { x: Nm::ZERO, y: Nm::ZERO }, "F.Fab")));
+                    add(OldField { name, uuid: u, text, layout, pose: in_file.clone() });
                 }
             }
         }
     }
+    out.retain(|f| f.name != "Reference" && f.name != "Value");
     out
 }
 
 /// `ExchangeFootprint`'s `matchItemsBySimilarity<PCB_FIELD>` (pcb_edit_frame.cpp at KiCad 8303b2ad) for the fields a record holds as the file's text (the Datasheet, the
-/// Description, the user fields; never the Reference or the Value, which `ExchangeFootprint` gives the old uuids itself): `PCB_FIELD::Similarity` matches a mandatory
-/// field to the one of its id and another to the one of its name, so each field of the new record (written under `written_name`) takes the uuid the old footprint's
-/// field of the same name was written with (`newField->SetUuid( oldField->m_Uuid )`, [`old_field_uuids`]).
-fn keep_matched_field_uuids(record: &mut Option<FootprintExtra>, written_name: &str, old: &BTreeMap<String, String>) {
+/// Description, the user fields; never the Reference or the Value, which `ExchangeFootprint` gives the old uuids itself): each field of the new record (written under
+/// `written_name`, the footprint at `pose`) matched to one of the old footprint's ([`old_fields`]) by `PCB_FIELD::Similarity`
+/// ([`eda_model::fp_exchange::field_similarity`]: a mandatory field the one of its id, a user field the one of its name, else the most alike in look, place and text)
+/// takes its uuid (`newField->SetUuid( oldField->m_Uuid )`); a property KiCad's reader makes no field of (`ki_fp_filters`, the legacy `Footprint`, ..) goes by its name.
+/// An old field the board still writes under its own name after the exchange (`kept`: a field of the footprint's edit that stays, a symbol's field) keeps its uuid
+/// and matches only a field of its name: KiCad's footprint holds no field of that name any more once it matched another (the old field is not carried over), here
+/// it is written again. (The exchange does not yet put the library footprint's user fields on the board -- dog-board-todo -- so a new record holds the Datasheet,
+/// the Description and the filters only, and a field of another name has nothing to match yet.)
+fn keep_matched_field_uuids(record: &mut Option<FootprintExtra>, written_name: &str, old: &[OldField], pose: &FootprintInstance, kept: &BTreeSet<String>) {
+    let in_file = file_pose(pose, record.as_ref());
     let Some(e) = record.as_mut().filter(|e| e.source_name == written_name) else { return };
-    for t in e.tokens.iter_mut() {
-        let Some(u) = property_name(t).filter(|n| n != "Reference" && n != "Value").and_then(|n| old.get(&n)) else { continue };
-        *t = eda_kicad::aperture_pads::with_text_uuid(t, u);
+    // (the record's fields: their place among its tokens, name, uuid, text and layout)
+    let new: Vec<(usize, String, String, String, eda_model::fp_edit::FieldLayout)> = e
+        .tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(k, t)| {
+            let name = property_name(t).filter(|n| n != "Reference" && n != "Value")?;
+            let (_, text, layout) = eda_kicad::footprint_property(t, in_file.side, in_file.rot)?;
+            Some((k, name, eda_kicad::aperture_pads::text_uuid(t).unwrap_or_default(), text, layout))
+        })
+        .collect();
+    fn item(f: &OldField) -> eda_model::fp_exchange::FieldItem<'_> {
+        eda_model::fp_exchange::FieldItem { name: &f.name, uuid: &f.uuid, text: &f.text, layout: &f.layout, pose: &f.pose }
+    }
+    let matches = eda_model::fp_exchange::match_by_similarity(old.len(), new.len(), |i, j| {
+        let (_, name, uuid, text, layout) = &new[j];
+        // (a property KiCad's reader makes no field of -- the footprint filters, the legacy Footprint field and symbol properties -- goes by its name)
+        let no_field = |n: &str| matches!(n, "ki_fp_filters" | "Footprint" | "ki_keywords" | "ki_locked" | "ki_description" | "Sheetfile" | "Sheet file" | "Sheetname" | "Sheet name");
+        if no_field(&old[i].name) || no_field(name) {
+            return if old[i].name == *name { 1.0 } else { 0.0 };
+        }
+        if kept.contains(&old[i].name) && old[i].name != *name {
+            return 0.0;
+        }
+        eda_model::fp_exchange::field_similarity(&item(&old[i]), &eda_model::fp_exchange::FieldItem { name, uuid, text, layout, pose: &in_file })
+    });
+    for (i, j) in matches {
+        let k = new[j].0;
+        e.tokens[k] = eda_kicad::aperture_pads::with_text_uuid(&e.tokens[k], &old[i].uuid);
     }
 }
 
@@ -770,6 +836,8 @@ impl Board<'_> {
             edit.solder_paste_ratio = exchanged.paste_ratio;
         }
 
+        // (the names of the edit's fields that stay: the board writes them again)
+        let staying_fields: BTreeSet<String> = edit.fields.iter().map(|f| f.name.clone()).collect();
         let dr = self.drawings_mut();
         // the edit
         dr.footprint_edits.retain(|e| e.id != reference);
@@ -804,9 +872,14 @@ impl Board<'_> {
         old_courtyard.retain(|(_, u)| !others.iter().any(|e| e.courtyard_items.iter().any(|t| t.contains(u.as_str()))));
         keep_matched_courtyard_uuids(&mut exchanged.record, reference, &new, &written, side, &old_courtyard);
         // (and its fields other than the Reference and the Value matched to old ones by name take theirs, `matchItemsBySimilarity<PCB_FIELD>`)
-        let was_fields: Vec<String> = was.fields.iter().map(|f| f.name.clone()).collect();
-        let old_fields = old_field_uuids(reference, old_record.as_ref(), &old_written, self.model.symbol_links.get(reference).map(|l| l.fields.as_slice()).unwrap_or_default(), &was_fields);
-        keep_matched_field_uuids(&mut exchanged.record, &written, &old_fields);
+        let symbol_fields = self.model.symbol_links.get(reference).map(|l| l.fields.clone()).unwrap_or_default();
+        let old_fields = old_fields(reference, old_record.as_ref(), &old_written, &symbol_fields, &was.fields, &old_pose);
+        // (the old fields the board writes again under their own name: the edit's that stay, the symbol's while the record holds no file form)
+        let mut kept = staying_fields;
+        if exchanged.record.as_ref().is_none_or(|e| !e.holds_file_form()) {
+            kept.extend(symbol_fields.iter().map(|(n, _)| n.clone()));
+        }
+        keep_matched_field_uuids(&mut exchanged.record, &written, &old_fields, &new_pose, &kept);
         // (a field of the edit that stays keeps the uuid the save of Ctrl+E gave it: the record's child uuids were the old footprint's, cleared above)
         for f in was.fields.iter().filter(|_| !options.remove_extra_texts) {
             if let Some(u) = old_record.as_ref().and_then(|e| e.child_uuids.get(&format!("field:{}", f.name))) {
@@ -1022,5 +1095,91 @@ mod courtyard_uuid_tests {
         assert_eq!(eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[0]).as_deref(), Some(b));
         assert_eq!(eda_kicad::aperture_pads::text_uuid(&e.courtyard_items[1]).as_deref(), Some(c));
         assert_eq!(e.groups[0].members, vec![format!("uuid:{b}"), format!("uuid:{c}")], "each member follows its own item");
+    }
+}
+
+#[cfg(test)]
+mod field_uuid_tests {
+    use super::*;
+
+    const MPN_UUID: &str = "aaaaaaaa-0000-4000-8000-0000000000a1";
+    const LIB_UUID: &str = "bbbbbbbb-0000-4000-8000-0000000000b2";
+
+    /// A record (a library footprint's, on `Test:Test`) holding the Datasheet and a user field "Mfr PN" with the text "IPC-1234", hidden on F.Fab at the origin.
+    fn record_with_user_field() -> Option<FootprintExtra> {
+        Some(FootprintExtra {
+            id: "U1".into(),
+            source_name: "Test:Test".into(),
+            from_library: true,
+            library_frame: true,
+            tokens: vec![
+                "(property \"Datasheet\" \"\" (at 0 0 0) (layer \"F.Fab\") (hide yes) (uuid \"cccccccc-0000-4000-8000-0000000000c3\") (effects (font (size 1.27 1.27) (thickness 0.15))))".into(),
+                format!("(property \"Mfr PN\" \"IPC-1234\" (at 0 0 0) (layer \"F.Fab\") (hide yes) (uuid \"{LIB_UUID}\") (effects (font (size 1 1) (thickness 0.15))))"),
+                "(property \"ki_fp_filters\" \"IPC*\" (at 0 0 0) (layer \"F.Fab\") (hide yes) (uuid \"dddddddd-0000-4000-8000-0000000000d4\") (effects (font (size 1 1) (thickness 0.15))))".into(),
+            ],
+            ..Default::default()
+        })
+    }
+
+    fn pose() -> FootprintInstance {
+        FootprintInstance { id: "U1".into(), at: Point { x: Nm::from_mm(10.0), y: Nm::from_mm(5.0) }, rot: 90_000, side: Side::Top, label: LabelSide::default() }
+    }
+
+    /// The old footprint's user field "MPN" (its Footprint Properties edit's), the same text as the library's "Mfr PN", hidden on F.Fab at the origin.
+    fn old_mpn() -> Vec<OldField> {
+        let mut layout = eda_model::fp_edit::FieldLayout::new(Point { x: Nm::ZERO, y: Nm::ZERO }, "F.Fab");
+        layout.visible = false;
+        vec![OldField { name: "MPN".into(), uuid: MPN_UUID.into(), text: "IPC-1234".into(), layout, pose: pose() }]
+    }
+
+    fn uuid_of(e: &FootprintExtra, name: &str) -> Option<String> {
+        e.tokens.iter().find(|t| property_name(t).as_deref() == Some(name)).and_then(|t| eda_kicad::aperture_pads::text_uuid(t))
+    }
+
+    /// `PCB_FIELD::Similarity` falls back to `EDA_TEXT::Similarity` for two user fields of different names (pcb_field.cpp at KiCad 8303b2ad): the old "MPN" and the
+    /// new "Mfr PN" of the same text, look and place score 1, so the new field takes the old one's uuid; the Datasheet (a mandatory field: by its id) and the
+    /// footprint filters (no field: by their name) are matched to no field of another name.
+    #[test]
+    fn a_renamed_user_field_keeps_its_uuid() {
+        let mut rec = record_with_user_field();
+        keep_matched_field_uuids(&mut rec, "Test:Test", &old_mpn(), &pose(), &BTreeSet::new());
+        let e = rec.unwrap();
+        assert_eq!(uuid_of(&e, "Mfr PN").as_deref(), Some(MPN_UUID), "{:#?}", e.tokens);
+        assert_eq!(uuid_of(&e, "Datasheet").as_deref(), Some("cccccccc-0000-4000-8000-0000000000c3"));
+        assert_eq!(uuid_of(&e, "ki_fp_filters").as_deref(), Some("dddddddd-0000-4000-8000-0000000000d4"));
+    }
+
+    /// The old field is still written under its name after the exchange (a field of the edit that stays, "remove extra texts" off): it keeps its uuid, and the
+    /// library's field keeps its own -- no uuid written twice.
+    #[test]
+    fn a_user_field_written_again_keeps_its_uuid_to_itself() {
+        let mut rec = record_with_user_field();
+        keep_matched_field_uuids(&mut rec, "Test:Test", &old_mpn(), &pose(), &BTreeSet::from(["MPN".to_string()]));
+        assert_eq!(uuid_of(rec.as_ref().unwrap(), "Mfr PN").as_deref(), Some(LIB_UUID));
+    }
+
+    /// `EDA_TEXT::Similarity`'s factors: the same text, look and place 1; another place 0.9; another look as well 0.81; the Levenshtein ratio of the texts; and two
+    /// fields of one name 1 whatever they hold.
+    #[test]
+    fn field_similarity_is_kicads() {
+        use eda_model::fp_exchange::{field_similarity, FieldItem};
+        let p = pose();
+        let l = eda_model::fp_edit::FieldLayout::new(Point { x: Nm::ZERO, y: Nm::ZERO }, "F.Fab");
+        let mut moved = l.clone();
+        moved.at.x = Nm::from_mm(1.0);
+        let mut bigger = moved.clone();
+        bigger.size = (Nm::from_mm(2.0), Nm::from_mm(2.0));
+        fn f<'a>(name: &'a str, text: &'a str, layout: &'a eda_model::fp_edit::FieldLayout, pose: &'a FootprintInstance) -> FieldItem<'a> {
+            FieldItem { name, uuid: "", text, layout, pose }
+        }
+        let (l, moved, bigger, p) = (&l, &moved, &bigger, &p);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert_eq!(field_similarity(&f("MPN", "IPC-1234", l, p), &f("Mfr PN", "IPC-1234", l, p)), 1.0);
+        assert!(near(field_similarity(&f("MPN", "IPC-1234", l, p), &f("Mfr PN", "IPC-1234", moved, p)), 0.9));
+        assert!(near(field_similarity(&f("MPN", "IPC-1234", l, p), &f("Mfr PN", "IPC-1234", bigger, p)), 0.81));
+        assert!(near(field_similarity(&f("MPN", "IPC-1234", l, p), &f("Mfr PN", "IPC-1235", l, p)), 1.0 - 1.0 / 8.0));
+        assert_eq!(field_similarity(&f("MPN", "IPC-1234", l, p), &f("Mfr PN", "", l, p)), 0.0);
+        assert_eq!(field_similarity(&f("MPN", "a", l, p), &f("MPN", "b", bigger, p)), 1.0);
+        assert_eq!(field_similarity(&f("Datasheet", "x", l, p), &f("MPN", "x", l, p)), 0.0);
     }
 }

@@ -36,38 +36,69 @@ pub fn courtyard_item_shapes_each(extra: &eda_model::ir::FootprintExtra) -> Vec<
 }
 
 /// `matchItemsBySimilarity<BOARD_ITEM>` (pcb_edit_frame.cpp at KiCad 8303b2ad, `ExchangeFootprint`) of the old footprint's courtyard graphics `old` with the new one's
-/// `new` (each in the definition's frame): every pair of the same kind of shape scored by `PCB_SHAPE::Similarity` -- 1, times 0.9 for another layer, another line width,
-/// another line style, another fill (`EDA_SHAPE::Similarity`) and for each point that differs (the start, the end, then the others: KiCad's `m_start`, `m_end`, arc centre and
-/// Bézier controls, and the longest common run of a polygon's points) -- the best pairs first (ties by the old shape's place, then the new one's), each shape in one pair at
-/// most; a shape of another kind scores 0 and is never matched. Simplification: courtyard graphics are matched among themselves (KiCad pools every graphic of the footprint).
-/// `(old, new)` indices.
+/// `new` (each in the definition's frame): every pair scored by [`courtyard_shape_similarity`], the best pairs first (ties by the old shape's place, then the new
+/// one's), each shape in one pair at most ([`eda_model::fp_exchange::match_by_similarity`]); a shape of another kind scores 0 and is never matched. Simplification:
+/// courtyard graphics are matched among themselves (KiCad pools every graphic of the footprint; the port keeps no matched uuid for the others). `(old, new)` indices.
 pub fn match_courtyard_shapes(old: &[eda_model::fp_art::FpShape], new: &[eda_model::fp_art::FpShape]) -> Vec<(usize, usize)> {
-    let score = |a: &eda_model::fp_art::FpShape, b: &eda_model::fp_art::FpShape| -> Option<f64> {
-        if std::mem::discriminant(&a.shape) != std::mem::discriminant(&b.shape) {
-            return None;
-        }
-        let mut s = 1.0;
-        let (pa, pb) = (a.shape.points(), b.shape.points());
-        let points_differ = (0..pa.len().max(pb.len())).filter(|&i| pa.get(i) != pb.get(i)).count();
-        for differs in [a.shape.layer() != b.shape.layer(), a.shape.stroke_width() != b.shape.stroke_width(), a.style != b.style, a.shape.is_filled() != b.shape.is_filled() || a.hatch != b.hatch] {
-            if differs {
-                s *= 0.9;
+    eda_model::fp_exchange::match_by_similarity(old.len(), new.len(), |i, j| courtyard_shape_similarity(&old[i], &new[j]))
+}
+
+/// `PCB_SHAPE::Similarity` over `EDA_SHAPE::Similarity` (pcb_shape.cpp, eda_shape.cpp at KiCad 8303b2ad) of two footprint graphics: 0 for two kinds of shape; else 1,
+/// times 0.9 for another layer, another fill, another line width, another line style, and for each of `m_start`, `m_end`, `m_arcCenter`, `m_bezierC1`, `m_bezierC2`
+/// that differs (a segment's and a rectangle's ends, a circle's centre and the point on it, an arc's ends and its centre -- `CalcArcCenter` of its three points -- a
+/// curve's ends and controls; what a kind does not use is the same in both), times 0.9 per point of a curve's flattened points (`m_bezierPoints`) and of a polygon's
+/// points outside their longest common run (`alg::longest_common_subset`): `0.9^(m + n - 2 * longest)`, a polygon's points each taken as the step from the one
+/// before it (the first from the origin), so a polygon moved scores one point off and one with a point inserted two.
+pub fn courtyard_shape_similarity(a: &eda_model::fp_art::FpShape, b: &eda_model::fp_art::FpShape) -> f64 {
+    use eda_model::ir::Shape;
+    if std::mem::discriminant(&a.shape) != std::mem::discriminant(&b.shape) {
+        return 0.0;
+    }
+    type P = Option<eda_model::ir::Point>;
+    // `m_start`, `m_end`, `m_arcCenter`, `m_bezierC1`, `m_bezierC2`
+    let kicad_points = |s: &Shape| -> [P; 5] {
+        match s {
+            Shape::Segment { start, end, .. } | Shape::Rect { start, end, .. } => [Some(*start), Some(*end), None, None, None],
+            Shape::Circle { center, end, .. } => [Some(*center), Some(*end), None, None, None],
+            Shape::Arc { start, mid, end, .. } => {
+                let c = crate::drc_markers::calc_arc_centre([start.x.get(), start.y.get()], [mid.x.get(), mid.y.get()], [end.x.get(), end.y.get()]);
+                [Some(*start), Some(*end), Some(eda_model::ir::Point { x: Nm::new(c[0]), y: Nm::new(c[1]) }), None, None]
             }
+            Shape::Bezier { start, c1, c2, end, .. } => [Some(*start), Some(*end), None, Some(*c1), Some(*c2)],
+            Shape::Polygon { .. } => [None; 5],
         }
-        Some(s * 0.9f64.powi(points_differ as i32))
     };
-    let mut pairs: Vec<(f64, usize, usize)> = old.iter().enumerate().flat_map(|(i, a)| new.iter().enumerate().filter_map(move |(j, b)| score(a, b).map(|s| (s, i, j)))).collect();
-    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    let (mut used_old, mut used_new) = (vec![false; old.len()], vec![false; new.len()]);
-    let mut out = Vec::new();
-    for (_, i, j) in pairs {
-        if !used_old[i] && !used_new[j] {
-            used_old[i] = true;
-            used_new[j] = true;
-            out.push((i, j));
+    // `PCB_SHAPE::Similarity`: the layer, times `EDA_SHAPE::Similarity`: the fill, the width, the style, the points
+    let pcb = if a.shape.layer() != b.shape.layer() { 0.9 } else { 1.0 };
+    let mut s = 1.0;
+    for differs in [a.shape.is_filled() != b.shape.is_filled() || a.hatch != b.hatch, a.shape.stroke_width() != b.shape.stroke_width(), a.style != b.style] {
+        if differs {
+            s *= 0.9;
         }
     }
-    out
+    for (p, q) in kicad_points(&a.shape).iter().zip(kicad_points(&b.shape).iter()) {
+        if p != q {
+            s *= 0.9;
+        }
+    }
+    // (`std::pow( 0.9, m + n - 2 * longest )`)
+    let off_run = |x: &[eda_model::ir::Point], y: &[eda_model::ir::Point]| (x.len() + y.len() - 2 * eda_model::fp_exchange::longest_common_run(x, y)) as f64;
+    let (ba, bb) = (a.shape.bezier_points().unwrap_or_default(), b.shape.bezier_points().unwrap_or_default());
+    s *= 0.9f64.powf(off_run(&ba, &bb));
+    // (each point the step from the one before: `lastPt - CVertex( ii )`)
+    let steps = |s: &Shape| -> Vec<eda_model::ir::Point> {
+        let Shape::Polygon { pts, .. } = s else { return Vec::new() };
+        let mut last = eda_model::ir::Point { x: Nm::ZERO, y: Nm::ZERO };
+        pts.iter()
+            .map(|p| {
+                let d = eda_model::ir::Point { x: last.x - p.x, y: last.y - p.y };
+                last = *p;
+                d
+            })
+            .collect()
+    };
+    s *= 0.9f64.powf(off_run(&steps(&a.shape), &steps(&b.shape)));
+    pcb * s
 }
 
 /// KiCad's `RotatePoint( int* pX, int* pY, int cx, int cy, const EDA_ANGLE& )` (trigo.cpp): `p` turned by `deg` about `c`, in nanometres -- the quarter turns exact,
@@ -317,5 +348,65 @@ mod tests {
     fn an_older_width_is_set_where_it_is() {
         let item = r#"(fp_line (start 0 0) (end 1 0) (layer "F.CrtYd") (width 0.05))"#;
         assert_eq!(restyle_courtyard_item(item, None, Some(mm(0.12))).unwrap(), r#"(fp_line (start 0 0) (end 1 0) (layer "F.CrtYd") (width 0.12))"#);
+    }
+
+    fn pt(x: f64, y: f64) -> eda_model::ir::Point {
+        eda_model::ir::Point { x: mm(x), y: mm(y) }
+    }
+
+    fn polygon(pts: &[(f64, f64)]) -> eda_model::fp_art::FpShape {
+        let pts = pts.iter().map(|&(x, y)| pt(x, y)).collect();
+        eda_model::fp_art::FpShape::new(eda_model::ir::Shape::Polygon { id: String::new(), layer: "F.CrtYd".into(), stroke_width: mm(0.05), filled: false, pts })
+    }
+
+    fn arc(start: (f64, f64), mid: (f64, f64), end: (f64, f64)) -> eda_model::fp_art::FpShape {
+        let (start, mid, end) = (pt(start.0, start.1), pt(mid.0, mid.1), pt(end.0, end.1));
+        eda_model::fp_art::FpShape::new(eda_model::ir::Shape::Arc { id: String::new(), layer: "F.CrtYd".into(), stroke_width: mm(0.05), filled: false, start, mid, end })
+    }
+
+    /// `EDA_SHAPE::Similarity` scores a polygon by the longest common run of its points, each the step from the one before (`alg::longest_common_subset`): the
+    /// old polygon with a point inserted (0.9^5: four steps in common of six and seven) is more like it than the old polygon with two points moved (0.9^8: two in
+    /// common), though the second differs in fewer places point by point -- the old courtyard's uuid goes to the first.
+    #[test]
+    fn a_courtyard_polygon_with_a_point_inserted_matches_by_its_longest_common_run() {
+        let old = polygon(&[(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (4.0, 3.0), (0.0, 3.0), (0.0, 1.0)]);
+        let inserted = polygon(&[(0.0, 0.0), (2.0, -0.5), (4.0, 0.0), (4.0, 1.0), (4.0, 3.0), (0.0, 3.0), (0.0, 1.0)]);
+        let moved = polygon(&[(0.0, 0.0), (4.5, 0.0), (4.5, 1.0), (4.0, 3.0), (0.0, 3.0), (0.0, 1.0)]);
+        assert_eq!(match_courtyard_shapes(std::slice::from_ref(&old), &[inserted.clone(), moved.clone()]), vec![(0, 0)]);
+        assert_eq!(match_courtyard_shapes(std::slice::from_ref(&old), &[moved, inserted]), vec![(0, 1)]);
+    }
+
+    /// `EDA_SHAPE::Similarity` compares an arc's `m_start`, `m_end` and `m_arcCenter`, not a point on it: the other half of the same circle between the same ends (its
+    /// mid elsewhere, its centre the same) scores 1, an arc from the same start through the same mid to another end 0.9^2 (its end and its centre differ).
+    #[test]
+    fn a_courtyard_arc_is_scored_by_its_ends_and_its_centre() {
+        let old = arc((-1.0, 0.0), (0.0, -1.0), (1.0, 0.0));
+        let other_half = arc((-1.0, 0.0), (0.0, 1.0), (1.0, 0.0));
+        let other_end = arc((-1.0, 0.0), (0.0, -1.0), (2.0, 0.0));
+        assert_eq!(match_courtyard_shapes(std::slice::from_ref(&old), &[other_end, other_half]), vec![(0, 1)]);
+    }
+
+    /// The scores themselves: a polygon with a point inserted 0.9^5, with two points moved 0.9^8, moved as a whole 0.9^2 (only its first step differs); the other
+    /// half of an arc's circle 1, an arc to another end 0.9^2; another layer, width, style or fill 0.9 each; another kind of shape 0.
+    #[test]
+    fn courtyard_shape_similarity_is_kicads() {
+        let old = polygon(&[(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (4.0, 3.0), (0.0, 3.0), (0.0, 1.0)]);
+        let near = |s: f64, want: f64| (s - want).abs() < 1e-12;
+        assert!(near(courtyard_shape_similarity(&old, &polygon(&[(0.0, 0.0), (2.0, -0.5), (4.0, 0.0), (4.0, 1.0), (4.0, 3.0), (0.0, 3.0), (0.0, 1.0)])), 0.9f64.powi(5)));
+        assert!(near(courtyard_shape_similarity(&old, &polygon(&[(0.0, 0.0), (4.5, 0.0), (4.5, 1.0), (4.0, 3.0), (0.0, 3.0), (0.0, 1.0)])), 0.9f64.powi(8)));
+        assert!(near(courtyard_shape_similarity(&old, &polygon(&[(1.0, 0.0), (5.0, 0.0), (5.0, 1.0), (5.0, 3.0), (1.0, 3.0), (1.0, 1.0)])), 0.81));
+        assert_eq!(courtyard_shape_similarity(&old, &old), 1.0);
+        let a = arc((-1.0, 0.0), (0.0, -1.0), (1.0, 0.0));
+        assert_eq!(courtyard_shape_similarity(&a, &arc((-1.0, 0.0), (0.0, 1.0), (1.0, 0.0))), 1.0);
+        assert!(near(courtyard_shape_similarity(&a, &arc((-1.0, 0.0), (0.0, -1.0), (2.0, 0.0))), 0.81));
+        assert_eq!(courtyard_shape_similarity(&a, &old), 0.0);
+        let mut other = old.clone();
+        if let eda_model::ir::Shape::Polygon { layer, stroke_width, filled, .. } = &mut other.shape {
+            *layer = "B.CrtYd".into();
+            *stroke_width = mm(0.1);
+            *filled = true;
+        }
+        other.style = eda_model::fp_art::LineStyle::Dash;
+        assert!(near(courtyard_shape_similarity(&old, &other), 0.9f64.powi(4)));
     }
 }

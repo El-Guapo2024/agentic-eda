@@ -95,7 +95,7 @@ fn kiround(v: f64) -> i64 {
 
 /// `CalcArcCenter( const VECTOR2I&, const VECTOR2I&, const VECTOR2I& )` (`trigo.cpp`): the exact numerators in 128 bits, one rounding per coordinate,
 /// the 100 nm or 10 nm snap when the radii still agree to a nanometre (`snapArcCenter`), the near-coincident cases (`degenerateArcCenter`).
-fn calc_arc_centre(s: [i64; 2], m: [i64; 2], e: [i64; 2]) -> [i64; 2] {
+pub(crate) fn calc_arc_centre(s: [i64; 2], m: [i64; 2], e: [i64; 2]) -> [i64; 2] {
     let d = |p: [i64; 2]| [p[0] as f64, p[1] as f64];
     let (ds, dm, de) = (d(s), d(m), d(e));
     let degenerate = || -> Option<[f64; 2]> {

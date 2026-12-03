@@ -2324,6 +2324,18 @@ pub fn symbol_field_uuid(fp_id: &str, name: &str) -> String {
     duid_raw(&format!("footprint:{fp_id}:symfield:{name}"))
 }
 
+/// A footprint's `(property ..)` text as the board's reader reads it (`parseFOOTPRINT_unchecked`, `parsePCB_TEXT_effects`): its name, its text and its layout in the
+/// frame of the footprint the file writes at `side` turned by `fp_rot` (KiCad's frame: a back footprint made here is written half a turn round). `None` for another
+/// token.
+pub fn footprint_property(token: &str, side: eda_model::ir::Side, fp_rot: eda_model::ir::Millideg) -> Option<(String, String, eda_model::fp_edit::FieldLayout)> {
+    let Ok(sexpr::Sexpr::List(l)) = sexpr::parse(token) else { return None };
+    if sexpr::tag(&l) != Some("property") {
+        return None;
+    }
+    let (name, text) = (sexpr::txt(&l, 1)?, sexpr::txt(&l, 2).unwrap_or(""));
+    Some((name.to_string(), text.to_string(), fp_fields::parse_layout(&l, side, fp_rot)))
+}
+
 /// A uuid made from `seed` (never prefixed): a new item's when the caller must make one up (`KIID()`), as Update Footprint on Board does for a child its copy added.
 pub fn uuid_from_seed(seed: &str) -> String {
     duid_plain(seed)

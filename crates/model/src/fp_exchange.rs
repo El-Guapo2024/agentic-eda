@@ -282,6 +282,90 @@ pub fn match_texts(old: &[FpText], new: &[FpText]) -> Vec<(usize, usize)> {
     pairs
 }
 
+/// `matchItemsBySimilarity` (pcb_edit_frame.cpp at KiCad 8303b2ad) over `old_len` existing and `new_len` new items scored by `score(old, new)`: every pair that scores
+/// above 0 is a candidate, the candidates sorted by score (ties by the existing item, then the new one: KiCad's pointers, here their order) and taken greedily, each
+/// item in one pair at most. `(old index, new index)` of each match.
+pub fn match_by_similarity(old_len: usize, new_len: usize, score: impl Fn(usize, usize) -> f64) -> Vec<(usize, usize)> {
+    let mut candidates: Vec<(f64, usize, usize)> = Vec::new();
+    for i in 0..old_len {
+        for j in 0..new_len {
+            let s = score(i, j);
+            if s > 0.0 {
+                candidates.push((s, i, j));
+            }
+        }
+    }
+    candidates.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    let (mut used_old, mut used_new) = (vec![false; old_len], vec![false; new_len]);
+    let mut pairs = Vec::new();
+    for (_, i, j) in candidates {
+        if used_old[i] || used_new[j] {
+            continue;
+        }
+        used_old[i] = true;
+        used_new[j] = true;
+        pairs.push((i, j));
+    }
+    pairs
+}
+
+/// A footprint field as `PCB_FIELD::Similarity` sees it: its name, its uuid (empty for none), its text, and its layout in the frame of the footprint at `pose`.
+#[derive(Debug, Clone, Copy)]
+pub struct FieldItem<'a> {
+    pub name: &'a str,
+    pub uuid: &'a str,
+    pub text: &'a str,
+    pub layout: &'a FieldLayout,
+    pub pose: &'a FootprintInstance,
+}
+
+/// `PCB_FIELD::Similarity` (pcb_field.cpp at KiCad 8303b2ad): 1 for the same uuid; a mandatory field (`IsMandatory`: the Reference, the Value, the Datasheet, the
+/// Description) 1 with the field of its id and 0 with any other; a user field 1 with the one of its name, else `EDA_TEXT::Similarity` -- 0.9 for other text
+/// attributes (`TEXT_ATTRIBUTES::Compare`: the font, the size, the stroke width, the absolute angle, the justification, italic, bold, mirrored, keep upright), 0.9
+/// for another place on the board (`m_pos`), times the Levenshtein ratio of the two texts (`EDA_TEXT::Levenshtein`: 0 when either is empty).
+pub fn field_similarity(a: &FieldItem, b: &FieldItem) -> f64 {
+    if !a.uuid.is_empty() && a.uuid == b.uuid {
+        return 1.0;
+    }
+    let mandatory = |n: &str| matches!(n, crate::fp_edit::REFERENCE | crate::fp_edit::VALUE | "Datasheet" | "Description");
+    if mandatory(a.name) || mandatory(b.name) {
+        return if a.name == b.name { 1.0 } else { 0.0 };
+    }
+    if a.name == b.name {
+        return 1.0;
+    }
+    let attributes = |f: &FieldItem| {
+        let l = f.layout;
+        (l.face.clone(), l.size, l.thickness, l.board_angle(f.pose), l.halign, l.valign, l.italic, l.bold, l.mirror, l.keep_upright)
+    };
+    let mut similarity = 1.0;
+    if attributes(a) != attributes(b) {
+        similarity *= 0.9;
+    }
+    if a.layout.board_position(a.pose) != b.layout.board_position(b.pose) {
+        similarity *= 0.9;
+    }
+    similarity * levenshtein_ratio(a.text, b.text)
+}
+
+/// `alg::longest_common_subset` (kicad_algo.h at KiCad 8303b2ad): the length of the longest run of items the two sequences have in common, one after the other in
+/// both.
+pub fn longest_common_run<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    let mut longest = 0;
+    let mut row = vec![0usize; b.len() + 1];
+    for x in a {
+        let mut next = vec![0usize; b.len() + 1];
+        for (j, y) in b.iter().enumerate() {
+            if x == y {
+                next[j + 1] = row[j] + 1;
+                longest = longest.max(next[j + 1]);
+            }
+        }
+        row = next;
+    }
+    longest
+}
+
 /// The dialog's "update/reset" options that bear on a text (`m_resetTextItemLayers`, `Effects`, `Positions`, `Content`): when one is on, the text keeps what the
 /// new footprint has; when it is off, it takes what the old footprint's text had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
