@@ -244,6 +244,12 @@ export function scoreItemTerms(matchers: readonly Matcher[], terms: readonly Sea
   return total;
 }
 
+/** `wxToupper` (`towupper`): a character's upper case when it is one character, else the character (`ß` stays `ß`; `toUpperCase` makes it `SS`). */
+function upperOne(c: string): string {
+  const u = c.toUpperCase();
+  return [...u].length === 1 ? u : c;
+}
+
 /** `StrNumCmp( a, b, true )`: runs of digits compare as numbers, anything else by upper-case character, the shorter of two equal prefixes first. */
 export function naturalCompare(a: string, b: string): number {
   const x = [...a];
@@ -260,8 +266,8 @@ export function naturalCompare(a: string, b: string): number {
       if (n1 !== n2) return n1 < n2 ? -1 : 1;
       continue;
     }
-    const u1 = x[i]!.toUpperCase();
-    const u2 = y[j]!.toUpperCase();
+    const u1 = upperOne(x[i]!);
+    const u2 = upperOne(y[j]!);
     if (u1 !== u2) return u1 < u2 ? -1 : 1;
     i++;
     j++;

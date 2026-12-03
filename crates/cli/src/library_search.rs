@@ -1048,7 +1048,7 @@ pub(crate) const SELECT_LIMIT: usize = 400;
 /// footprint of every library with exactly the symbol's pin count of numbered pads (`GetUniquePadCount( DO_NOT_INCLUDE_NPTH )`) and a name one of its
 /// footprint filters matches whole (`EDA_PATTERN_MATCH_WILDCARD_ANCHORED`, `Lib:Name` for a filter with a colon), as `Lib:Name`, at most `limit`. With
 /// `zero` (`m_zero_filter`: the symbol has no footprint filters) and nothing to filter by (no pins either) the list is empty -- the selector then offers the
-/// default footprint alone. The libraries in the trees' order, each one's footprints by name. `filterFootprints` waits for every library to load
+/// default footprint alone. The libraries in `GetLibraryNames`' order (a hidden one too), each one's footprints by name. `filterFootprints` waits for every library to load
 /// (`BlockUntilLoaded`); here the answer says `"status": "indexing"` until the index thread has read them, with the footprints of those read, and the page
 /// asks again.
 pub(crate) fn footprint_select_in<S: LibSource + ?Sized>(src: &S, filter: &Filter, zero_filters: bool, limit: usize) -> Value {
@@ -1057,21 +1057,22 @@ pub(crate) fn footprint_select_in<S: LibSource + ?Sized>(src: &S, filter: &Filte
         return json!({ "status": "ready", "footprints": [] });
     }
     let finished = ensure_background_index(Kind::Footprint, src);
-    let libs = libraries_in(Kind::Footprint, src);
+    // `adapter->GetLibraryNames()`: every library that loaded, a hidden one too, in `StrNumSort( ..., INSENSITIVE )` order
+    let libs = src.logical_libs(Kind::Footprint);
     let done = finished.load(AtomicOrdering::Acquire) || libs.is_empty();
     let mut out: Vec<String> = Vec::new();
     let (mut indexed, mut skipped) = (0usize, false);
-    'libs: for info in libs.iter() {
-        let Some(idx) = cached_footprint_lib(src, &info.name).or_else(|| done.then(|| footprint_lib(src, &info.name).ok()).flatten()) else {
+    'libs: for lib in libs.iter() {
+        let Some(idx) = cached_footprint_lib(src, lib).or_else(|| done.then(|| footprint_lib(src, lib).ok()).flatten()) else {
             // not read yet (once the thread is done, a library that cannot be read is no library)
             skipped |= !done;
             continue;
         };
         indexed += 1;
-        let refused = kicad_refused(Kind::Footprint, src, &info.name, false);
+        let refused = kicad_refused(Kind::Footprint, src, lib, false);
         for (n, f) in idx.names.iter().zip(&idx.infos) {
-            if filter.footprint_passes(&info.name, n, f.numbered_pads) && !refused.contains(n) && !filter.is_deleted(&info.name, n) {
-                out.push(format!("{}:{n}", info.name));
+            if filter.footprint_passes(lib, n, f.numbered_pads) && !refused.contains(n) && !filter.is_deleted(lib, n) {
+                out.push(format!("{}:{n}", lib));
                 if out.len() >= limit {
                     break 'libs;
                 }

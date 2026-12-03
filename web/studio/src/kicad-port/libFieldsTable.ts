@@ -6,6 +6,7 @@
 //
 // Pure: no React, no DOM (compiled by `npm run test:unit`).
 import { wildCompare } from "./libeval";
+import { naturalCompare } from "./libChooser";
 
 /** `LIB_FIELDS_EDITOR_GRID_DATA_MODEL::SYMBOL_NAME`. */
 export const SYMBOL_NAME = "Symbol Name";
@@ -154,7 +155,7 @@ function groupMatch(a: LibFieldsSymbol, b: LibFieldsSymbol, cols: readonly LibFi
 
 /** `StrNumCmp( a, b, true )`: digits compared as numbers, case ignored. */
 function strNumCmp(a: string, b: string): number {
-  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+  return naturalCompare(a, b);
 }
 
 /** The grid's sort: a column and its direction (`SetSorting`); Symbol Name ascending at first (`SetupAllColumnProperties`). */

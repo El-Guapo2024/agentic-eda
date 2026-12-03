@@ -167,49 +167,10 @@ impl Ref {
     }
 }
 
-/// `StrNumCmp` (`common/string_utils.cpp`): natural compare, digit runs by
-/// value, everything else by character (upper-cased when `ignore_case`).
+/// `StrNumCmp` (`common/string_utils.cpp`): natural compare, digit runs by value, everything else by character (upper-cased when `ignore_case`) -- the one
+/// port, `eda_model::reannotate::str_num_cmp`.
 pub fn str_num_cmp(a: &str, b: &str, ignore_case: bool) -> std::cmp::Ordering {
-    use std::cmp::Ordering::*;
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < a.len() && j < b.len() {
-        let (mut c1, mut c2) = (a[i], b[j]);
-        if c1.is_ascii_digit() && c2.is_ascii_digit() {
-            let (mut n1, mut n2) = (0u128, 0u128);
-            while i < a.len() && a[i].is_ascii_digit() {
-                n1 = n1.saturating_mul(10).saturating_add(a[i] as u128 - '0' as u128);
-                i += 1;
-            }
-            while j < b.len() && b[j].is_ascii_digit() {
-                n2 = n2.saturating_mul(10).saturating_add(b[j] as u128 - '0' as u128);
-                j += 1;
-            }
-            match n1.cmp(&n2) {
-                Equal => {}
-                o => return o,
-            }
-            c1 = a.get(i).copied().unwrap_or('\0');
-            c2 = b.get(j).copied().unwrap_or('\0');
-        }
-        let (k1, k2) = if ignore_case { (c1.to_uppercase().next().unwrap_or(c1), c2.to_uppercase().next().unwrap_or(c2)) } else { (c1, c2) };
-        match k1.cmp(&k2) {
-            Equal => {}
-            o => return o,
-        }
-        if i < a.len() {
-            i += 1;
-        }
-        if j < b.len() {
-            j += 1;
-        }
-    }
-    match (i >= a.len(), j >= b.len()) {
-        (true, false) => Less,
-        (false, true) => Greater,
-        _ => Equal,
-    }
+    eda_model::reannotate::str_num_cmp(a, b, ignore_case)
 }
 
 /// `SCH_REFERENCE_LIST::Shorthand`: `aList` must already be sorted

@@ -9,6 +9,7 @@
 // backend (`crates/ops/src/library_editors.rs`) enforces, ported from `common/lib_id.cpp`
 // (`LIB_ID::isLegalChar`, `isLegalLibraryNameChar`) and `pcbnew/footprint.cpp`
 // (`FOOTPRINT::StringLibNameInvalidChars`).
+import { naturalCompare } from "./libChooser";
 
 /** The library a bare footprint name (or a symbol with no nickname) is shown under. */
 export const PROJECT_LIBRARY = "eda";
@@ -153,7 +154,8 @@ export function libraryGroups<T extends { name: string }>(items: readonly T[], d
     list.push(it);
     by.set(lib, list);
   }
-  const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+  // (`StrNumCmp( a, b, true )`, as the library tree ranks them)
+  const cmp = (a: string, b: string) => naturalCompare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
   return [...by.entries()]
     .sort(([a], [b]) => cmp(a, b))
     .map(([lib, list]) => ({ lib, items: [...list].sort((a, b) => cmp(splitLibName(a.name).item, splitLibName(b.name).item)) }));

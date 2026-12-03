@@ -119,6 +119,8 @@ test("natural order reads numbers as numbers and ignores case", () => {
   const names = ["R_0805", "r_0603", "R_10", "R_9", "Conn_02x03", "Conn_01x10", "Conn_01x2"];
   assert.deepEqual([...names].sort(naturalCompare), ["Conn_01x2", "Conn_01x10", "Conn_02x03", "R_9", "R_10", "r_0603", "R_0805"]);
   assert.equal(naturalCompare("abc", "ABC"), 0);
+  assert.ok(naturalCompare("PackageA", "Package_SO") < 0, "upper-cased: `_` (0x5F) after the letters");
+  assert.ok(naturalCompare("\u00df", "T") > 0, "`towupper` is one to one: `ß` stays `ß`, after `T` (`toUpperCase` makes it `SS`)");
   assert.equal(naturalCompare("a", "ab"), -1, "the shorter first");
 });
 

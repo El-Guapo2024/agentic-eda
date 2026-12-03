@@ -103,7 +103,7 @@ pub(crate) fn modified(path: &Path) -> Option<SystemTime> {
 pub(crate) trait LibSource: Send + Sync {
     /// The file or folder (symbols) or folder (footprints) of library `lib`, or why this source has none by that name.
     fn lib_path(&self, kind: Kind, lib: &str) -> Result<PathBuf, String>;
-    /// The libraries the trees and the choosers list, sorted by name (case-insensitively, like the tree).
+    /// The libraries the trees and the choosers list, sorted as the tree ranks them (`StrNumCmp( a, b, true )`).
     fn listed(&self, kind: Kind) -> Arc<Vec<LibraryInfo>>;
     /// Every library a name with no nickname is looked for in, in that order (`LIBRARY_MANAGER_ADAPTER::GetLibraryNames`: each row that loaded, a hidden one
     /// too, `StrNumSort( ..., INSENSITIVE )`). The listed ones unless the source knows hidden libraries.
@@ -187,12 +187,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The libraries of a source, sorted by name (case-insensitively, like the tree).
+/// The libraries of a source, sorted as the tree ranks them (`StrNumCmp( a, b, true )`).
 pub(crate) fn libraries_in<S: LibSource + ?Sized>(kind: Kind, src: &S) -> Arc<Vec<LibraryInfo>> {
     src.listed(kind)
 }
 
-/// The libraries under `root`, sorted by name (case-insensitively, like the tree).
+/// The libraries under `root`, sorted as the tree ranks them (`StrNumCmp( a, b, true )`).
 fn scan_root(kind: Kind, root: &Path) -> Arc<Vec<LibraryInfo>> {
     let stamp = modified(root);
     let key = (kind, root.to_path_buf());
@@ -218,7 +218,8 @@ fn scan_root(kind: Kind, root: &Path) -> Arc<Vec<LibraryInfo>> {
                 .collect()
         })
         .unwrap_or_default();
-    libs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
+    // the tree's order (`StrNumCmp( a, b, true )`), as `LibSet` lists them
+    libs.sort_by(|a, b| crate::library_search::natural_cmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name)));
     // `Device.kicad_sym` and `Device.kicad_symdir` are one library, the file (`find_symbol_library_file`)
     libs.dedup_by(|b, a| a.name == b.name);
     let libs = Arc::new(libs);
@@ -238,7 +239,7 @@ fn footprint_names(dir: &Path) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    names.sort_by(|a, b| crate::library_search::natural_cmp(a, b).then_with(|| a.cmp(b)));
     names
 }
 
@@ -316,7 +317,7 @@ fn items_in<S: LibSource + ?Sized>(kind: Kind, src: &S, lib: &str) -> Result<Arc
         Kind::Symbol => {
             let text = eda_kicad::read_symbol_library_text(&path)?;
             let mut names = scan_symbol_names(&text);
-            names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+            names.sort_by(|a, b| crate::library_search::natural_cmp(a, b).then_with(|| a.cmp(b)));
             names.dedup();
             names
         }

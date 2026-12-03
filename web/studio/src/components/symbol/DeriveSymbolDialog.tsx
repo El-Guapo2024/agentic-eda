@@ -13,6 +13,7 @@ import { bareName, libraryOf } from "../../kicad-port/symFields";
 import { useSymApi, useSymDispatch, useSymState } from "../../state/symbolEditorStore";
 import { askConfirm } from "../library/libraryDialogs";
 import { notifyLibraryChanged } from "../library/useLibraryNames";
+import { naturalCompare } from "../../kicad-port/libChooser";
 
 /** `getDerivativeName`. */
 export const derivativeName = (parent: string): string => `${bareName(parent)}_1`;
@@ -47,7 +48,7 @@ export function DeriveSymbolDialog() {
     let stopped = false;
     // the symbols of the parent's library are what it can be derived from (`m_comboInheritanceSelect` lists the library's names)
     void fetchSymbolEditorNames()
-      .then((r) => !stopped && setCandidates(r.names.filter((n) => libraryOf(n) === libraryOf(request.parent)).sort((a, b) => bareName(a).localeCompare(bareName(b), undefined, { numeric: true, sensitivity: "base" }))))
+      .then((r) => !stopped && setCandidates(r.names.filter((n) => libraryOf(n) === libraryOf(request.parent)).sort((a, b) => naturalCompare(bareName(a), bareName(b)))))
       .catch(() => !stopped && setCandidates([request.parent]));
     return () => {
       stopped = true;

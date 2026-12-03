@@ -8,6 +8,7 @@
 //
 // Pure: no React, no DOM (compiled by `npm run test:unit`).
 import type { FieldHAlign, FieldVAlign, LibrarySymbol, LibrarySymbolField, MmPoint } from "../api/types";
+import { naturalCompare } from "./libChooser";
 
 /** `MANDATORY_FIELDS`, by the names a `.kicad_sym` gives them. */
 export const MANDATORY_FIELDS = ["Reference", "Value", "Footprint", "Datasheet", "Description"] as const;
@@ -143,7 +144,7 @@ export function relatedSymbols(derived: Readonly<Record<string, string>>, libId:
 export function parentCandidates(libId: string, names: readonly string[], derived: Readonly<Record<string, string>>): string[] {
   const lib = libraryOf(libId);
   const banned = new Set([libId, ...descendantsOf(derived, libId)]);
-  return names.filter((n) => libraryOf(n) === lib && !banned.has(n)).sort((a, b) => bareName(a).localeCompare(bareName(b), undefined, { numeric: true, sensitivity: "base" }));
+  return names.filter((n) => libraryOf(n) === lib && !banned.has(n)).sort((a, b) => naturalCompare(bareName(a), bareName(b)));
 }
 
 /** `symbolSelectedCondition` / `derivedSymbolSelectedCondition` / `relatedSymbolSelectedCondition` of the library tree's menu. */
