@@ -38,14 +38,17 @@ pub fn courtyard_item_shapes_each(extra: &eda_model::ir::FootprintExtra) -> Vec<
 /// `matchItemsBySimilarity<BOARD_ITEM>` (pcb_edit_frame.cpp at KiCad 8303b2ad, `ExchangeFootprint`) of the old footprint's courtyard graphics `old` with the new one's
 /// `new` (each in the definition's frame): every pair scored by [`courtyard_shape_similarity`], the best pairs first (ties by the old shape's place, then the new
 /// one's), each shape in one pair at most ([`eda_model::fp_exchange::match_by_similarity`]); a shape of another kind scores 0 and is never matched. Simplification:
-/// courtyard graphics are matched among themselves (KiCad pools every graphic of the footprint; the port keeps no matched uuid for the others). `(old, new)` indices.
+/// courtyard graphics are matched among themselves (KiCad pools every graphic of the footprint; the port keeps no matched uuid for the others). Simplification: the
+/// shapes are compared in the definition's frame; KiCad compares them on the board (`aNew` is placed, flipped and turned before the match, pcb_edit_frame.cpp
+/// 2735-2745), where a footprint turned by an angle that is not a quarter turn has its rectangles as polygons and every point rounded to the nanometre
+/// (dog-board-todo). `(old, new)` indices.
 pub fn match_courtyard_shapes(old: &[eda_model::fp_art::FpShape], new: &[eda_model::fp_art::FpShape]) -> Vec<(usize, usize)> {
     eda_model::fp_exchange::match_by_similarity(old.len(), new.len(), |i, j| courtyard_shape_similarity(&old[i], &new[j]))
 }
 
 /// `PCB_SHAPE::Similarity` over `EDA_SHAPE::Similarity` (pcb_shape.cpp, eda_shape.cpp at KiCad 8303b2ad) of two footprint graphics: 0 for two kinds of shape; else 1,
 /// times 0.9 for another layer, another fill, another line width, another line style, and for each of `m_start`, `m_end`, `m_arcCenter`, `m_bezierC1`, `m_bezierC2`
-/// that differs (a segment's and a rectangle's ends, a circle's centre and the point on it, an arc's ends and its centre -- `CalcArcCenter` of its three points -- a
+/// that differs (a segment's and a rectangle's ends, a circle's centre and the point on it, an arc's ends in KiCad's winding and its centre -- [`kicad_arc`] -- a
 /// curve's ends and controls; what a kind does not use is the same in both), times 0.9 per point of a curve's flattened points (`m_bezierPoints`) and of a polygon's
 /// points outside their longest common run (`alg::longest_common_subset`): `0.9^(m + n - 2 * longest)`, a polygon's points each taken as the step from the one
 /// before it (the first from the origin), so a polygon moved scores one point off and one with a point inserted two.
@@ -61,8 +64,10 @@ pub fn courtyard_shape_similarity(a: &eda_model::fp_art::FpShape, b: &eda_model:
             Shape::Segment { start, end, .. } | Shape::Rect { start, end, .. } => [Some(*start), Some(*end), None, None, None],
             Shape::Circle { center, end, .. } => [Some(*center), Some(*end), None, None, None],
             Shape::Arc { start, mid, end, .. } => {
-                let c = crate::drc_markers::calc_arc_centre([start.x.get(), start.y.get()], [mid.x.get(), mid.y.get()], [end.x.get(), end.y.get()]);
-                [Some(*start), Some(*end), Some(eda_model::ir::Point { x: Nm::new(c[0]), y: Nm::new(c[1]) }), None, None]
+                let xy = |p: &eda_model::ir::Point| (p.x.get(), p.y.get());
+                let pt = |(x, y): (i64, i64)| eda_model::ir::Point { x: Nm::new(x), y: Nm::new(y) };
+                let (s, e, c) = kicad_arc(xy(start), xy(mid), xy(end));
+                [Some(pt(s)), Some(pt(e)), Some(pt(c)), None, None]
             }
             Shape::Bezier { start, c1, c2, end, .. } => [Some(*start), Some(*end), None, Some(*c1), Some(*c2)],
             Shape::Polygon { .. } => [None; 5],
@@ -121,6 +126,46 @@ fn rotate_point(p: (i64, i64), c: (i64, i64), deg: f64) -> (i64, i64) {
     (rx + c.0, ry + c.1)
 }
 
+/// `EDA_SHAPE::GetArcMid` of an arc with no cached mid (eda_shape.cpp at KiCad 8303b2ad): the start turned by `-GetArcAngle() / 2` about the centre `c`, the arc's
+/// angle made from its points (`CalcArcAngles`: the end's angle at least the start's, a whole turn when they are the same), in nanometres.
+fn arc_mid(start: (i64, i64), end: (i64, i64), c: (i64, i64)) -> (i64, i64) {
+    // (`EDA_ANGLE( const VECTOR2D& )`, its exact cases first)
+    let angle_of = |q: (i64, i64)| {
+        let (x, y) = (q.0 - c.0, q.1 - c.1);
+        match () {
+            _ if x == 0 && y == 0 => 0.0,
+            _ if y == 0 => if x >= 0 { 0.0 } else { -180.0 },
+            _ if x == 0 => if y >= 0 { 90.0 } else { -90.0 },
+            _ if x == y => if x >= 0 { 45.0 } else { -135.0 },
+            _ if x == -y => if x >= 0 { -45.0 } else { 135.0 },
+            _ => (y as f64).atan2(x as f64).to_degrees(),
+        }
+    };
+    let (sa, mut ea) = (angle_of(start), angle_of(end));
+    if ea == sa {
+        ea = sa + 360.0;
+    }
+    while ea < sa {
+        ea += 360.0;
+    }
+    rotate_point(start, c, -(ea - sa) / 2.0)
+}
+
+/// An arc's `m_start`, `m_end` and `m_arcCenter` as KiCad's reader makes them of the file's three points (`PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE` ->
+/// `EDA_SHAPE::SetArcGeometry`, eda_shape.cpp at KiCad 8303b2ad): the centre through the three points (`CalcArcCenter`), and the ends swapped when the mid
+/// `GetArcMid` makes of them lands on the other side of the arc from the file's (`( new_mid - aMid )` longer than `( new_mid - m_arcCenter )`): KiCad keeps every arc in
+/// one winding, so an arc and the same arc written from its other end are one arc. Version mix: the centre is `drc_markers::calc_arc_centre`, a port of
+/// `CalcArcCenter` at KiCad 25ec2335 (exact numerators, one rounding); 8303b2ad's trigo.cpp (369-552) finds it by the chords' slopes with an uncertainty window
+/// (ported as `eda_pns::kigeom::calc_arc_center`, which eda-kicad does not depend on). The two can differ by a nanometre or so on an arc whose centre is not on the
+/// grid (dog-board-todo).
+fn kicad_arc(start: (i64, i64), mid: (i64, i64), end: (i64, i64)) -> ((i64, i64), (i64, i64), (i64, i64)) {
+    let c = crate::drc_markers::calc_arc_centre([start.0, start.1], [mid.0, mid.1], [end.0, end.1]);
+    let c = (c[0], c[1]);
+    let new_mid = arc_mid(start, end, c);
+    let sq = |a: (i64, i64), b: (i64, i64)| ((a.0 - b.0) as f64).powi(2) + ((a.1 - b.1) as f64).powi(2);
+    if sq(new_mid, mid) > sq(new_mid, c) { (end, start, c) } else { (start, end, c) }
+}
+
 /// A courtyard item's text as a board file of this version may hold it: an arc of a file from before KiCad 6's arc format (`LEGACY_ARC_FORMATTING`, `(fp_arc (start
 /// <centre>) (end <first point>) (angle <degrees>))`) as KiCad's reader makes it (`PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE`: `SetCenter`, `SetStart`,
 /// `SetArcAngleAndEnd( angle, true )` -- the end the start turned by `-angle` about the centre, `RotatePoint`, and the two swapped for a negative angle) and writes it,
@@ -147,28 +192,7 @@ pub fn modern_courtyard_item(item: &str) -> String {
     if a < 0.0 {
         std::mem::swap(&mut start, &mut end);
     }
-    // `GetArcMid`: the start turned by `-GetArcAngle() / 2` about the centre, the arc's angle made from its points (`CalcArcAngles`: the end's angle at least the start's,
-    // a whole turn when they are the same)
-    // (`EDA_ANGLE( const VECTOR2D& )`, its exact cases first)
-    let angle_of = |q: (i64, i64)| {
-        let (x, y) = (q.0 - c.0, q.1 - c.1);
-        match () {
-            _ if x == 0 && y == 0 => 0.0,
-            _ if y == 0 => if x >= 0 { 0.0 } else { -180.0 },
-            _ if x == 0 => if y >= 0 { 90.0 } else { -90.0 },
-            _ if x == y => if x >= 0 { 45.0 } else { -135.0 },
-            _ if x == -y => if x >= 0 { -45.0 } else { 135.0 },
-            _ => (y as f64).atan2(x as f64).to_degrees(),
-        }
-    };
-    let (sa, mut ea) = (angle_of(start), angle_of(end));
-    if ea == sa {
-        ea = sa + 360.0;
-    }
-    while ea < sa {
-        ea += 360.0;
-    }
-    let mid = rotate_point(start, c, -(ea - sa) / 2.0);
+    let mid = arc_mid(start, end, c);
     let num = |v: i64| {
         let (sign, v) = if v < 0 { ("-", -v) } else { ("", v) };
         let frac = format!("{:06}", v % 1_000_000);
@@ -376,18 +400,20 @@ mod tests {
         assert_eq!(match_courtyard_shapes(std::slice::from_ref(&old), &[moved, inserted]), vec![(0, 1)]);
     }
 
-    /// `EDA_SHAPE::Similarity` compares an arc's `m_start`, `m_end` and `m_arcCenter`, not a point on it: the other half of the same circle between the same ends (its
-    /// mid elsewhere, its centre the same) scores 1, an arc from the same start through the same mid to another end 0.9^2 (its end and its centre differ).
+    /// `EDA_SHAPE::Similarity` compares an arc's `m_start`, `m_end` and `m_arcCenter` as KiCad's reader makes them (`SetArcGeometry`: one winding, the ends swapped
+    /// for an arc written the other way round): the same arc written from its other end scores 1, an arc from the same start through the same mid to another end 0.9^2
+    /// (its end and its centre differ) -- the old courtyard's uuid goes to the first.
     #[test]
-    fn a_courtyard_arc_is_scored_by_its_ends_and_its_centre() {
+    fn a_courtyard_arc_written_from_its_other_end_is_the_same_arc() {
         let old = arc((-1.0, 0.0), (0.0, -1.0), (1.0, 0.0));
-        let other_half = arc((-1.0, 0.0), (0.0, 1.0), (1.0, 0.0));
+        let reversed = arc((1.0, 0.0), (0.0, -1.0), (-1.0, 0.0));
         let other_end = arc((-1.0, 0.0), (0.0, -1.0), (2.0, 0.0));
-        assert_eq!(match_courtyard_shapes(std::slice::from_ref(&old), &[other_end, other_half]), vec![(0, 1)]);
+        assert_eq!(match_courtyard_shapes(std::slice::from_ref(&old), &[other_end, reversed]), vec![(0, 1)]);
     }
 
-    /// The scores themselves: a polygon with a point inserted 0.9^5, with two points moved 0.9^8, moved as a whole 0.9^2 (only its first step differs); the other
-    /// half of an arc's circle 1, an arc to another end 0.9^2; another layer, width, style or fill 0.9 each; another kind of shape 0.
+    /// The scores themselves: a polygon with a point inserted 0.9^5, with two points moved 0.9^8, moved as a whole 0.9^2 (only its first step differs); an arc
+    /// written from its other end 1, the other half of its circle between the same ends 0.9^2 (KiCad swaps its ends: the same centre, the ends the other way round), an
+    /// arc to another end 0.9^2; another layer, width, style or fill 0.9 each; another kind of shape 0.
     #[test]
     fn courtyard_shape_similarity_is_kicads() {
         let old = polygon(&[(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (4.0, 3.0), (0.0, 3.0), (0.0, 1.0)]);
@@ -397,7 +423,8 @@ mod tests {
         assert!(near(courtyard_shape_similarity(&old, &polygon(&[(1.0, 0.0), (5.0, 0.0), (5.0, 1.0), (5.0, 3.0), (1.0, 3.0), (1.0, 1.0)])), 0.81));
         assert_eq!(courtyard_shape_similarity(&old, &old), 1.0);
         let a = arc((-1.0, 0.0), (0.0, -1.0), (1.0, 0.0));
-        assert_eq!(courtyard_shape_similarity(&a, &arc((-1.0, 0.0), (0.0, 1.0), (1.0, 0.0))), 1.0);
+        assert_eq!(courtyard_shape_similarity(&a, &arc((1.0, 0.0), (0.0, -1.0), (-1.0, 0.0))), 1.0);
+        assert!(near(courtyard_shape_similarity(&a, &arc((-1.0, 0.0), (0.0, 1.0), (1.0, 0.0))), 0.81));
         assert!(near(courtyard_shape_similarity(&a, &arc((-1.0, 0.0), (0.0, -1.0), (2.0, 0.0))), 0.81));
         assert_eq!(courtyard_shape_similarity(&a, &old), 0.0);
         let mut other = old.clone();

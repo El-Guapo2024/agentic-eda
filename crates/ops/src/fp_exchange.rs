@@ -1137,11 +1137,17 @@ mod field_uuid_tests {
     }
 
     /// `PCB_FIELD::Similarity` falls back to `EDA_TEXT::Similarity` for two user fields of different names (pcb_field.cpp at KiCad 8303b2ad): the old "MPN" and the
-    /// new "Mfr PN" of the same text, look and place score 1, so the new field takes the old one's uuid; the Datasheet (a mandatory field: by its id) and the
-    /// footprint filters (no field: by their name) are matched to no field of another name.
+    /// new "Mfr PN" have the same text and place (the footprint's origin) but not the same angle on the board -- the old field is at 0 in the frame of a footprint
+    /// turned a quarter (-90 degrees on the board), the library's `(at 0 0 0)` at 0 on the board -- so they score 0.9, and the new field takes the old one's uuid; the
+    /// Datasheet (a mandatory field: by its id) and the footprint filters (no field: by their name) are matched to no field of another name.
     #[test]
     fn a_renamed_user_field_keeps_its_uuid() {
         let mut rec = record_with_user_field();
+        let old = old_mpn();
+        let (name, text, layout) = eda_kicad::footprint_property(&rec.as_ref().unwrap().tokens[1], Side::Top, pose().rot).unwrap();
+        let new = eda_model::fp_exchange::FieldItem { name: &name, uuid: LIB_UUID, text: &text, layout: &layout, pose: &pose() };
+        let o = eda_model::fp_exchange::FieldItem { name: &old[0].name, uuid: &old[0].uuid, text: &old[0].text, layout: &old[0].layout, pose: &old[0].pose };
+        assert!((eda_model::fp_exchange::field_similarity(&o, &new) - 0.9).abs() < 1e-12, "{}", eda_model::fp_exchange::field_similarity(&o, &new));
         keep_matched_field_uuids(&mut rec, "Test:Test", &old_mpn(), &pose(), &BTreeSet::new());
         let e = rec.unwrap();
         assert_eq!(uuid_of(&e, "Mfr PN").as_deref(), Some(MPN_UUID), "{:#?}", e.tokens);
