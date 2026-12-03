@@ -89,7 +89,7 @@ impl FpEditorCmd {
 
 /// A layout of a board footprint's field (absolute layer, the side's mirror) as the front-side copy has it, and back (`FOOTPRINT::Flip` of the fields: the layer to the
 /// other side, the mirror toggled on a side-specific layer; the position and angle are already in the footprint's frame).
-fn turned(mut l: FieldLayout, side: Side) -> FieldLayout {
+pub(crate) fn turned(mut l: FieldLayout, side: Side) -> FieldLayout {
     if side == Side::Bottom {
         if is_side_specific(&l.layer) {
             l.mirror = !l.mirror;
