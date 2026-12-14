@@ -4,6 +4,8 @@ For a fresh session, for example on the `ws-agentic-eda` cloud box (`~/work/agen
 
 ## Start here (2026-11-17): feature work paused; the studio is in real use
 
+- **Boards live outside this repo (2026-12-13):** the dog board (`work/dog_power_supply`) was lost with the AWS box it lived on, since `work/` is gitignored. Real boards now live in the user's own autosaved designs repo; see the rule in `CLAUDE.md`. The bug fixes from that board are all on main, and `docs/parity/findings/dog-board-todo.md` still describes it.
+
 - **Main d7a5b49a** holds everything: round 3 (batches v13-v19), batch v20 (calculators, Component Classes, free vias) and the parts cache (`task-v21-parts`, `docs/PARTS-CACHE.md`). No branch is left unmerged. Full suite on d7a5b49a: web 4147/0 and node 3966/0; Rust 5369 passed, only the 2 known failures; parity reexport ok; browser 205/205 (pcbmisc-v18 and rescue-symbols passed on retry, load flakes).
 - **The user's call (2026-11-17):** stop adding features and use the studio on real boards. Fix what real use finds. Pick items below only when needed.
 - **How to run a batch again:** worktrees `~/work/agentic-eda-<lane>` on `task-vNN-*` branches from main, 3-4 lane agents (`docs/agent-briefs/common.md`), merge into `~/work/agentic-eda-gate`, quick tests per batch, the full suite only before a push (cargo check, web unit + node runner, release build, `cargo test --release --workspace` with `EDA_SLOW_TESTS=1`, `tools/parity_report.py`, `tools/run-all-checks.sh -j 3` then a `-j 1` retry of failures), push, rebuild `target/release` + `web/studio/dist` in `~/work/agentic-eda`, restart `eda board serve`.
