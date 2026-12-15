@@ -2233,6 +2233,9 @@ pub(crate) fn state_in(dir: &Path, job: &Job, clock: eda_model::text_vars::Clock
         "activity": activity,
         "job": job.lock().map(|j| j.clone()).unwrap_or_default(),
     });
+    // The id `move_items` / `rotate_items` / `flip_items` take for the outline, so a move of the whole board carries it as KiCad's carries Edge.Cuts.
+    // (Set apart from the literal above, which is at `json!`'s recursion limit.)
+    state["outline_id"] = json!(eda_ops::BOARD_OUTLINE_ID);
     // The autoroute run's progress beside `job` (`route_progress_json`), set apart for the same reason
     state["route_progress"] = route_progress_json(dir);
     // and the last run's result: a staged run's added and removed ids and its counts before and after

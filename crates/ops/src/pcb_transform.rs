@@ -113,6 +113,13 @@ fn norm360(a: i64) -> i64 {
     a.rem_euclid(360_000)
 }
 
+/// The id the board outline answers to in `MoveItems`, `RotateItems` and `FlipItems` (and in the studio's board state, `outline_id`). KiCad's
+/// outline is the Edge.Cuts items, which Select All takes and a move of the selection carries along (`EDIT_TOOL::Move`); here a board whose
+/// outline is the `placement.outline` polygon has no such items, so the polygon is one item of its own under this id. Where the outline is
+/// the Edge.Cuts shapes ([`eda_model::outline::outline_is_shapes`]) the id stands for those shapes, and `placement.outline`, their summary,
+/// follows them.
+pub const BOARD_OUTLINE_ID: &str = "board_outline";
+
 /// The items a verb names, by kind, with groups already replaced by their members.
 #[derive(Default)]
 struct Targets {
@@ -135,17 +142,29 @@ struct Targets {
     patterns: BTreeSet<String>,
     /// Pads on their own (`REF.NUM`, `REF.NUM#k`): with "Allow free pads" the studio sends a pad without its footprint (UI-LEFT-3 R3-7).
     pads: BTreeSet<String>,
+    /// The `placement.outline` polygon ([`BOARD_OUTLINE_ID`]).
+    outline: bool,
 }
 
 impl Targets {
     fn is_empty(&self) -> bool {
-        self.parts.is_empty() && self.tracks.is_empty() && self.vias.is_empty() && self.zones.is_empty() && self.shapes.is_empty() && self.texts.is_empty() && self.dimensions.is_empty() && self.board_items.is_empty() && self.tables.is_empty() && self.fields.is_empty() && self.fp_texts.is_empty() && self.patterns.is_empty() && self.pads.is_empty()
+        !self.outline && self.parts.is_empty() && self.tracks.is_empty() && self.vias.is_empty() && self.zones.is_empty() && self.shapes.is_empty() && self.texts.is_empty() && self.dimensions.is_empty() && self.board_items.is_empty() && self.tables.is_empty() && self.fields.is_empty() && self.fp_texts.is_empty() && self.patterns.is_empty() && self.pads.is_empty()
     }
 }
 
 impl Board<'_> {
     /// Files `id` under the collection it belongs to. `false` when nothing on the board has the id.
     fn file_item(&self, id: &str, out: &mut Targets) -> bool {
+        if id == BOARD_OUTLINE_ID {
+            if eda_model::outline::outline_is_shapes(&self.design) {
+                let edges = self.design.drawings.iter().flat_map(|d| d.shapes.iter()).filter(|s| s.layer() == "Edge.Cuts");
+                let before = out.shapes.len();
+                out.shapes.extend(edges.map(|s| s.id().to_string()));
+                return out.shapes.len() > before;
+            }
+            out.outline = self.design.placement.as_ref().is_some_and(|pl| pl.outline.len() >= 2);
+            return out.outline;
+        }
         if self.pose_of(id).is_some() {
             out.parts.insert(id.to_string());
             return true;
@@ -226,7 +245,7 @@ impl Board<'_> {
                     self.file_item(&m, &mut out);
                 }
             } else if !self.file_item(id, &mut out) {
-                return Err(vec![CheckResult::fail("ops_unknown_item", id, "no placed part, track, via, zone, shape, text, text box, dimension or group with this id")]);
+                return Err(vec![CheckResult::fail("ops_unknown_item", id, "no placed part, track, via, zone, shape, text, text box, dimension, group or board outline with this id")]);
             }
         }
         if out.is_empty() {
@@ -409,6 +428,14 @@ impl Board<'_> {
             }
         }
         self.keep_pad_uuids(pad_uuids);
+        if targets.outline {
+            // `PCB_SHAPE::Move` / `Rotate` / `Flip` of each Edge.Cuts side: Edge.Cuts is no side's layer, so a flip only mirrors it.
+            if let Some(pl) = self.design.placement.as_mut() {
+                for q in pl.outline.iter_mut() {
+                    *q = x.point(*q);
+                }
+            }
+        }
         // A field of a footprint that is itself being transformed goes with the footprint, not on its own.
         let own_fields: BTreeSet<String> = targets.fields.iter().filter(|f| !parse_field_id(f).is_some_and(|(r, _)| targets.parts.contains(r))).cloned().collect();
         self.transform_fields(&own_fields, x, copper)?;

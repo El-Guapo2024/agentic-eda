@@ -153,7 +153,7 @@ pub use sch_annotate::{AnnotateMessage, AnnotateOptions, AnnotateReport, Annotat
 pub use sch_sheets::{unique_sheet_name, SheetFileFinding};
 pub use sch_groups::groupable_ids;
 pub use pcb_paste_special::PasteMode;
-pub use pcb_transform::{flip_layer, FlipDirection};
+pub use pcb_transform::{flip_layer, FlipDirection, BOARD_OUTLINE_ID};
 
 /// `symbol_editor_pin_tool.cpp`'s three "Push Pin ..." context-menu items
 /// (`PushPinLength`/`PushPinNameSize`/`PushPinNumberSize`), folded into one

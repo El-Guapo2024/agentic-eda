@@ -758,3 +758,43 @@ fn flip_and_a_swap_across_sides_turn_the_fields_over_onto_the_other_side_and_the
     b.apply(&Cmd::SwapChain { parts: vec!["U1".into(), "U2".into()] }).unwrap();
     assert_eq!(layers(&b, "U1"), ["F.Fab", "User.1"]);
 }
+
+#[test]
+fn the_board_outline_moves_turns_and_flips_with_the_rest_of_the_board() {
+    let m = model(&["F.Cu", "B.Cu"]);
+    let mut b = board(&m);
+    let outline = |b: &Board<'_>| b.design().placement.as_ref().unwrap().outline.clone();
+    // Select All + Move: the polygon goes with the parts, the copper and the drawings, by the same delta.
+    let all = ids(&[BOARD_OUTLINE_ID, "U1", "U2", "trk_a", "via_a", "zone_a", "shp_seg", "txt_a"]);
+    b.apply(&Cmd::MoveItems { ids: all, dx: mm(5.0), dy: mm(-2.0) }).unwrap();
+    assert_eq!(outline(&b), vec![p(mm(5.0), mm(-2.0)), p(mm(105.0), mm(-2.0)), p(mm(105.0), mm(98.0)), p(mm(5.0), mm(98.0))]);
+    assert_eq!(pose(&b, "U1").at, p(mm(35.0), mm(18.0)));
+    // On its own, about the board's centre.
+    b.apply(&Cmd::RotateItems { ids: ids(&[BOARD_OUTLINE_ID]), pivot: p(mm(55.0), mm(48.0)), angle_millideg: 90_000 }).unwrap();
+    let o = outline(&b);
+    let (xs, ys): (Vec<Nm>, Vec<Nm>) = o.iter().map(|q| (q.x, q.y)).unzip();
+    assert_eq!((*xs.iter().min().unwrap(), *ys.iter().min().unwrap(), *xs.iter().max().unwrap(), *ys.iter().max().unwrap()), (mm(5.0), mm(-2.0), mm(105.0), mm(98.0)), "a square about its centre: {o:?}");
+    b.apply(&Cmd::FlipItems { ids: ids(&[BOARD_OUTLINE_ID]), pivot: p(mm(105.0), Nm::ZERO), direction: FlipDirection::LeftRight }).unwrap();
+    assert!(outline(&b).iter().all(|q| q.x >= mm(105.0) && q.x <= mm(205.0)), "{:?}", outline(&b));
+    // A board with no outline has nothing under the id.
+    b.design.placement.as_mut().unwrap().outline.clear();
+    assert_eq!(b.apply(&Cmd::MoveItems { ids: ids(&[BOARD_OUTLINE_ID]), dx: mm(1.0), dy: Nm::ZERO }).unwrap_err()[0].check, "ops_unknown_item");
+}
+
+#[test]
+fn where_the_outline_is_edge_cuts_shapes_the_outline_id_moves_those_shapes() {
+    let m = model(&["F.Cu", "B.Cu"]);
+    let mut b = board(&m);
+    let edge = Shape::Rect { id: "edge_rect".into(), layer: "Edge.Cuts".into(), stroke_width: mm(0.1), filled: false, start: p(Nm::ZERO, Nm::ZERO), end: p(mm(40.0), mm(30.0)) };
+    {
+        let dr = b.design.drawings.as_mut().unwrap();
+        dr.shapes.push(edge);
+        dr.outline_is_shapes = true;
+    }
+    b.apply(&Cmd::MoveItems { ids: ids(&[BOARD_OUTLINE_ID]), dx: mm(10.0), dy: mm(10.0) }).unwrap();
+    let Some(Shape::Rect { start, end, .. }) = drawings(&b).shapes.iter().find(|s| s.id() == "edge_rect") else { panic!() };
+    assert_eq!((*start, *end), (p(mm(10.0), mm(10.0)), p(mm(50.0), mm(40.0))));
+    let o = &b.design().placement.as_ref().unwrap().outline;
+    assert!(o.iter().all(|q| q.x >= mm(10.0) && q.y >= mm(10.0)), "the summary follows the shapes: {o:?}");
+    assert!(drawings(&b).shapes.iter().any(|s| s.id() == "shp_seg" && matches!(s, Shape::Segment { start, .. } if *start == p(Nm::ZERO, mm(80.0)))), "other shapes stay");
+}
